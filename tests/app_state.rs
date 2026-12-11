@@ -64,6 +64,35 @@ fn build_task_composes_spec() {
 }
 
 #[test]
+fn test10s_defaults_seek_to_61_percent() {
+    // 用户需求：主窗口"试转10s"默认起点=片长 61%（跳过片头非代表性内容）
+    let asset = std::env::temp_dir().join("retrovid-e2e-assets/2d.mkv");
+    if !asset.exists() {
+        return;
+    }
+    let mut app = AppState::new();
+    app.settings.default_preset = "3ds-sbs".into();
+    app.add_files(vec![asset]);
+    let id = app.queue.jobs[0].id;
+    let duration = app.probes.get(&id).expect("probe").duration_secs;
+    assert!(duration > 1.0, "资源有时长");
+    // 试转模式：seek=61% 钳制在 [0, duration-demo-1]
+    if let Some(j) = app.queue.get_mut(id) {
+        j.demo_secs = Some(10);
+    }
+    let task = app.build_task(id).expect("任务构建");
+    let seek = task.spec.seek_secs.expect("试转必须有起点");
+    let expect = (duration * 0.61).clamp(0.0, (duration - 11.0).max(0.0));
+    assert!((seek - expect).abs() < 0.01, "seek={seek} 期望={expect} (duration={duration})");
+    // 完整转换：无 seek（从头）
+    if let Some(j) = app.queue.get_mut(id) {
+        j.demo_secs = None;
+    }
+    let task2 = app.build_task(id).expect("任务构建");
+    assert!(task2.spec.seek_secs.is_none(), "完整转换从头开始");
+}
+
+#[test]
 fn job_lifecycle_via_events() {
     // 不真跑 ffmpeg，直接验证事件处理逻辑——用队列 API 模拟
     let mut app = AppState::new();

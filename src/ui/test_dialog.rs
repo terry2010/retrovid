@@ -393,7 +393,7 @@ impl TestDialogState {
         match self.layout {
             PreviewLayout::Vertical => {
                 let w = 760.0f32;
-                let avail = (w - 40.0).min(640.0);
+                let avail = w - 40.0;
                 let h = chrome + avail * src_aspect + 30.0
                     + if out_aspect > 0.0 { avail * out_aspect + 60.0 } else { 70.0 };
                 egui::vec2(w, h.clamp(640.0, 1100.0))
@@ -494,7 +494,8 @@ impl TestDialogState {
 
     fn show_source_preview(&mut self, ui: &mut egui::Ui, state: &AppState, job: &Job) {
         section_title(ui, t!(state.lang(), "Source"));
-        let avail = ui.available_width().min(640.0);
+        // #5：全屏自适应——cap 640 是"全屏不变大反而变小"的根因（左右布局半列<640 时缩小）
+        let avail = ui.available_width().min(1920.0);
         let aspect = self.src_texture.as_ref().map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32).unwrap_or(0.5);
         let size = egui::vec2(avail, avail * aspect);
         let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
@@ -692,7 +693,7 @@ impl TestDialogState {
                 }
             });
         });
-        let avail = ui.available_width().min(640.0);
+        let avail = ui.available_width().min(1920.0);
         match self.phase {
             // 未生成时占位压缩为小条（#3——不再吃整个画面比例的大空盒）
             TestPhase::Idle | TestPhase::Converting => {

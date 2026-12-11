@@ -255,7 +255,17 @@ impl AppState {
             audio_track: job.audio_track,
             input3d: job.resolved_input3d(),
             output3d: job.output3d.resolve(preset.meta.requires_sbs),
-            seek_secs: job.seek_secs,
+            // 试转模式默认起点=61% 片长（用户需求——片头常是黑屏/OP/字幕组信息，
+            // 不具代表性；61% 处是正片代表内容）。钳制保证 seek+demo 不越界；
+            // 完整转换不受影响的条件：job.seek_secs 目前仅测试弹窗显式定位才为 Some
+            seek_secs: job.seek_secs.or_else(|| {
+                job.demo_secs.and_then(|demo| {
+                    self.probes.get(&job_id).map(|pr| {
+                        let max_start = (pr.duration_secs - demo as f64 - 1.0).max(0.0);
+                        (pr.duration_secs * 0.61).clamp(0.0, max_start)
+                    })
+                })
+            }),
             duration_secs: job.demo_secs.map(|d| d as f64),
             subtitles: job.subtitles.clone(),
             burn_ass_file: None, // worker 准备字幕后填充

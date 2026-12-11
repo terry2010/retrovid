@@ -286,15 +286,9 @@ fn show_audio_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &cr
 // ——— 3D 源格式（#14）：图标+下拉单行 ———
 fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &crate::queue::Job, lang: crate::i18n::Lang) {
     use crate::input3d::Output3DFormat;
-    // #4：3D 输入→输出双下拉。显示条件放宽——3D 片源进 2D 预设（PSP 等）
-    // 正是核心场景：检测到 3D / 用户显式指定 / SBS 预设 任一即显示
+    // #4：3D 输入→输出双下拉。v0.4.7 起常显——交错/非常规 3D 片源无法自动检测，
+    // 条件隐藏会造成"检测不到→区段隐藏→用户无法手动指定"死锁（用户实报）
     let is_sbs_preset = state.registry.get(&job.preset_id).map(|p| p.meta.requires_sbs).unwrap_or(false);
-    let relevant = is_sbs_preset
-        || job.detected3d.is_some()
-        || !matches!(job.input3d, Input3DFormat::Auto);
-    if !relevant {
-        return;
-    }
     let cur3d = job.input3d;
     let auto_label = match job.detected3d {
         Some(d) => trf(lang, "Auto (→{})", &[&crate::i18n::tr(lang, d.label())]),
@@ -464,7 +458,7 @@ fn show_subtitle_section(
                 // 3DS 融合极限实测：眼宽 400px 下视差超 ~10px(2.5%) 多数人无法融合=重影。
                 // 硬上限 ±20 防不可用眼保健操；舒适区 ±8 内（光标悬浮提示）
                 if ui.add(egui::DragValue::new(&mut depth).range(-20..=20).max_decimals(0))
-                    .on_hover_text(t!(lang, "Comfort zone ±8; beyond ~10 most eyes can't fuse (double vision)")).changed() {
+                    .on_hover_text(t!(lang, "+ pop-out / - sink-in; comfort ±8, beyond ~10 most eyes can't fuse (double vision)")).changed() {
                     if let Some(j) = state.queue.get_mut(id) {
                         j.subtitles.depth_px = Some(depth);
                     }

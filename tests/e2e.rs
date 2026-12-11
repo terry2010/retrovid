@@ -344,6 +344,24 @@ fn e2e_narrow_content_padded_to_800() {
 }
 
 #[test]
+fn e2e_loudnorm_boosts_quiet_audio() {
+    // v0.4.3：响度归一化——轻声源成品显著增响（3DS 小扬声器场景核心体验）
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("loudnorm").join("out.mp4");
+    let spec = make_spec("3ds-2d", &dir.join("multi_audio.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec), "loudnorm 转换必须成功");
+    // 对照：同源关闭 loudnorm
+    let out_off = out_dir("loudnorm_off").join("out.mp4");
+    let mut spec_off = make_spec("3ds-2d", &dir.join("multi_audio.mkv"), &out_off, Input3DFormat::Sbs);
+    spec_off.preset.audio.loudnorm = false;
+    assert!(run_ffmpeg(&spec_off));
+    let v_on = measure_volume(&out).expect("测量 loudnorm 成品");
+    let v_off = measure_volume(&out_off).expect("测量无归一化成品");
+    assert!(v_on > v_off + 3.0, "loudnorm({v_on:.1}dB) 应显著响于无归一化({v_off:.1}dB)");
+}
+
+#[test]
 fn e2e_audio_track_selection() {
     ensure_assets();
     let dir = assets_dir();
@@ -351,11 +369,13 @@ fn e2e_audio_track_selection() {
     let out0 = out_dir("a0").join("out.mp4");
     let mut spec = make_spec("3ds-2d", &dir.join("multi_audio.mkv"), &out0, Input3DFormat::Sbs);
     spec.audio_track = Some(0);
+    spec.preset.audio.loudnorm = false; // 响度归一化会抹平轻重轨差异——本测试专注选轨保真
     assert!(run_ffmpeg(&spec));
     // 选轨 1（重声）
     let out1 = out_dir("a1").join("out.mp4");
     let mut spec = make_spec("3ds-2d", &dir.join("multi_audio.mkv"), &out1, Input3DFormat::Sbs);
     spec.audio_track = Some(1);
+    spec.preset.audio.loudnorm = false;
     assert!(run_ffmpeg(&spec));
 
     let v0 = measure_volume(&out0).expect("测量轨0音量");

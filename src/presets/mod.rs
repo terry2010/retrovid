@@ -67,7 +67,13 @@ pub struct AudioSpec {
     pub bitrate: String,
     pub sample_rate: u32,
     pub channels: u8,
+    /// 响度归一化（EBU R128 loudnorm——便携设备小扬声器场景默认开）
+    /// 同时修正 mono→stereo 的 -3dB 能量补偿衰减：aformat 先转声道，loudnorm 测最终结果
+    #[serde(default = "default_loudnorm")]
+    pub loudnorm: bool,
 }
+
+fn default_loudnorm() -> bool { true }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ContainerSpec {

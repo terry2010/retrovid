@@ -84,11 +84,6 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
             // —— 转换 ——
             section_label(ui, t!(lang, "Conversion"));
             ui.horizontal(|ui| {
-                if ui.checkbox(&mut state.settings.auto_start, t!(lang, "Auto-start conversion when files are added")).changed() {
-                    let _ = state.settings.save();
-                }
-            });
-            ui.horizontal(|ui| {
                 dim_text(ui, t!(lang, "Output directory:"));
                 ui.monospace(egui::RichText::new(state.settings.output_dir.to_string_lossy().to_string()).size(metrics::FONT_SMALL));
                 if ui.button("…").clicked() {

@@ -116,7 +116,6 @@ fn ffmpeg_bins_clone_and_debug() {
 #[test]
 fn app_clear_finished_logic() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     let id1 = app.queue.add(PathBuf::from("/a.mkv"), "3ds-sbs");
     let id2 = app.queue.add(PathBuf::from("/b.mkv"), "psp");
     if let Some(j) = app.queue.get_mut(id1) {
@@ -133,7 +132,6 @@ fn app_clear_finished_logic() {
 #[test]
 fn app_remove_running_rejected() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     let id = app.queue.add(PathBuf::from("/a.mkv"), "3ds-sbs");
     if let Some(j) = app.queue.get_mut(id) {
         j.status = JobStatus::Running;
@@ -147,7 +145,6 @@ fn app_remove_running_rejected() {
 #[test]
 fn app_log_ring_buffer() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     for i in 0..600 {
         app.log(format!("消息{i}"));
     }

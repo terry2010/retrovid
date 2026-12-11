@@ -239,9 +239,6 @@ impl AppState {
             // 自动选中第一个
             self.selected = self.queue.jobs.first().map(|j| j.id);
         }
-        if self.settings.auto_start {
-            self.start_all();
-        }
         added
     }
 

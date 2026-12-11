@@ -12,7 +12,6 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov4-out");
@@ -340,7 +339,6 @@ fn worker_output_exists_triggers_dedupe_rename() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = out_dir;
@@ -366,7 +364,6 @@ fn app_probe_cache_reuse() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.add_files(vec![asset.clone()]);
@@ -379,7 +376,6 @@ fn app_probe_cache_reuse() {
 #[test]
 fn app_status_summary_variants() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let s1 = app.status_summary();

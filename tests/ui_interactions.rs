@@ -51,7 +51,6 @@ fn sample_probe() -> ProbeResult {
 
 fn app_with_job() -> AppState {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let id = app.queue.add(PathBuf::from("/tmp/TestVideos.mkv"), "3ds-sbs");
     if let Some(j) = app.queue.get_mut(id) {
@@ -70,7 +69,6 @@ fn fonts<State>(h: &mut Harness<'_, State>) {
 #[test]
 fn topbar_renders_and_settings_toggle() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -94,7 +92,6 @@ fn topbar_renders_and_settings_toggle() {
 #[test]
 fn queue_empty_state() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -242,7 +239,6 @@ fn test_dialog_layout_toggle() {
 #[test]
 fn settings_window_render() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
@@ -252,10 +248,11 @@ fn settings_window_render() {
         app,
     );
     fonts(&mut harness);
+    harness.set_size(egui::vec2(700.0, 1200.0)); // 滚动区内容全显——下方区段也渲染
     harness.run_steps(3);
     assert_exists!(harness, "ffmpeg");
     assert_exists!(harness, "Output directory");
-    assert_exists!(harness, "Auto-start conversion when files are added");
+    assert_exists!(harness, "CONVERSION"); // section_label 大写化 ASCII
 }
 
 #[test]

@@ -13,7 +13,6 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-ui-deep-out");
@@ -179,7 +178,6 @@ fn queue_remove_and_clear_buttons() {
 #[test]
 fn settings_checkbox_toggle() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.show_settings = true;
@@ -191,16 +189,14 @@ fn settings_checkbox_toggle() {
     );
     harness.run_steps(2);
     use egui_kittest::kittest::Queryable;
-    let before = harness.state().settings.auto_start;
-    harness.get_all_by_label_contains("Auto-start conversion when files are added").next().expect("复选框").click();
+    // auto-start 复选框已移除（v0.4.6——用户明确不要该逻辑）——改验输出目录区渲染
+    assert!(harness.get_all_by_label_contains("Output directory").count() > 0);
     harness.run_steps(2);
-    assert_ne!(harness.state().settings.auto_start, before, "复选框切换");
 }
 
 #[test]
 fn topbar_preset_combo_interaction() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(

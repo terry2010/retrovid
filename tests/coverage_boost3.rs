@@ -12,7 +12,6 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov3-out");
@@ -240,7 +239,6 @@ fn binary_version_smoke() {
 #[test]
 fn topbar_output_dir_button_renders() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(
@@ -258,7 +256,6 @@ fn topbar_output_dir_button_renders() {
 #[test]
 fn settings_close_button() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.show_settings = true;
@@ -319,7 +316,6 @@ fn queue_panel_renders_failed_state() {
 #[test]
 fn queue_panel_empty_state() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(
@@ -399,7 +395,6 @@ fn detail_embedded_subtitle_source() {
 #[test]
 fn detail_no_video_shows_hint() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(

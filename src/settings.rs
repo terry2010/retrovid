@@ -15,7 +15,6 @@ pub struct SubtitleStylePreset {
 pub struct Settings {
     pub default_preset: String,
     pub output_dir: PathBuf,
-    pub auto_start: bool,
     pub ffmpeg_mode: String,       // auto | bundled | system | custom
     pub ffmpeg_custom_path: String,
     pub language: String,          // auto | en | zh | ja
@@ -31,7 +30,6 @@ impl Default for Settings {
         Self {
             default_preset: "3ds-sbs".into(),
             output_dir: default_output_dir(),
-            auto_start: false,
             ffmpeg_mode: "auto".into(),
             ffmpeg_custom_path: String::new(),
             language: "auto".into(),
@@ -103,14 +101,12 @@ mod tests {
         let p = dir.join("s.toml");
         let mut s = Settings::default();
         s.default_preset = "psp".into();
-        s.auto_start = true;
         s.ffmpeg_mode = "custom".into();
         s.ffmpeg_custom_path = "/opt/x/ffmpeg".into();
         s.output_dir = PathBuf::from("/tmp/outx");
         s.save_to(&p).unwrap();
         let loaded = Settings::load_from(&p);
         assert_eq!(loaded.default_preset, "psp");
-        assert!(loaded.auto_start);
         assert_eq!(loaded.ffmpeg_mode, "custom");
         assert_eq!(loaded.ffmpeg_custom_path, "/opt/x/ffmpeg");
         assert_eq!(loaded.output_dir, PathBuf::from("/tmp/outx"));
@@ -120,7 +116,6 @@ mod tests {
     fn load_missing_file_returns_default() {
         let s = Settings::load_from(&PathBuf::from("/nonexistent-dir-xyz/s.toml"));
         assert_eq!(s.default_preset, "3ds-sbs");
-        assert!(!s.auto_start);
     }
 
     #[test]
@@ -141,7 +136,6 @@ mod tests {
         assert_eq!(s.default_preset, "psvita");
         // 缺字段由 serde(default) 填充
         assert_eq!(s.ffmpeg_mode, "auto");
-        assert!(!s.auto_start);
     }
 
     #[test]

@@ -461,7 +461,10 @@ fn show_subtitle_section(
             if is_sbs {
                 dim_text(ui, t!(lang, "Depth:"));
                 let mut depth = job.subtitles.depth_px.unwrap_or(0);
-                if ui.add(egui::DragValue::new(&mut depth).range(-100..=100).max_decimals(0)).changed() {
+                // 3DS 融合极限实测：眼宽 400px 下视差超 ~10px(2.5%) 多数人无法融合=重影。
+                // 硬上限 ±20 防不可用眼保健操；舒适区 ±8 内（光标悬浮提示）
+                if ui.add(egui::DragValue::new(&mut depth).range(-20..=20).max_decimals(0))
+                    .on_hover_text(t!(lang, "Comfort zone ±8; beyond ~10 most eyes can't fuse (double vision)")).changed() {
                     if let Some(j) = state.queue.get_mut(id) {
                         j.subtitles.depth_px = Some(depth);
                     }

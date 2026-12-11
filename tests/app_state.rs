@@ -19,7 +19,6 @@ fn add_files_probes_and_detects() {
         return;
     }
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     let n = app.add_files(vec![asset.clone()]);
     assert_eq!(n, 1);
     assert_eq!(app.queue.jobs.len(), 1);
@@ -33,7 +32,6 @@ fn add_files_probes_and_detects() {
 #[test]
 fn add_files_skips_non_video() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     let n = app.add_files(vec![PathBuf::from("/tmp/fake.txt")]);
     assert_eq!(n, 0);
     assert!(app.queue.jobs.is_empty());
@@ -42,7 +40,6 @@ fn add_files_skips_non_video() {
 #[test]
 fn status_summary_text() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "zh".into();
     assert!(app.status_summary().contains("就绪"));
     // 英文模式
@@ -57,7 +54,6 @@ fn build_task_composes_spec() {
         return;
     }
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
@@ -71,7 +67,6 @@ fn build_task_composes_spec() {
 fn job_lifecycle_via_events() {
     // 不真跑 ffmpeg，直接验证事件处理逻辑——用队列 API 模拟
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.queue.add(PathBuf::from("/fake/a.mkv"), "3ds-2d");
     let id = app.queue.jobs[0].id;
     if let Some(j) = app.queue.get_mut(id) {
@@ -93,7 +88,6 @@ fn utility_functions() {
 fn subtitle_drop_routes_to_selected_job() {
     // 修复验证：拖入字幕文件 → 挂到选中视频的外挂字幕源
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     // 无视频时拖字幕 → pending
     app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/test.srt")]);
@@ -110,7 +104,6 @@ fn subtitle_drop_routes_to_selected_job() {
 #[test]
 fn subtitle_drop_with_existing_queue() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !video.exists() { return; }
@@ -136,7 +129,6 @@ fn subtitle_drop_with_existing_queue() {
 #[test]
 fn multiple_subtitle_drops_dont_clobber() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !video.exists() { return; }
@@ -158,7 +150,6 @@ fn multiple_subtitle_drops_dont_clobber() {
 #[test]
 fn subtitle_filename_matching() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !video.exists() { return; }
@@ -173,7 +164,6 @@ fn subtitle_filename_matching() {
 #[test]
 fn pending_queue_fifo_distribution() {
     let mut app = AppState::new();
-    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !video.exists() { return; }

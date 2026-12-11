@@ -8,7 +8,7 @@ use crate::ui::theme::{card_frame, colors, dim_text, icon_text, icons, info_text
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let lang = state.lang();
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(colors::BG_DEEP).inner_margin(egui::Margin::same(metrics::SPACE_MD as i8)))
+        .frame(egui::Frame::NONE.fill(colors::bg_deep()).inner_margin(egui::Margin::same(metrics::SPACE_MD as i8)))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
@@ -39,7 +39,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     // 虚线边框
                     let painter = ui.painter_at(rect);
                     let rounding = egui::CornerRadius::same(12);
-                    let dash_color = colors::BORDER.gamma_multiply(1.35);
+                    let dash_color = colors::border().gamma_multiply(1.35);
                     paint_dashed_rounded_rect(&painter, rect, rounding, dash_color);
                     // 真实 widget 渲染文案（accesskit 节点可测）——只图标用 painter
                     painter.text(
@@ -47,7 +47,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         egui::Align2::CENTER_CENTER,
                         icons::FILE_VIDEO,
                         egui::FontId::proportional(56.0),
-                        colors::TEXT_FAINT,
+                        colors::text_faint(),
                     );
                     let text_rect = egui::Rect::from_center_size(rect.center() + egui::vec2(0.0, 22.0), egui::vec2(zone_w - 40.0, 80.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
@@ -56,13 +56,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 egui::RichText::new(crate::i18n::tr(lang, "Drop video files here"))
                                     .family(egui::FontFamily::Name("semibold".into()))
                                     .size(metrics::FONT_HEADING)
-                                    .color(colors::TEXT_DIM),
+                                    .color(colors::text_dim()),
                             );
                             ui.add_space(metrics::SPACE_XS);
                             ui.label(
                                 egui::RichText::new(crate::i18n::tr(lang, "or click Add Files — supports MKV / MP4 / AVI and .srt/.ass subtitles"))
                                     .size(metrics::FONT_SMALL + 0.5)
-                                    .color(colors::TEXT_FAINT),
+                                    .color(colors::text_faint()),
                             );
                         });
                     });
@@ -75,8 +75,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     if is_selected {
                         // 商业级选中态：克制的提亮填充+细发丝边框（拒绝刺眼的粗蓝框）
                         frame = frame
-                            .fill(colors::SURFACE_HOVER.gamma_multiply(0.75))
-                            .stroke(egui::Stroke::new(1.0, colors::ACCENT.gamma_multiply(0.55)));
+                            .fill(colors::surface_hover().gamma_multiply(0.75))
+                            .stroke(egui::Stroke::new(1.0, colors::accent().gamma_multiply(0.55)));
                     }
 
                     // 注意：不能对整个卡片做 interact——命中测试平局时后注册者优先，
@@ -88,12 +88,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         ui.horizontal(|ui| {
                             // 状态徽标
                             let (icon, color) = match job.status {
-                                JobStatus::Queued => (icons::HOURGLASS, colors::TEXT_DIM),
-                                JobStatus::Running => (icons::TIMER, colors::ACCENT),
-                                JobStatus::Paused => (icons::PAUSE, colors::WARNING),
-                                JobStatus::Done => (icons::DONE, colors::SUCCESS),
-                                JobStatus::Failed => (icons::FAILED, colors::DANGER),
-                                JobStatus::Cancelled => (icons::CANCELLED, colors::TEXT_FAINT),
+                                JobStatus::Queued => (icons::HOURGLASS, colors::text_dim()),
+                                JobStatus::Running => (icons::TIMER, colors::accent()),
+                                JobStatus::Paused => (icons::PAUSE, colors::warning()),
+                                JobStatus::Done => (icons::DONE, colors::success()),
+                                JobStatus::Failed => (icons::FAILED, colors::danger()),
+                                JobStatus::Cancelled => (icons::CANCELLED, colors::text_faint()),
                             };
                             let icon_resp = egui::Frame::NONE
                                 .fill(color.gamma_multiply(0.15))
@@ -105,9 +105,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 .response;
                             let info_resp = ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::TEXT));
+                                    ui.label(semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::text()));
                                     if job.is_demo() {
-                                        status_badge(ui, "DEMO", colors::WARNING);
+                                        status_badge(ui, "DEMO", colors::warning());
                                     }
                                 });
                                 // 大小 → 预估 + 进度
@@ -158,13 +158,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                     .corner_radius(5)
                                     .text(format!("{:.0}%{eta}", job.progress * 100.0))
                                     .animate(true)
-                                    .fill(colors::PROGRESS),
+                                    .fill(colors::progress()),
                             ))
                         } else if job.status == JobStatus::Done {
-                            Some(ui.label(egui::RichText::new(t!(lang, "Completed")).size(metrics::FONT_SMALL).color(colors::SUCCESS)))
+                            Some(ui.label(egui::RichText::new(t!(lang, "Completed")).size(metrics::FONT_SMALL).color(colors::success())))
                         } else if job.status == JobStatus::Failed {
                             if let Some(err) = &job.error {
-                                Some(ui.label(egui::RichText::new(truncate_name(err, 90)).size(metrics::FONT_SMALL).color(colors::DANGER)))
+                                Some(ui.label(egui::RichText::new(truncate_name(err, 90)).size(metrics::FONT_SMALL).color(colors::danger())))
                             } else {
                                 None
                             }

@@ -54,13 +54,27 @@ impl PreviewPlayer {
         src_w: u32,
         src_h: u32,
     ) -> anyhow::Result<()> {
+        self.open_with_subtitles(bins, input, seek_secs, audio_track, src_w, src_h, None)
+    }
+
+    /// 带字幕烧录的打开——`burn_ass` 为布局感知 ASS（按原始时间轴，配合 -copyts）
+    pub fn open_with_subtitles(
+        &mut self,
+        bins: &FFmpegBins,
+        input: &Path,
+        seek_secs: f64,
+        audio_track: Option<u32>,
+        src_w: u32,
+        src_h: u32,
+        burn_ass: Option<&Path>,
+    ) -> anyhow::Result<()> {
         self.stop();
         self.stop_flag = Arc::new(AtomicBool::new(false));
 
         // 视频管道（缩放宽度 640，保持比例，高度取偶）
         let scale_w = 640u32;
         let scale_h = ((src_h as u64 * scale_w as u64 / src_w.max(1) as u64) / 2 * 2) as u32;
-        match video::VideoPipe::spawn(bins, input, seek_secs, scale_w, scale_h, self.stop_flag.clone()) {
+        match video::VideoPipe::spawn(bins, input, seek_secs, scale_w, scale_h, self.stop_flag.clone(), burn_ass) {
             Ok(vp) => self.video = Some(vp),
             Err(e) => tracing::warn!("视频预览管道失败: {e}"),
         }
@@ -103,6 +117,13 @@ impl PreviewPlayer {
 
     pub fn is_playing(&self) -> bool {
         self.playing
+    }
+
+    /// 音量 0.0-1.0
+    pub fn set_volume(&self, vol: f32) {
+        if let Some(a) = &self.audio {
+            a.set_volume(vol);
+        }
     }
 
     pub fn stop(&mut self) {

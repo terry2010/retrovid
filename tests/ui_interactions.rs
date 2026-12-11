@@ -212,7 +212,7 @@ fn test_dialog_opens_and_renders() {
     fonts(&mut harness);
     harness.set_size(egui::vec2(900.0, 1000.0));
     harness.run_steps(4);
-    assert_exists!(harness, "Test Range");
+    assert_exists!(harness, "Custom");
     assert_exists!(harness, "Start Test Conversion");
     assert_exists!(harness, "Source");
     assert_exists!(harness, "Output");

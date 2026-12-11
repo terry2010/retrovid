@@ -58,7 +58,12 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             retrovid::ui::install_fonts(&cc.egui_ctx);
-            retrovid::ui::theme::install(&cc.egui_ctx);
+            let mode = if std::env::var("SHOT_THEME").as_deref() == Ok("light") {
+                retrovid::ui::theme::ThemeMode::Light
+            } else {
+                retrovid::ui::theme::ThemeMode::Dark
+            };
+            retrovid::ui::theme::install_theme(&cc.egui_ctx, mode);
             Ok(Box::new(ShotApp { state, test_dialog: None, frames: 0 }))
         }),
     )

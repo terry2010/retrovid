@@ -1,7 +1,7 @@
 use crate::app::AppState;
-use crate::i18n::{trf, Lang};
+use crate::i18n::trf;
 use crate::t;
-use crate::ui::theme::{colors, dim_text, metrics, primary_button, section_label};
+use crate::ui::theme::{colors, dim_text, metrics, primary_button, section_label, segmented, ThemeMode};
 
 /// 设置面板内容——在独立 viewport / 测试 Ui 中渲染
 pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
@@ -10,34 +10,60 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
         ui.add_space(metrics::SPACE_SM);
             // —— 语言 ——
             section_label(ui, t!(lang, "Language:"));
-            ui.horizontal(|ui| {
-                for l in Lang::ALL {
-                    let selected = state.settings.language == l.code();
-                    if ui.selectable_label(selected, l.native_name()).clicked() {
-                        state.settings.language = l.code().to_string();
-                        let _ = state.settings.save();
-                    }
-                }
-                // auto 选项
-                if ui.selectable_label(state.settings.language == "auto", format!("{} ({})", t!(lang, "auto"), crate::i18n::Lang::detect_system().native_name())).clicked() {
-                    state.settings.language = "auto".into();
+            {
+                let auto_label = format!("{} ({})", t!(lang, "auto"), crate::i18n::Lang::detect_system().native_name());
+                let mut cur = state.settings.language.clone();
+                let options: [(String, &str); 4] = [
+                    ("en".into(), "English"),
+                    ("zh".into(), "中文"),
+                    ("ja".into(), "日本語"),
+                    ("auto".into(), auto_label.as_str()),
+                ];
+                let opts_ref: Vec<(String, &str)> = options.iter().map(|(v, l)| (v.clone(), *l)).collect();
+                if segmented(ui, &mut cur, &opts_ref) {
+                    state.settings.language = cur;
                     let _ = state.settings.save();
                 }
-            });
+            }
+            ui.add_space(metrics::SPACE_SM);
+            ui.separator();
+
+            // —— 主题 ——
+            section_label(ui, t!(lang, "Theme:"));
+            {
+                let mut cur = ThemeMode::from_str(&state.settings.theme);
+                let opts = [
+                    (ThemeMode::Dark, crate::i18n::tr(lang, "Dark")),
+                    (ThemeMode::Light, crate::i18n::tr(lang, "Light")),
+                ];
+                if segmented(ui, &mut cur, &opts) {
+                    state.settings.theme = cur.as_str().to_string();
+                    let _ = state.settings.save();
+                    crate::ui::theme::install_theme(ui.ctx(), cur);
+                }
+            }
             ui.add_space(metrics::SPACE_SM);
             ui.separator();
 
             // —— ffmpeg ——
             section_label(ui, "ffmpeg");
-            ui.horizontal(|ui| {
-                dim_text(ui, t!(lang, "Source:"));
-                for (mode, key) in [("auto", "auto"), ("bundled", "bundled"), ("system", "system"), ("custom", "custom")] {
-                    if ui.selectable_label(state.settings.ffmpeg_mode == mode, crate::i18n::tr(lang, key)).clicked() {
-                        state.settings.ffmpeg_mode = mode.into();
-                        let _ = state.settings.save();
-                    }
+            {
+                let mut cur = state.settings.ffmpeg_mode.clone();
+                let auto_l = crate::i18n::tr(lang, "auto");
+                let bundled_l = crate::i18n::tr(lang, "bundled");
+                let system_l = crate::i18n::tr(lang, "system");
+                let custom_l = crate::i18n::tr(lang, "custom");
+                let opts: Vec<(String, &str)> = vec![
+                    ("auto".into(), auto_l),
+                    ("bundled".into(), bundled_l),
+                    ("system".into(), system_l),
+                    ("custom".into(), custom_l),
+                ];
+                if segmented(ui, &mut cur, &opts) {
+                    state.settings.ffmpeg_mode = cur;
+                    let _ = state.settings.save();
                 }
-            });
+            }
             if state.settings.ffmpeg_mode == "custom" {
                 ui.horizontal(|ui| {
                     dim_text(ui, t!(lang, "Path:"));
@@ -48,7 +74,7 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
                 dim_text(ui, trf(lang, "Current: {} ({})", &[&bins.ffmpeg.display().to_string(), &crate::i18n::tr_binsource(lang, bins.source)]));
             }
             if let Some(err) = &state.bins_error {
-                ui.label(egui::RichText::new(err).size(metrics::FONT_SMALL).color(colors::DANGER));
+                ui.label(egui::RichText::new(err).size(metrics::FONT_SMALL).color(colors::danger()));
             }
             ui.add_space(metrics::SPACE_SM);
             ui.separator();

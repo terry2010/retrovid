@@ -18,9 +18,10 @@ pub struct RetroVidApp {
 impl RetroVidApp {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         install_cjk_fonts(&_cc.egui_ctx);
-        theme::install(&_cc.egui_ctx);
+        let state = AppState::new();
+        theme::install_theme(&_cc.egui_ctx, theme::ThemeMode::from_str(&state.settings.theme));
         Self {
-            state: AppState::new(),
+            state,
             test_dialog: None,
         }
     }
@@ -59,7 +60,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
     let lang = state.lang();
     egui::Panel::bottom("statusbar")
         .exact_size(26.0)
-        .frame(egui::Frame::NONE.fill(theme::colors::BG_PANEL).inner_margin(egui::Margin::symmetric(theme::metrics::SPACE_LG as i8, 0)))
+        .frame(egui::Frame::NONE.fill(theme::colors::bg_panel()).inner_margin(egui::Margin::symmetric(theme::metrics::SPACE_LG as i8, 0)))
         .show(ui, |ui| {
         ui.centered_and_justified(|ui| {
             ui.horizontal(|ui| {
@@ -68,7 +69,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
                 if let Some(bins) = &state.bins {
                     theme::dim_text(ui, format!("ffmpeg: {}", crate::i18n::tr_binsource(lang, bins.source)));
                 } else {
-                    ui.label(egui::RichText::new(t!(lang, "ffmpeg not found!")).size(theme::metrics::FONT_SMALL).color(theme::colors::DANGER));
+                    ui.label(egui::RichText::new(t!(lang, "ffmpeg not found!")).size(theme::metrics::FONT_SMALL).color(theme::colors::danger()));
                 }
                 ui.separator();
                 // 日志滚动（最后一行）
@@ -102,7 +103,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
                     close = true;
                 }
                 egui::Frame::NONE
-                    .fill(crate::ui::theme::colors::BG_PANEL)
+                    .fill(crate::ui::theme::colors::bg_panel())
                     .inner_margin(egui::Margin::same(crate::ui::theme::metrics::SPACE_MD as i8))
                     .show(ui, |ui| {
                         if let Some(dialog) = test_dialog.as_mut() {
@@ -135,7 +136,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
                     close = true;
                 }
                 egui::Frame::NONE
-                    .fill(crate::ui::theme::colors::BG_PANEL)
+                    .fill(crate::ui::theme::colors::bg_panel())
                     .inner_margin(egui::Margin::same(crate::ui::theme::metrics::SPACE_LG as i8))
                     .show(ui, |ui| {
                         settings_ui::ui_content(ui, state);

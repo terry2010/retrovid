@@ -40,7 +40,7 @@ fn theme_install_and_helpers_render() {
         ui.label(semibold("semibold-test", 14.0));
         ui.label(icon_text(icons::PLAY, "with icon"));
         // 徽标+分隔线+卡片
-        status_badge(ui, "Badge", colors::SUCCESS);
+        status_badge(ui, "Badge", colors::success());
         hairline(ui);
         card_frame(ui).show(ui, |ui| {
             ui.label("inside card");
@@ -57,9 +57,9 @@ fn theme_install_and_helpers_render() {
 #[test]
 fn theme_colors_and_metrics_constants() {
     // 常量令牌的使用（编译期+运行时色彩运算分支）
-    let _ = colors::ACCENT.gamma_multiply(0.5);
-    let _ = colors::SURFACE_HOVER;
-    let _ = colors::TEXT_DIM;
+    let _ = colors::accent().gamma_multiply(0.5);
+    let _ = colors::surface_hover();
+    let _ = colors::text_dim();
     let _ = metrics::FONT_MICRO;
     let _ = metrics::ROUNDING_CARD;
     assert!(metrics::FONT_HEADING > metrics::FONT_BODY);

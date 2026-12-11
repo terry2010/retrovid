@@ -57,6 +57,18 @@ pub struct TestDialogState {
     layout_manual: bool,
     opened: bool,
     lang: crate::i18n::Lang,
+    /// 音量 0.0-1.0
+    volume: f32,
+    /// 播放位置追踪：恢复播放时的基准位置（源时间轴秒）
+    pos_base: f64,
+    /// 恢复播放的墙钟时刻（None=暂停中）
+    playing_since: Option<std::time::Instant>,
+    /// 预览字幕配置签名——变化时重建 ASS+管道
+    sub_signature: String,
+    /// 预览烧录用 ASS（按原始时间轴，-copyts 对齐）
+    preview_ass: Option<PathBuf>,
+    /// 拖动进度条中（拖动期间不重建管道）
+    scrubbing: bool,
 }
 
 impl TestDialogState {
@@ -80,6 +92,12 @@ impl TestDialogState {
             layout_manual: false,
             opened: false,
             lang: crate::i18n::Lang::En,
+            volume: 0.8,
+            pos_base: 0.0,
+            playing_since: None,
+            sub_signature: String::new(),
+            preview_ass: None,
+            scrubbing: false,
         }
     }
 
@@ -136,6 +154,14 @@ impl TestDialogState {
             self.opened = true;
             self.auto_layout(&job, state);
             self.open_source_preview(state);
+        } else if !self.scrubbing {
+            // 字幕签名监听：拖入字幕/切换源/调整样式 → 立即重建预览管道（保持当前位置）
+            let sig = Self::sub_signature(&job);
+            if sig != self.sub_signature {
+                let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
+                self.seek_secs = self.play_pos(duration).clamp(0.0, (duration - 1.0).max(0.0));
+                self.reopen_source_preview(state, &job);
+            }
         }
 
         // 更新纹理
@@ -148,7 +174,7 @@ impl TestDialogState {
                 ui.label(crate::ui::theme::semibold(crate::ui::queue_panel::truncate_name(&job_for_params.file_name(), 30), crate::ui::theme::metrics::FONT_BODY));
                 let probe = state.probes.get(&self.job_id);
                 if let Some(p) = probe {
-                    ui.label(egui::RichText::new(human_duration(p.duration_secs)).size(crate::ui::theme::metrics::FONT_SMALL).color(colors::TEXT_DIM));
+                    ui.label(egui::RichText::new(human_duration(p.duration_secs)).size(crate::ui::theme::metrics::FONT_SMALL).color(colors::text_dim()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button(icon_text(icons::LAYOUT, t!(state.lang(), "Layout"))).clicked() {
@@ -171,7 +197,7 @@ impl TestDialogState {
                     icons::AUDIO, track_label,
                     t!(state.lang(), "follows main window"),
                 );
-                ui.label(egui::RichText::new(summary).size(crate::ui::theme::metrics::FONT_SMALL).color(colors::TEXT_DIM));
+                ui.label(egui::RichText::new(summary).size(crate::ui::theme::metrics::FONT_SMALL).color(colors::text_dim()));
             });
             ui.add_space(crate::ui::theme::metrics::SPACE_XS);
 
@@ -207,12 +233,96 @@ impl TestDialogState {
     }
 
     fn open_source_preview(&mut self, state: &AppState) {
-        let Some(job) = state.queue.get(self.job_id) else { return };
+        let Some(job) = state.queue.get(self.job_id).cloned() else { return };
+        self.reopen_source_preview(state, &job);
+    }
+
+    /// 统一重建源预览管道：字幕签名评估 + ASS 生成 + 音量应用 + 位置基准重置
+    fn reopen_source_preview(&mut self, state: &AppState, job: &Job) {
         let Some(bins) = &state.bins else { return };
         let probe = state.probes.get(&self.job_id);
         let (w, h) = probe.map(|p| (p.width, p.height)).unwrap_or((1920, 1080));
         let audio_track = Some(job.audio_track.unwrap_or(0));
-        let _ = self.src_player.open(bins, &job.input, self.seek_secs, audio_track, w, h);
+
+        // 预览字幕：有字幕源即烧（mux 模式也近似预览最终效果）；
+        // -copyts 保留原始时间轴 → ASS 用未平移的原始事件（job.seek_secs 置 None）
+        self.preview_ass = None;
+        if job.subtitles.has_subtitles() {
+            if let Some(preset) = state.registry.get(&job.preset_id).cloned() {
+                if let Some(src_file) = self.ensure_subtitle_source_file(state, job) {
+                    let ass = std::env::temp_dir().join("retrovid_test").join(format!("preview_burn_{}.ass", self.job_id));
+                    let mut j = job.clone();
+                    j.seek_secs = None; // 预览必须原始时间轴
+                    if crate::subtitles::ass_generate::generate_for_job(&src_file, &j, &preset, &ass).is_ok() {
+                        self.preview_ass = Some(ass);
+                    }
+                }
+            }
+        }
+        self.sub_signature = Self::sub_signature(job);
+
+        let _ = self.src_player.open_with_subtitles(
+            bins, &job.input, self.seek_secs, audio_track, w, h, self.preview_ass.as_deref(),
+        );
+        self.src_player.set_volume(self.volume);
+        self.pos_base = self.seek_secs;
+        self.playing_since = Some(std::time::Instant::now());
+    }
+
+    /// 字幕源文件（内嵌轨需先抽取——复用 worker 的 prepare 太重型，这里只做外部文件；
+    /// 内嵌轨走抽取缓存）
+    fn ensure_subtitle_source_file(&mut self, state: &AppState, job: &Job) -> Option<PathBuf> {
+        use crate::subtitles::SubtitleSource;
+        match &job.subtitles.source {
+            SubtitleSource::None => None,
+            SubtitleSource::External(p) => Some(p.clone()),
+            SubtitleSource::Embedded { track } => {
+                let bins = state.bins.as_ref()?;
+                let out = std::env::temp_dir().join("retrovid_test").join(format!("preview_ext_{}_{}.srt", self.job_id, track));
+                if out.exists() {
+                    return Some(out);
+                }
+                let status = std::process::Command::new(&bins.ffmpeg)
+                    .args([
+                        "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", &job.input.to_string_lossy(),
+                        "-map", &format!("0:s:{track}"),
+                        "-f", "srt",
+                        &out.to_string_lossy(),
+                    ])
+                    .output()
+                    .ok()?;
+                if status.status.success() && out.exists() { Some(out) } else { None }
+            }
+        }
+    }
+
+    /// 字幕配置签名——覆盖影响预览渲染的全部维度
+    fn sub_signature(job: &Job) -> String {
+        format!(
+            "{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
+            job.subtitles.source,
+            job.subtitles.mode.label(),
+            job.subtitles.font_size,
+            job.subtitles.depth_px,
+            job.subtitles.outline_width,
+            job.subtitles.margin_v,
+            job.subtitles.bold,
+        )
+    }
+
+    /// 当前源播放位置（源时间轴秒，近似——stream_loop 循环会回绕）
+    fn play_pos(&self, duration: f64) -> f64 {
+        let mut pos = self.pos_base;
+        if let Some(since) = self.playing_since {
+            if self.src_player.is_playing() {
+                pos += since.elapsed().as_secs_f64();
+            }
+        }
+        if duration > 1.0 {
+            pos %= duration;
+        }
+        pos.max(0.0)
     }
 
     fn open_output_preview(&mut self, state: &AppState) {
@@ -221,6 +331,7 @@ impl TestDialogState {
         let conv = Converter::new(bins.clone());
         if let Ok(pr) = conv.probe(&path) {
             let _ = self.out_player.open(bins, &path, 0.0, Some(0), pr.width.max(2), pr.height.max(2));
+            self.out_player.set_volume(self.volume);
         }
     }
 
@@ -259,10 +370,20 @@ impl TestDialogState {
                 });
             });
         }
+        // 传输控制行：播放/跳过 + 进度条（可拖拽定位=选测试起点） + 时间 + 音量
+        let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
         ui.horizontal(|ui| {
             let playing = self.src_player.is_playing();
             if ui.button(if playing { icons::PAUSE } else { icons::PLAY }).clicked() {
-                if playing { self.src_player.pause() } else { self.src_player.resume() }
+                if playing {
+                    // 暂停：沉淀位置基准
+                    self.pos_base = self.play_pos(duration);
+                    self.playing_since = None;
+                    self.src_player.pause();
+                } else {
+                    self.playing_since = Some(std::time::Instant::now());
+                    self.src_player.resume();
+                }
             }
             if ui.button(format!("{}5s", icons::SKIP_BACK)).clicked() {
                 self.seek_relative(state, job, -5.0);
@@ -270,20 +391,50 @@ impl TestDialogState {
             if ui.button(format!("{}5s", icons::SKIP_FWD)).clicked() {
                 self.seek_relative(state, job, 5.0);
             }
-            ui.small(trf(self.lang, "Start {}", &[&human_duration(self.seek_secs)]));
+
+            // 进度条：占据剩余宽度，拖动即定位（同时就是测试起点——所见即所测）
+            let mut pos = self.play_pos(duration);
+            let bar_width = (ui.available_width() - 150.0).max(120.0);
+            let resp = ui.add_sized(
+                [bar_width, 18.0],
+                egui::Slider::new(&mut pos, 0.0..=duration.max(1.0)).show_value(false),
+            );
+            if resp.drag_started() {
+                self.scrubbing = true;
+            }
+            if resp.dragged() || self.scrubbing {
+                if resp.dragged() {
+                    // 拖动中实时更新位置显示（不重建管道）
+                    self.pos_base = pos;
+                    self.playing_since = if self.src_player.is_playing() { Some(std::time::Instant::now()) } else { None };
+                }
+            }
+            if resp.drag_stopped() {
+                self.scrubbing = false;
+                // 松手才重建管道定位
+                self.seek_secs = pos.clamp(0.0, (duration - 1.0).max(0.0));
+                self.reopen_source_preview(state, job);
+            }
+
+            ui.label(egui::RichText::new(format!("{}/{}", human_duration(pos), human_duration(duration))).size(metrics::FONT_SMALL).color(colors::text_dim()));
+        });
+        // 音量行
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(icons::AUDIO).size(metrics::FONT_BODY).color(colors::text_dim()));
+            let mut vol = self.volume;
+            if ui.add_sized([120.0, 18.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
+                self.volume = vol;
+                self.src_player.set_volume(vol);
+                self.out_player.set_volume(vol);
+            }
+            ui.label(egui::RichText::new(format!("{:.0}%", self.volume * 100.0)).size(metrics::FONT_SMALL).color(colors::text_dim()));
         });
     }
 
     fn seek_relative(&mut self, state: &AppState, job: &Job, delta: f64) {
         let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
-        self.seek_secs = (self.seek_secs + delta).clamp(0.0, (duration - 1.0).max(0.0));
-        // 重建预览管道（kill + 新 -ss 重启）
-        if let Some(bins) = &state.bins {
-            let probe = state.probes.get(&self.job_id);
-            let (w, h) = probe.map(|p| (p.width, p.height)).unwrap_or((1920, 1080));
-            let audio_track = Some(job.audio_track.unwrap_or(0));
-            let _ = self.src_player.open(bins, &job.input, self.seek_secs, audio_track, w, h);
-        }
+        self.seek_secs = (self.play_pos(duration) + delta).clamp(0.0, (duration - 1.0).max(0.0));
+        self.reopen_source_preview(state, job);
     }
 
     fn show_output_preview(&mut self, ui: &mut egui::Ui) {
@@ -323,15 +474,6 @@ impl TestDialogState {
     }
 
     fn show_range_controls(&mut self, ui: &mut egui::Ui, state: &AppState) {
-        let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
-        ui.horizontal(|ui| {
-            dim_text(ui, t!(state.lang(), "Test Range"));
-            let max_start = (duration - self.duration_secs - 0.5).max(0.0);
-            if ui.add(egui::Slider::new(&mut self.seek_secs, 0.0..=max_start).show_value(false)).changed() {
-                // 拖动实时重建预览（防抖由 egui 拖拽自然提供）
-            }
-            ui.small(trf(state.lang(), "Start {}", &[&human_duration(self.seek_secs)]));
-        });
         ui.horizontal(|ui| {
             dim_text(ui, t!(state.lang(), "Duration").replace(" {}", "")+":");
             for &preset in &[3.0, 5.0, 10.0, 30.0] {
@@ -453,6 +595,9 @@ impl TestDialogState {
             let prep_job = {
                 let mut j = job.clone();
                 j.id = 999999; // 避免与主队列临时文件冲突
+                // seek 时间轴平移修复：-ss 输入 seek 使输出从 0 起，ASS 事件必须同步前移——
+                // generate_for_job 读 job.seek_secs，必须与本 spec 的 seek 一致，否则字幕永不出现
+                j.seek_secs = spec.seek_secs;
                 j
             };
             let mut spec = spec;
@@ -497,5 +642,5 @@ impl Drop for TestDialogState {
 
 /// 预览区小节标题（原片/成品）
 fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(metrics::FONT_SMALL).color(colors::TEXT_DIM).strong());
+    ui.label(egui::RichText::new(text).size(metrics::FONT_SMALL).color(colors::text_dim()).strong());
 }

@@ -15,7 +15,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
     let lang = state.lang();
     egui::Panel::right("detail_panel")
         .default_size(345.0)
-        .frame(egui::Frame::NONE.fill(colors::BG_PANEL).inner_margin(egui::Margin::same(metrics::SPACE_MD as i8)))
+        .frame(egui::Frame::NONE.fill(colors::bg_panel()).inner_margin(egui::Margin::same(metrics::SPACE_MD as i8)))
         .show(ui, |ui| {
             let Some(id) = state.selected else { return };
             let Some(job) = state.queue.get(id).cloned() else { return };
@@ -27,7 +27,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
 
                 // —— 输入区 ——
                 section_label(ui, t!(lang, "Input"));
-                ui.label(semibold(truncate_name(&job.file_name(), 34), metrics::FONT_BODY).color(colors::TEXT));
+                ui.label(semibold(truncate_name(&job.file_name(), 34), metrics::FONT_BODY).color(colors::text()));
                 if let Some(p) = &probe {
                     info_text(ui, trf(lang, "Size: {}   Duration: {}", &[&human_size(p.size_bytes), &human_duration(p.duration_secs)]));
                     info_text(ui, trf(lang, "Frame: {}×{}  {}fps", &[&p.width, &p.height, &format!("{:.2}", p.fps).trim_end_matches('0').trim_end_matches('.').to_string()]));
@@ -130,7 +130,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                             }
                         });
                     if job.input3d.is_anaglyph() {
-                        ui.label(egui::RichText::new(t!(lang, "Anaglyph-to-SBS outputs grayscale")).size(metrics::FONT_SMALL).color(colors::WARNING));
+                        ui.label(egui::RichText::new(t!(lang, "Anaglyph-to-SBS outputs grayscale")).size(metrics::FONT_SMALL).color(colors::warning()));
                     }
                     ui.add_space(metrics::SPACE_XS);
                 }
@@ -248,7 +248,7 @@ fn show_subtitle_section(
         if let Some(p) = probe {
             if let Some(st) = p.subtitle_streams.iter().find(|s| s.index == *track) {
                 if st.is_image {
-                    ui.label(egui::RichText::new(t!(lang, "PGS/VobSub image subtitles unsupported — use text subtitles")).size(metrics::FONT_SMALL).color(colors::WARNING));
+                    ui.label(egui::RichText::new(t!(lang, "PGS/VobSub image subtitles unsupported — use text subtitles")).size(metrics::FONT_SMALL).color(colors::warning()));
                 }
             }
         }

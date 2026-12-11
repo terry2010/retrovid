@@ -6,38 +6,145 @@
 
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 
-// ——— 语义色板（深色） ———
+// ——— 语义色板——明暗双主题 ———
+
+/// 主题
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "light" => Self::Light,
+            _ => Self::Dark,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+    pub fn egui_theme(self) -> egui::Theme {
+        match self {
+            Self::Dark => egui::Theme::Dark,
+            Self::Light => egui::Theme::Light,
+        }
+    }
+}
+
+/// 调色板实例（Copy——每帧读取零成本）
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub bg_deep: Color32,
+    pub bg_panel: Color32,
+    pub surface: Color32,
+    pub surface_hover: Color32,
+    pub surface_active: Color32,
+    pub border: Color32,
+    pub text: Color32,
+    pub text_dim: Color32,
+    pub text_faint: Color32,
+    pub accent: Color32,
+    pub accent_hover: Color32,
+    pub on_accent: Color32,
+    pub success: Color32,
+    pub warning: Color32,
+    pub danger: Color32,
+    pub progress: Color32,
+}
+
+impl Palette {
+    pub fn dark() -> Self {
+        Self {
+            bg_deep: Color32::from_rgb(15, 16, 19),
+            bg_panel: Color32::from_rgb(24, 26, 31),
+            surface: Color32::from_rgb(40, 44, 51),
+            surface_hover: Color32::from_rgb(52, 57, 66),
+            surface_active: Color32::from_rgb(58, 64, 74),
+            border: Color32::from_rgb(52, 56, 65),
+            text: Color32::from_rgb(232, 233, 236),
+            text_dim: Color32::from_rgb(176, 180, 189),
+            text_faint: Color32::from_rgb(130, 135, 144),
+            accent: Color32::from_rgb(79, 140, 255),
+            accent_hover: Color32::from_rgb(105, 158, 255),
+            on_accent: Color32::WHITE,
+            success: Color32::from_rgb(63, 185, 80),
+            warning: Color32::from_rgb(210, 153, 34),
+            danger: Color32::from_rgb(248, 81, 73),
+            progress: Color32::from_rgb(79, 140, 255),
+        }
+    }
+
+    /// 浅色主题——专业工具风（参考 Linear/Xcode 浅色：近白底+深字+降饱和强调色保证对比度）
+    pub fn light() -> Self {
+        Self {
+            bg_deep: Color32::from_rgb(233, 235, 239),
+            bg_panel: Color32::from_rgb(246, 247, 249),
+            surface: Color32::from_rgb(255, 255, 255),
+            surface_hover: Color32::from_rgb(238, 241, 245),
+            surface_active: Color32::from_rgb(228, 232, 238),
+            border: Color32::from_rgb(208, 213, 220),
+            text: Color32::from_rgb(30, 33, 38),
+            text_dim: Color32::from_rgb(92, 99, 110),
+            text_faint: Color32::from_rgb(146, 152, 162),
+            accent: Color32::from_rgb(35, 100, 230),
+            accent_hover: Color32::from_rgb(58, 121, 246),
+            on_accent: Color32::WHITE,
+            success: Color32::from_rgb(22, 150, 70),
+            warning: Color32::from_rgb(190, 125, 10),
+            danger: Color32::from_rgb(215, 45, 45),
+            progress: Color32::from_rgb(35, 100, 230),
+        }
+    }
+
+    pub fn of(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Dark => Self::dark(),
+            ThemeMode::Light => Self::light(),
+        }
+    }
+}
+
+use std::sync::{OnceLock, RwLock};
+
+fn palette_holder() -> &'static RwLock<Palette> {
+    static PALETTE: OnceLock<RwLock<Palette>> = OnceLock::new();
+    PALETTE.get_or_init(|| RwLock::new(Palette::dark()))
+}
+
+/// 当前生效调色板（UI 单线程读，成本可忽略）
+pub fn palette() -> Palette {
+    *palette_holder().read().unwrap()
+}
+
+/// 切换调色板（改主题时调用——install_theme 内部已调，外部一般不用直接调）
+pub fn set_palette(p: Palette) {
+    *palette_holder().write().unwrap() = p;
+}
+
+/// 语义色访问——全代码库统一入口，主题切换即时生效
 pub mod colors {
     use egui::Color32;
-    /// 窗口底色（最深）
-    pub const BG_DEEP: Color32 = Color32::from_rgb(15, 16, 19);
-    /// 面板底色
-    pub const BG_PANEL: Color32 = Color32::from_rgb(24, 26, 31);
-    /// 卡片/控件表面
-    pub const SURFACE: Color32 = Color32::from_rgb(40, 44, 51);
-    /// 悬停表面
-    pub const SURFACE_HOVER: Color32 = Color32::from_rgb(52, 57, 66);
-    /// 按下表面
-    pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(58, 64, 74);
-    /// 发丝边框
-    pub const BORDER: Color32 = Color32::from_rgb(52, 56, 65);
-    /// 主文字
-    pub const TEXT: Color32 = Color32::from_rgb(232, 233, 236);
-    /// 次要文字
-    pub const TEXT_DIM: Color32 = Color32::from_rgb(176, 180, 189);
-    /// 弱文字（占位/说明）
-    pub const TEXT_FAINT: Color32 = Color32::from_rgb(130, 135, 144);
-    /// 品牌强调色（专业蓝）
-    pub const ACCENT: Color32 = Color32::from_rgb(79, 140, 255);
-    /// 强调色悬停
-    pub const ACCENT_HOVER: Color32 = Color32::from_rgb(105, 158, 255);
-    /// 强调色上的文字
-    pub const ON_ACCENT: Color32 = Color32::WHITE;
-    pub const SUCCESS: Color32 = Color32::from_rgb(63, 185, 80);
-    pub const WARNING: Color32 = Color32::from_rgb(210, 153, 34);
-    pub const DANGER: Color32 = Color32::from_rgb(248, 81, 73);
-    /// 进度条填充
-    pub const PROGRESS: Color32 = ACCENT;
+    pub fn bg_deep() -> Color32 { super::palette().bg_deep }
+    pub fn bg_panel() -> Color32 { super::palette().bg_panel }
+    pub fn surface() -> Color32 { super::palette().surface }
+    pub fn surface_hover() -> Color32 { super::palette().surface_hover }
+    pub fn surface_active() -> Color32 { super::palette().surface_active }
+    pub fn border() -> Color32 { super::palette().border }
+    pub fn text() -> Color32 { super::palette().text }
+    pub fn text_dim() -> Color32 { super::palette().text_dim }
+    pub fn text_faint() -> Color32 { super::palette().text_faint }
+    pub fn accent() -> Color32 { super::palette().accent }
+    pub fn accent_hover() -> Color32 { super::palette().accent_hover }
+    pub fn on_accent() -> Color32 { super::palette().on_accent }
+    pub fn success() -> Color32 { super::palette().success }
+    pub fn warning() -> Color32 { super::palette().warning }
+    pub fn danger() -> Color32 { super::palette().danger }
+    pub fn progress() -> Color32 { super::palette().progress }
 }
 
 // ——— 尺寸令牌 ———
@@ -56,92 +163,97 @@ pub mod metrics {
     pub const FONT_TITLE: f32 = 19.0;
 }
 
-/// 把设计系统应用到 egui 上下文（启动时一次）
-///
-/// egui 0.38 关键坑：dark/light 两套 style 并存，`global_style_mut` 只改"当前激活"那套，
-/// 而激活套由系统主题决定——macOS 浅色模式下我们的深色系定制会整个落空（控件渲染 stock 浅色）。
-/// 本应用只做深色专业工具风：强制 Theme::Dark + 两套 style 都写死我们的设计系统。
+/// 把设计系统应用到 egui 上下文。`mode` 指定明暗——两套 style 都按对应调色板写死，
+/// 规避 egui 0.38 系统主题激活机制导致半明半暗的坑。
 pub fn install(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
+    install_theme(ctx, ThemeMode::Dark);
+}
 
-    // 字号阶梯
-    use egui::{FontFamily, FontId, TextStyle};
-    style.text_styles.insert(TextStyle::Small, FontId::new(metrics::FONT_SMALL, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Body, FontId::new(metrics::FONT_BODY, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Button, FontId::new(metrics::FONT_BODY, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Heading, FontId::new(metrics::FONT_TITLE, FontFamily::Name("semibold".into())));
-    style.text_styles.insert(TextStyle::Monospace, FontId::new(metrics::FONT_SMALL, FontFamily::Monospace));
-
-    // 间距节奏
-    style.spacing.item_spacing = egui::vec2(metrics::SPACE_SM, metrics::SPACE_SM);
-    style.spacing.button_padding = egui::vec2(metrics::SPACE_MD + 2.0, metrics::SPACE_XS + 2.0);
-    style.spacing.menu_margin = egui::Margin::same(metrics::ROUNDING_BTN as i8);
-    style.spacing.window_margin = egui::Margin::same(metrics::SPACE_LG as i8);
-    style.spacing.indent = metrics::SPACE_LG;
-    style.spacing.interact_size = egui::vec2(44.0, 26.0);
-
-    // 深色视觉
-    let v = &mut style.visuals;
-    *v = Visuals::dark();
-    v.panel_fill = colors::BG_PANEL;
-    v.window_fill = colors::BG_PANEL;
-    v.extreme_bg_color = colors::BG_DEEP;
-    v.faint_bg_color = colors::SURFACE;
-    v.override_text_color = Some(colors::TEXT);
-
-    // 控件三态
-    v.widgets.noninteractive.bg_fill = colors::SURFACE;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, colors::TEXT);
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, colors::BORDER);
-
-    v.widgets.inactive.bg_fill = colors::SURFACE;
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, colors::TEXT);
-    v.widgets.inactive.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, colors::BORDER.gamma_multiply(0.6));
-
-    v.widgets.hovered.bg_fill = colors::SURFACE_HOVER;
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, colors::TEXT);
-    v.widgets.hovered.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, colors::ACCENT);
-
-    v.widgets.active.bg_fill = colors::SURFACE_ACTIVE;
-    v.widgets.active.fg_stroke = Stroke::new(1.0, colors::TEXT);
-    v.widgets.active.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
-    v.widgets.active.bg_stroke = Stroke::new(1.0, colors::ACCENT);
-
-    // 选中态（下拉高亮等）
-    v.selection.bg_fill = colors::ACCENT.gamma_multiply(0.35);
-    v.selection.stroke = Stroke::new(1.0, colors::ACCENT);
-
-    // 超链接/强调
-    v.hyperlink_color = colors::ACCENT;
-    // 打开态（combo 按下）也保持暗色镀铬
-    v.widgets.open.bg_fill = colors::SURFACE_ACTIVE;
-    v.widgets.open.fg_stroke = Stroke::new(1.0, colors::TEXT);
-    v.widgets.open.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
-    v.widgets.open.bg_stroke = Stroke::new(1.0, colors::ACCENT.gamma_multiply(0.7));
-
-    // 窗口
-    v.window_corner_radius = CornerRadius::same(metrics::ROUNDING_CARD);
-    v.window_stroke = Stroke::new(1.0, colors::BORDER);
-    v.window_shadow = egui::epaint::Shadow {
-        offset: [0, 4],
-        blur: 16,
-        spread: 0,
-        color: Color32::from_black_alpha(90),
+/// 主题感知的完整安装/切换——可在运行期重复调用实现即时换肤
+pub fn install_theme(ctx: &egui::Context, mode: ThemeMode) {
+    ctx.set_theme(mode.egui_theme());
+    set_palette(Palette::of(mode));
+    let p = palette();
+    let base_visuals = match mode {
+        ThemeMode::Dark => Visuals::dark(),
+        ThemeMode::Light => Visuals::light(),
     };
 
-    // 弹出菜单
-    v.popup_shadow = egui::epaint::Shadow {
-        offset: [0, 2],
-        blur: 10,
-        spread: 0,
-        color: Color32::from_black_alpha(70),
-    };
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let mut style = (*ctx.style_of(theme)).clone();
 
-    ctx.all_styles_mut(|s| *s = style.clone());
+        use egui::{FontFamily, FontId, TextStyle};
+        style.text_styles.insert(TextStyle::Small, FontId::new(metrics::FONT_SMALL, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Body, FontId::new(metrics::FONT_BODY, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Button, FontId::new(metrics::FONT_BODY, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Heading, FontId::new(metrics::FONT_TITLE, FontFamily::Name("semibold".into())));
+        style.text_styles.insert(TextStyle::Monospace, FontId::new(metrics::FONT_SMALL, FontFamily::Monospace));
+
+        style.spacing.item_spacing = egui::vec2(metrics::SPACE_SM, metrics::SPACE_SM);
+        style.spacing.button_padding = egui::vec2(metrics::SPACE_MD + 2.0, metrics::SPACE_XS + 2.0);
+        style.spacing.menu_margin = egui::Margin::same(metrics::ROUNDING_BTN as i8);
+        style.spacing.window_margin = egui::Margin::same(metrics::SPACE_LG as i8);
+        style.spacing.indent = metrics::SPACE_LG;
+        style.spacing.interact_size = egui::vec2(44.0, 26.0);
+
+        let v = &mut style.visuals;
+        *v = base_visuals.clone();
+        v.panel_fill = p.bg_panel;
+        v.window_fill = p.bg_panel;
+        v.extreme_bg_color = p.bg_deep;
+        v.faint_bg_color = p.surface;
+        v.override_text_color = Some(p.text);
+
+        v.widgets.noninteractive.bg_fill = p.surface;
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+        v.widgets.noninteractive.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+
+        v.widgets.inactive.bg_fill = p.surface;
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+        v.widgets.inactive.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border.gamma_multiply(0.6));
+
+        v.widgets.hovered.bg_fill = p.surface_hover;
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+        v.widgets.hovered.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+
+        v.widgets.active.bg_fill = p.surface_active;
+        v.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
+        v.widgets.active.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
+        v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+
+        v.selection.bg_fill = p.accent.gamma_multiply(0.35);
+        v.selection.stroke = Stroke::new(1.0, p.accent);
+
+        v.hyperlink_color = p.accent;
+        v.widgets.open.bg_fill = p.surface_active;
+        v.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
+        v.widgets.open.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
+        v.widgets.open.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.7));
+
+        v.window_corner_radius = CornerRadius::same(metrics::ROUNDING_CARD);
+        v.window_stroke = Stroke::new(1.0, p.border);
+        let shadow_color = match mode {
+            ThemeMode::Dark => Color32::from_black_alpha(90),
+            ThemeMode::Light => Color32::from_black_alpha(40),
+        };
+        v.window_shadow = egui::epaint::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: shadow_color,
+        };
+        v.popup_shadow = egui::epaint::Shadow {
+            offset: [0, 2],
+            blur: 10,
+            spread: 0,
+            color: shadow_color,
+        };
+
+        ctx.set_style_of(theme, style);
+    }
 }
 
 // ——— 组件助手 ———
@@ -156,8 +268,8 @@ pub fn semibold(text: impl Into<String>, size: f32) -> egui::RichText {
 pub fn primary_button(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
     let text = text.into();
     ui.add(
-        egui::Button::new(egui::RichText::new(text).color(colors::ON_ACCENT))
-            .fill(colors::ACCENT)
+        egui::Button::new(egui::RichText::new(text).color(colors::on_accent()))
+            .fill(colors::accent())
             .corner_radius(metrics::ROUNDING_BTN)
             .stroke(Stroke::NONE),
     )
@@ -167,8 +279,8 @@ pub fn primary_button_enabled(ui: &mut egui::Ui, enabled: bool, text: impl Into<
     let text = text.into();
     ui.add_enabled(
         enabled,
-        egui::Button::new(egui::RichText::new(text).color(colors::ON_ACCENT))
-            .fill(colors::ACCENT)
+        egui::Button::new(egui::RichText::new(text).color(colors::on_accent()))
+            .fill(colors::accent())
             .corner_radius(metrics::ROUNDING_BTN)
             .stroke(Stroke::NONE),
     )
@@ -178,8 +290,8 @@ pub fn primary_button_enabled(ui: &mut egui::Ui, enabled: bool, text: impl Into<
 pub fn danger_button(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
     let text = text.into();
     ui.add(
-        egui::Button::new(egui::RichText::new(text).color(colors::ON_ACCENT))
-            .fill(colors::DANGER.gamma_multiply(0.85))
+        egui::Button::new(egui::RichText::new(text).color(colors::on_accent()))
+            .fill(colors::danger().gamma_multiply(0.85))
             .corner_radius(metrics::ROUNDING_BTN)
             .stroke(Stroke::NONE),
     )
@@ -191,7 +303,7 @@ pub fn section_label(ui: &mut egui::Ui, text: &str) {
     // 拉丁文大写化（CJK 无大小写概念，保持原样但同样弱化）
     let label = if text.is_ascii() { text.to_uppercase() } else { text.to_string() };
     ui.label(
-        semibold(&label, metrics::FONT_MICRO).color(colors::TEXT_FAINT),
+        semibold(&label, metrics::FONT_MICRO).color(colors::text_faint()),
     );
     ui.add_space(metrics::SPACE_XS / 2.0);
 }
@@ -202,28 +314,28 @@ pub fn hairline(ui: &mut egui::Ui) {
     let rect = ui.available_rect_before_wrap();
     let h = rect.height().min(1.0);
     let line = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width().min(ui.available_width()), h));
-    ui.painter().rect_filled(line, 0.0, colors::BORDER.gamma_multiply(0.5));
+    ui.painter().rect_filled(line, 0.0, colors::border().gamma_multiply(0.5));
     ui.add_space(metrics::SPACE_XS);
 }
 
 /// 说明性弱文字
 pub fn dim_text(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.label(egui::RichText::new(text.into()).size(metrics::FONT_SMALL).color(colors::TEXT_DIM));
+    ui.label(egui::RichText::new(text.into()).size(metrics::FONT_SMALL).color(colors::text_dim()));
 }
 
 
 /// 信息行（正文亮度、小字号——比 dim_text 更强调）
 pub fn info_text(ui: &mut egui::Ui, text: impl Into<String>) {
-    ui.label(egui::RichText::new(text.into()).size(metrics::FONT_SMALL + 0.5).color(colors::TEXT));
+    ui.label(egui::RichText::new(text.into()).size(metrics::FONT_SMALL + 0.5).color(colors::text()));
 }
 
 /// 卡片容器帧
 pub fn card_frame(ui: &egui::Ui) -> egui::Frame {
     egui::Frame::group(ui.style())
-        .fill(colors::SURFACE)
+        .fill(colors::surface())
         .corner_radius(metrics::ROUNDING_CARD)
         .inner_margin(egui::Margin::symmetric(metrics::SPACE_LG as i8, metrics::SPACE_MD as i8))
-        .stroke(Stroke::new(1.0, colors::BORDER))
+        .stroke(Stroke::new(1.0, colors::border()))
 }
 
 /// 状态徽标（彩色小胶囊文字）
@@ -235,6 +347,45 @@ pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).size(metrics::FONT_SMALL).color(color).strong());
         });
+}
+
+// ——— 分段选择控件（toggle group）———
+/// 分段选择器：单强调色商业控件。options = (值, 标签) 列表，返回是否变更。
+/// 选中段=填充 hover 表面+强调色细边，未选=半透底弱字，段间无缝拼合。
+pub fn segmented<T: PartialEq + Clone>(
+    ui: &mut egui::Ui,
+    current: &mut T,
+    options: &[(T, &str)],
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let n = options.len();
+        for (i, (val, label)) in options.iter().enumerate() {
+            let selected = *current == *val;
+            let r = metrics::ROUNDING_BTN;
+            let rounding = egui::CornerRadius {
+                nw: if i == 0 { r } else { 0 },
+                sw: if i == 0 { r } else { 0 },
+                ne: if i == n - 1 { r } else { 0 },
+                se: if i == n - 1 { r } else { 0 },
+            };
+            let (fill, stroke, text_color) = if selected {
+                (colors::surface_hover(), Stroke::new(1.0, colors::accent()), colors::text())
+            } else {
+                (colors::surface().gamma_multiply(0.6), Stroke::new(1.0, colors::border()), colors::text_dim())
+            };
+            let btn = egui::Button::new(egui::RichText::new(*label).size(metrics::FONT_SMALL).color(text_color))
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(rounding);
+            if ui.add(btn).clicked() && !selected {
+                *current = val.clone();
+                changed = true;
+            }
+        }
+    });
+    changed
 }
 
 // ——— phosphor 图标（与文字分离，UI 中格式为 `format!("{icon}  {text}")`） ———

@@ -137,7 +137,7 @@ fn preview_video_pipe_produces_frames() {
     let input = make_input(&dir, "prev.mkv", 3);
     let b = bins();
     let stop = Arc::new(AtomicBool::new(false));
-    let mut pipe = retrovid::preview::video::VideoPipe::spawn(&b, &input, 0.0, 320, 180, stop.clone())
+    let mut pipe = retrovid::preview::video::VideoPipe::spawn(&b, &input, 0.0, 320, 180, stop.clone(), None)
         .expect("视频管道启动");
     assert!(pipe.width > 0 && pipe.height > 0, "管道尺寸有效");
     // 等最多 3s 收帧
@@ -172,4 +172,38 @@ fn preview_audio_pipe_or_graceful_degrade() {
         }
     }
     stop.store(true, Ordering::Relaxed);
+}
+
+/// 回归：非零 seek 时 ASS 事件必须前移（测试转换无硬字幕 bug 的根因修复）
+#[test]
+fn ass_generation_shifts_events_by_seek() {
+    use retrovid::subtitles::{ass_generate, SubtitleMode, SubtitleSource};
+    let dir = std::env::temp_dir().join("rv_seek_shift_test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let srt = dir.join("in.srt");
+    std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:03,500\nHello Seek\n\n").unwrap();
+
+    let mut job = retrovid::queue::Job::new(1, std::path::PathBuf::from("/tmp/in.mkv"), "3ds-sbs".into());
+    job.subtitles.source = SubtitleSource::External(srt.clone());
+    job.subtitles.mode = SubtitleMode::Burn;
+    job.seek_secs = Some(2.0);
+
+    let preset = retrovid::presets::PresetRegistry::load_with_user_dir(std::path::PathBuf::from("/nonexistent"))
+        .unwrap().get("3ds-sbs").unwrap().clone();
+    let ass = dir.join("out.ass");
+    ass_generate::generate_for_job(&srt, &job, &preset, &ass).unwrap();
+    let content = std::fs::read_to_string(&ass).unwrap();
+    let dialogue = content.lines().find(|l| l.starts_with("Dialogue:")).expect("no dialogue");
+
+    // 事件 1.0-3.5s 前移 2s → 0.0-1.5s（起点钳制到 0）
+    assert!(dialogue.contains("0:00:00.00"), "shifted start should clamp to 0: {dialogue}");
+    assert!(dialogue.contains("0:00:01.50"), "shifted end should be 1.5s: {dialogue}");
+
+    // 对照：无 seek 保持原始时间
+    job.seek_secs = None;
+    let ass0 = dir.join("out0.ass");
+    ass_generate::generate_for_job(&srt, &job, &preset, &ass0).unwrap();
+    let content0 = std::fs::read_to_string(&ass0).unwrap();
+    let dialogue0 = content0.lines().find(|l| l.starts_with("Dialogue:")).unwrap();
+    assert!(dialogue0.contains("0:00:01.00"), "unshifted start: {dialogue0}");
 }

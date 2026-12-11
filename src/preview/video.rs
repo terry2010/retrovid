@@ -33,14 +33,25 @@ impl VideoPipe {
         out_w: u32,
         out_h: u32,
         stop: Arc<AtomicBool>,
+        burn_ass: Option<&Path>,
     ) -> anyhow::Result<Self> {
+        // -copyts：输入 seek 后帧仍携带原始时间轴 PTS——subtitles 滤镜按原始时间轴匹配事件，
+        // 预览拖动/seek 无需重新生成 ASS（转换输出必须从 0 起所以走另一条 shift 路径）
+        let vf = match burn_ass {
+            Some(ass) => {
+                let esc = crate::subtitles::sbs_ass::escape_filter_path(&ass.to_string_lossy());
+                format!("scale={out_w}:{out_h},subtitles='{esc}'")
+            }
+            None => format!("scale={out_w}:{out_h}"),
+        };
         let mut child = Command::new(&bins.ffmpeg)
             .args([
                 "-hide_banner", "-loglevel", "error",
                 "-ss", &format!("{:.3}", seek_secs),
+                "-copyts",
                 "-stream_loop", "-1",
                 "-i", &input.to_string_lossy(),
-                "-vf", &format!("scale={out_w}:{out_h}"),
+                "-vf", &vf,
                 "-r", &PREVIEW_FPS.to_string(),
                 "-f", "rawvideo",
                 "-pix_fmt", "rgba",

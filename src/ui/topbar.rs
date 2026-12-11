@@ -8,18 +8,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let lang = state.lang();
     egui::Panel::top("topbar")
         .exact_size(52.0)
-        .frame(egui::Frame::NONE.fill(colors::BG_PANEL).inner_margin(egui::Margin::symmetric(metrics::SPACE_LG as i8, 0)))
+        .frame(egui::Frame::NONE.fill(colors::bg_panel()).inner_margin(egui::Margin::symmetric(metrics::SPACE_LG as i8, 0)))
         .show(ui, |ui| {
             ui.centered_and_justified(|ui| {
                 ui.horizontal(|ui| {
                     // 品牌
                     ui.label(
-                        crate::ui::theme::semibold(icon_text(icons::FILM, "RetroVid"), metrics::FONT_HEADING).color(colors::ACCENT),
+                        crate::ui::theme::semibold(icon_text(icons::FILM, "RetroVid"), metrics::FONT_HEADING).color(colors::accent()),
                     );
                     ui.add_space(metrics::SPACE_LG);
 
                     // 默认预设
-                    ui.label(egui::RichText::new(t!(lang, "Default preset:")).color(colors::TEXT_DIM).size(metrics::FONT_SMALL));
+                    ui.label(egui::RichText::new(t!(lang, "Default preset:")).color(colors::text_dim()).size(metrics::FONT_SMALL));
                     let current = state.settings.default_preset.clone();
                     let ids = state.registry.ids();
                     egui::ComboBox::from_id_salt("default_preset")
@@ -39,7 +39,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.separator();
 
                     // 输出目录
-                    ui.label(egui::RichText::new(t!(lang, "Output:")).color(colors::TEXT_DIM).size(metrics::FONT_SMALL));
+                    ui.label(egui::RichText::new(t!(lang, "Output:")).color(colors::text_dim()).size(metrics::FONT_SMALL));
                     let out = state.settings.output_dir.to_string_lossy().to_string();
                     let short = if out.len() > 32 { format!("…{}", &out[out.len() - 32..]) } else { out };
                     ui.monospace(egui::RichText::new(short).size(metrics::FONT_SMALL))

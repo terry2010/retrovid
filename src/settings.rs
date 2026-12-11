@@ -12,6 +12,8 @@ pub struct Settings {
     pub ffmpeg_mode: String,       // auto | bundled | system | custom
     pub ffmpeg_custom_path: String,
     pub language: String,          // auto | en | zh | ja
+    #[serde(default = "default_theme")]
+    pub theme: String,             // dark | light
 }
 
 impl Default for Settings {
@@ -23,8 +25,13 @@ impl Default for Settings {
             ffmpeg_mode: "auto".into(),
             ffmpeg_custom_path: String::new(),
             language: "auto".into(),
+            theme: default_theme(),
         }
     }
+}
+
+fn default_theme() -> String {
+    "dark".to_string()
 }
 
 pub fn default_output_dir() -> PathBuf {

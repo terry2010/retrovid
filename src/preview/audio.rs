@@ -185,6 +185,13 @@ impl AudioPipe {
         })
     }
 
+    /// 音量 0.0-1.0（rodio Player 线性增益）
+    pub fn set_volume(&self, vol: f32) {
+        if let Some(p) = &self.player {
+            p.set_volume(vol);
+        }
+    }
+
     pub fn pause(&self) {
         if let Some(p) = &self.player {
             p.pause();

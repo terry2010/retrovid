@@ -32,6 +32,7 @@ fn cancel_mid_conversion_deterministic() {
     let out_dir = std::env::temp_dir().join(format!("rv-cancel-{}", std::process::id()));
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.output_dir = out_dir.clone();
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
@@ -72,6 +73,7 @@ fn ffmpeg_failure_with_valid_input() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     // 输出到不存在的深层路径，且父目录是文件——创建必然失败
     let blocker = std::env::temp_dir().join(format!("rv-blocker-{}", std::process::id()));
     std::fs::write(&blocker, b"i am a file").unwrap();
@@ -99,6 +101,7 @@ fn conversion_eta_progress_events() {
     let out_dir = std::env::temp_dir().join(format!("rv-eta-{}", std::process::id()));
     std::fs::create_dir_all(&out_dir).unwrap();
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.output_dir = out_dir;
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;

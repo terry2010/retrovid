@@ -3,6 +3,13 @@ use std::path::PathBuf;
 
 use crate::presets::config_dir;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SubtitleStylePreset {
+    pub name: String,
+    pub primary_color: String,   // ASS &HAABBGGRR
+    pub outline_color: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)] // 缺字段用 Default 填充——用户删行/版本升级加字段不丢配置
 pub struct Settings {
@@ -14,6 +21,9 @@ pub struct Settings {
     pub language: String,          // auto | en | zh | ja
     #[serde(default = "default_theme")]
     pub theme: String,             // dark | light
+    /// 用户自定义字幕样式预设（命名保存）
+    #[serde(default)]
+    pub custom_subtitle_styles: Vec<SubtitleStylePreset>,
 }
 
 impl Default for Settings {
@@ -26,6 +36,7 @@ impl Default for Settings {
             ffmpeg_custom_path: String::new(),
             language: "auto".into(),
             theme: default_theme(),
+            custom_subtitle_styles: Vec::new(),
         }
     }
 }

@@ -57,7 +57,7 @@ pub struct AppState {
     pub logs: VecDeque<String>,
     pub show_settings: bool,
     /// 队列空时拖入的字幕——等首个视频入队后挂载
-    pub pending_subtitle: Option<PathBuf>,
+    pub pending_subtitles: std::collections::VecDeque<PathBuf>,
     pub show_test_dialog: Option<u64>, // 测试弹窗打开的 job id
 
     task_tx: Sender<ConversionTask>,
@@ -110,7 +110,7 @@ impl AppState {
             running_job: None,
             logs: VecDeque::new(),
             show_settings: false,
-            pending_subtitle: None,
+            pending_subtitles: std::collections::VecDeque::new(),
             show_test_dialog: None,
             task_tx,
             event_rx,
@@ -130,30 +130,62 @@ impl AppState {
     /// 视频文件正常入队。返回是否产生了任何效果。
     pub fn add_files_with_subtitle_routing(&mut self, paths: Vec<PathBuf>) {
         let (subs, videos): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| is_subtitle_file(p));
-        // 字幕：挂到当前选中任务（无选中则挂最新入队的）
-        for sub in subs {
-            let target = self.selected.or_else(|| self.queue.jobs.last().map(|j| j.id));
-            if let Some(id) = target {
-                if let Some(job) = self.queue.get_mut(id) {
-                    job.subtitles.source = crate::subtitles::SubtitleSource::External(sub.clone());
-                    let lang = self.lang();
-                    let name = sub.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    self.log(crate::i18n::trf(lang, "Subtitle attached: {}", &[&name]));
-                }
-            } else {
-                // 队列空——记下待挂载（首个视频入队后生效）
-                self.pending_subtitle = Some(sub);
-            }
-        }
+        // 先加视频——字幕匹配能命中同批拖入的影片
         let added = self.add_files(videos);
-        // 有待挂载字幕且本次有入队 → 挂到第一个新任务
+        let multi = subs.len() > 1;
+        for sub in subs {
+            self.attach_subtitle(sub, multi);
+        }
+        // 视频入队后消费 pending 字幕队列（FIFO——先拖的先挂）
         if added > 0 {
-            if let Some(sub) = self.pending_subtitle.take() {
-                if let Some(job) = self.queue.jobs.last_mut() {
-                    job.subtitles.source = crate::subtitles::SubtitleSource::External(sub);
+            while let Some(sub) = self.pending_subtitles.pop_front() {
+                // 找无字幕源的任务挂载
+                let target = self.queue.jobs.iter_mut().find(|j| matches!(j.subtitles.source, crate::subtitles::SubtitleSource::None));
+                match target {
+                    Some(job) => {
+                        job.subtitles.source = crate::subtitles::SubtitleSource::External(sub);
+                    }
+                    None => {
+                        // 没空位——放回队首等下一批
+                        self.pending_subtitles.push_front(sub);
+                        break;
+                    }
                 }
             }
         }
+    }
+
+    /// 单个字幕的挂载决策：
+    /// 1. 文件名 stem 精确匹配某个视频任务 → 挂该任务
+    /// 2. 单个拖入且非匹配 → 挂当前选中（允许覆盖——用户故意替换）
+    /// 3. 批量拖入 → 挂第一个还没有字幕的任务
+    /// 4. 无空位 → pending 队列（不再互相覆盖丢失）
+    fn attach_subtitle(&mut self, sub: PathBuf, multi: bool) {
+        let stem = sub.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        // 1. 文件名匹配
+        let matched_id = self.queue.jobs.iter().find(|j| {
+            j.input.file_stem().map(|s| s.to_string_lossy().to_lowercase()) == Some(stem.clone())
+        }).map(|j| j.id);
+        // 2/3. 目标选择
+        let target = matched_id
+            .or(if multi {
+                // 批量：首个无字幕任务
+                self.queue.jobs.iter().find(|j| matches!(j.subtitles.source, crate::subtitles::SubtitleSource::None)).map(|j| j.id)
+            } else {
+                // 单个：选中或最新（允许覆盖替换）
+                self.selected.or_else(|| self.queue.jobs.last().map(|j| j.id))
+            });
+        if let Some(id) = target {
+            if let Some(job) = self.queue.get_mut(id) {
+                job.subtitles.source = crate::subtitles::SubtitleSource::External(sub.clone());
+                let lang = self.lang();
+                let name = sub.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.log(crate::i18n::trf(lang, "Subtitle attached: {}", &[&name]));
+                return;
+            }
+        }
+        // 4. 无目标——入 pending 队列
+        self.pending_subtitles.push_back(sub);
     }
 
     /// 添加文件入队：probe + 3D 自动识别。返回成功添加数

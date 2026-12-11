@@ -11,6 +11,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov5-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -37,6 +38,7 @@ use egui_kittest::kittest::Queryable;
 #[test]
 fn topbar_preset_combo_selects() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -67,6 +69,7 @@ fn topbar_preset_combo_selects() {
 #[test]
 fn topbar_long_output_dir_truncates() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = PathBuf::from("/very/long/path/that/exceeds/thirtytwo/chars/definitely/output");
     let mut harness = new_harness!(
@@ -83,6 +86,7 @@ fn topbar_long_output_dir_truncates() {
 #[test]
 fn topbar_settings_button_opens() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -106,6 +110,7 @@ fn topbar_settings_button_opens() {
 #[test]
 fn settings_ffmpeg_mode_custom_shows_path_field() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.show_settings = true;
     app.settings.ffmpeg_mode = "custom".into();
@@ -122,6 +127,7 @@ fn settings_ffmpeg_mode_custom_shows_path_field() {
 #[test]
 fn settings_ffmpeg_mode_combo_select() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = new_harness!(
@@ -151,6 +157,7 @@ fn settings_ffmpeg_mode_combo_select() {
 #[test]
 fn settings_bins_error_display() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.show_settings = true;
     app.bins_error = Some("Test错误: ffmpeg 未找到".into());
@@ -280,6 +287,7 @@ fn app_auto_start_triggers_on_add() {
 #[test]
 fn app_add_nonexistent_file_graceful() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.add_files(vec![PathBuf::from("/nonexistent/video-xyz.mkv")]);
     // 探测失败路径覆盖——job 存在但无 probe 或标记失败
@@ -292,6 +300,7 @@ fn worker_embedded_subtitle_extraction_failure() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/standard.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("rv-embfail-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -328,12 +337,19 @@ fn detail_stereo_mode_display() {
         app
     );
     harness.run_steps(2);
-    assert!(harness.query_all_by_label_contains("3D metadata").count() > 0, "stereo 元数据显示");
+    // 紧凑布局：stereo 元数据在输入区展开态内——先点文件名行展开
+    {
+        let mut nodes = harness.query_all_by_label_contains("hsbs.mkv");
+        if let Some(n) = nodes.next() { n.click(); }
+    }
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("3D metadata").count() > 0, "stereo 元数据显示（展开后）");
 }
 
 #[test]
 fn detail_no_probe_fallback() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.add_files(vec![PathBuf::from("/nonexistent/xyz.mkv")]);
     if app.queue.jobs.is_empty() { return; }
@@ -348,3 +364,4 @@ fn detail_no_probe_fallback() {
     assert!(harness.query_all_by_label_contains("Probe info unavailable").count() > 0 || harness.query_all_by_label_contains("Details").count() > 0,
         "无 probe 回退渲染");
 }
+

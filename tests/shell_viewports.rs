@@ -21,6 +21,7 @@ fn make_harness(app: AppState) -> Harness<'static, AppState> {
 #[test]
 fn settings_viewport_branch_executes() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.show_settings = true; // 直接开启设置窗口分支
     let mut h = make_harness(app);
@@ -33,6 +34,7 @@ fn settings_viewport_branch_executes() {
 #[test]
 fn statusbar_and_log_lines_render() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     // 制造日志条目覆盖状态栏日志分支
     app.logs.push_back("[test] hello".to_string());
@@ -43,6 +45,7 @@ fn statusbar_and_log_lines_render() {
 #[test]
 fn queue_with_running_job_full_shell() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let f = std::path::PathBuf::from("/tmp/demo.mkv");
     app.add_files(vec![f]);

@@ -19,6 +19,7 @@ fn add_files_probes_and_detects() {
         return;
     }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     let n = app.add_files(vec![asset.clone()]);
     assert_eq!(n, 1);
     assert_eq!(app.queue.jobs.len(), 1);
@@ -32,6 +33,7 @@ fn add_files_probes_and_detects() {
 #[test]
 fn add_files_skips_non_video() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     let n = app.add_files(vec![PathBuf::from("/tmp/fake.txt")]);
     assert_eq!(n, 0);
     assert!(app.queue.jobs.is_empty());
@@ -40,6 +42,7 @@ fn add_files_skips_non_video() {
 #[test]
 fn status_summary_text() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "zh".into();
     assert!(app.status_summary().contains("就绪"));
     // 英文模式
@@ -54,6 +57,7 @@ fn build_task_composes_spec() {
         return;
     }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
     let task = app.build_task(id).expect("任务构建");
@@ -66,6 +70,7 @@ fn build_task_composes_spec() {
 fn job_lifecycle_via_events() {
     // 不真跑 ffmpeg，直接验证事件处理逻辑——用队列 API 模拟
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.queue.add(PathBuf::from("/fake/a.mkv"), "3ds-2d");
     let id = app.queue.jobs[0].id;
     if let Some(j) = app.queue.get_mut(id) {
@@ -87,10 +92,11 @@ fn utility_functions() {
 fn subtitle_drop_routes_to_selected_job() {
     // 修复验证：拖入字幕文件 → 挂到选中视频的外挂字幕源
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     // 无视频时拖字幕 → pending
     app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/test.srt")]);
-    assert!(app.pending_subtitle.is_some(), "空队列字幕应 pending");
+    assert!(!app.pending_subtitles.is_empty(), "空队列字幕应 pending");
     // 入队视频 → pending 字幕自动挂载
     let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if video.exists() {
@@ -103,6 +109,7 @@ fn subtitle_drop_routes_to_selected_job() {
 #[test]
 fn subtitle_drop_with_existing_queue() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !video.exists() { return; }
@@ -122,4 +129,57 @@ fn subtitle_drop_with_existing_queue() {
     assert!(retrovid::app::is_subtitle_file(std::path::Path::new("a.srt")));
     assert!(retrovid::app::is_subtitle_file(std::path::Path::new("b.ASS")));
     assert!(!retrovid::app::is_subtitle_file(std::path::Path::new("c.mkv")));
+}
+
+/// 回归#7：拖入第二个字幕不应挤掉第一个
+#[test]
+fn multiple_subtitle_drops_dont_clobber() {
+    let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
+    app.settings.language = "en".into();
+    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
+    if !video.exists() { return; }
+    // 场景1：队列只有一个视频，批量拖入两个字幕——第一个挂视频，第二个进 pending 而不是覆盖
+    app.add_files(vec![video.clone()]);
+    app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/a.srt"), PathBuf::from("/tmp/b.srt")]);
+    let job = &app.queue.jobs[0];
+    match &job.subtitles.source {
+        retrovid::subtitles::SubtitleSource::External(p) => {
+            assert!(p.to_string_lossy().contains("a.srt"), "第一个挂任务: {p:?}");
+        }
+        other => panic!("应为外挂: {other:?}"),
+    }
+    assert_eq!(app.pending_subtitles.len(), 1, "第二个进 pending 不丢失");
+    assert!(app.pending_subtitles[0].to_string_lossy().contains("b.srt"));
+}
+
+/// 文件名匹配：movie.srt 挂 movie.mkv 而不是选中任务
+#[test]
+fn subtitle_filename_matching() {
+    let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
+    app.settings.language = "en".into();
+    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
+    if !video.exists() { return; }
+    app.add_files(vec![video.clone()]);
+    // 文件名匹配 hsbs.mkv 的字幕
+    app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/hsbs.srt")]);
+    let job = &app.queue.jobs[0];
+    assert!(matches!(job.subtitles.source, retrovid::subtitles::SubtitleSource::External(_)), "stem 匹配挂载");
+}
+
+/// pending 队列 FIFO：多个 pending 字幕按序挂到后续入队视频
+#[test]
+fn pending_queue_fifo_distribution() {
+    let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
+    app.settings.language = "en".into();
+    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
+    if !video.exists() { return; }
+    // 空队列连拖两个字幕——都进 pending
+    app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/first.srt")]);
+    app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/second.srt")]);
+    assert_eq!(app.pending_subtitles.len(), 2, "两个字幕都保留");
+    assert!(app.pending_subtitles[0].to_string_lossy().contains("first.srt"), "FIFO 顺序");
+    assert!(app.pending_subtitles[1].to_string_lossy().contains("second.srt"));
 }

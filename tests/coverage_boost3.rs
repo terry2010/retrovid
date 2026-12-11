@@ -12,6 +12,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov3-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -155,8 +156,10 @@ fn detail_input3d_combobox_interaction() {
     );
     harness.run_steps(3);
     use egui_kittest::kittest::Queryable;
-    // 3D 格式区段渲染（ComboBox 选中文字不作为节点暴露，点击交互略过）
-    assert!(harness.query_all_by_label_contains("3D").count() > 0, "3D 格式区段渲染");
+    // 紧凑布局后区段标签为图标（painted 不可查询）——断言下拉数量证明各区段渲染
+    // （预设+音轨+3D+字幕源+烧录模式 = 至少 5 个 ComboBox）
+    let ncombos = harness.query_all_by_role(egui::accesskit::Role::ComboBox).count();
+    assert!(ncombos >= 5, "详情面板各区段下拉渲染: {ncombos}");
 }
 
 // ——— ffmpeg/mod.rs locate 分支 ———
@@ -236,6 +239,7 @@ fn binary_version_smoke() {
 #[test]
 fn topbar_output_dir_button_renders() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -252,6 +256,7 @@ fn topbar_output_dir_button_renders() {
 #[test]
 fn settings_close_button() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = new_harness!(
@@ -311,6 +316,7 @@ fn queue_panel_renders_failed_state() {
 #[test]
 fn queue_panel_empty_state() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -389,6 +395,7 @@ fn detail_embedded_subtitle_source() {
 #[test]
 fn detail_no_video_shows_hint() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {

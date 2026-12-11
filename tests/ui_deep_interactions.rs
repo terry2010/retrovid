@@ -13,6 +13,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-ui-deep-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -176,6 +177,7 @@ fn queue_remove_and_clear_buttons() {
 #[test]
 fn settings_checkbox_toggle() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = new_harness!(
@@ -195,6 +197,7 @@ fn settings_checkbox_toggle() {
 #[test]
 fn topbar_preset_combo_interaction() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -296,7 +299,8 @@ fn test_dialog_conversion_burns_subtitles_at_nonzero_seek() {
     harness.run_steps(2);
     // 开始转换
     harness.get_all_by_label_contains("Start Test Conversion").next().expect("按钮").click();
-    for _ in 0..100 {
+    // 并行测试时多个 ffmpeg 竞争 CPU——等待窗口放宽到 60s（快时立即退出无成本）
+    for _ in 0..600 {
         harness.step();
         std::thread::sleep(std::time::Duration::from_millis(100));
         if harness.state().1.output_file.is_some() {

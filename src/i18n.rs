@@ -43,18 +43,22 @@ impl Lang {
 
     /// 从系统 locale 环境猜测（LANG/LC_ALL: zh_CN.UTF-8 / ja_JP / en_US...）
     pub fn detect_system() -> Lang {
-        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-            if let Ok(v) = std::env::var(var) {
-                let v = v.to_lowercase();
-                if v.starts_with("zh") {
-                    return Lang::Zh;
-                }
-                if v.starts_with("ja") {
-                    return Lang::Ja;
-                }
-                if v.starts_with("en") {
-                    return Lang::En;
-                }
+        // 操作系统级检测优先——macOS/Windows GUI 应用从 Finder/资源管理器启动时
+        // 不继承 shell locale 环境变量，env 检测在该场景整个失效
+        let candidates: Vec<String> = sys_locale::get_locale()
+            .into_iter()
+            .chain(["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().filter_map(|v| std::env::var(v).ok()))
+            .collect();
+        for v in candidates {
+            let v = v.to_lowercase().replace('_', "-");
+            if v.starts_with("zh") {
+                return Lang::Zh;
+            }
+            if v.starts_with("ja") {
+                return Lang::Ja;
+            }
+            if v.starts_with("en") {
+                return Lang::En;
             }
         }
         Lang::En
@@ -185,6 +189,15 @@ fn zh(key: &'static str) -> &'static str {
         "Save & Close" => "保存并关闭",
         "auto" => "自动",
         "Theme:" => "主题：",
+        "Settings are saved automatically" => "设置自动保存",
+        "Collapse" => "收起",
+        "Save" => "保存",
+        "Name:" => "命名：",
+        "Save style…" => "保存样式…",
+        "Apply…" => "应用…",
+        "Style:" => "样式：",
+        "Outline color:" => "描边颜色：",
+        "Text color:" => "文字颜色：",
         "Dark" => "深色",
         "Light" => "浅色",
         "bundled" => "捆绑",
@@ -324,6 +337,15 @@ fn ja(key: &'static str) -> &'static str {
         "Save & Close" => "保存して閉じる",
         "auto" => "自動",
         "Theme:" => "テーマ：",
+        "Settings are saved automatically" => "設定は自動保存されます",
+        "Collapse" => "折りたたむ",
+        "Save" => "保存",
+        "Name:" => "名前：",
+        "Save style…" => "スタイル保存…",
+        "Apply…" => "適用…",
+        "Style:" => "スタイル：",
+        "Outline color:" => "縁色：",
+        "Text color:" => "文字色：",
         "Dark" => "ダーク",
         "Light" => "ライト",
         "bundled" => "同梱",

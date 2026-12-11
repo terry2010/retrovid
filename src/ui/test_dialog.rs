@@ -106,16 +106,9 @@ impl TestDialogState {
         if self.layout_manual {
             return;
         }
-        let fmt = job.effective_input3d();
-        let is_ou = fmt.is_ou_family();
-        let is_portrait = state.probes.get(&self.job_id)
-            .map(|p| p.height as f32 > p.width as f32 * 1.2)
-            .unwrap_or(false);
-        self.layout = if is_ou || is_portrait {
-            PreviewLayout::Horizontal
-        } else {
-            PreviewLayout::Vertical
-        };
+        // 默认纵向三段：原始视频/测试生成视频/功能按钮（用户指定）
+        self.layout = PreviewLayout::Vertical;
+        let _ = (job, state);
     }
 
     /// 主渲染：把内容直接渲染进宿主 ui（独立 viewport 窗口或测试容器）。
@@ -361,8 +354,15 @@ impl TestDialogState {
         let avail = ui.available_width().min(640.0);
         let aspect = self.src_texture.as_ref().map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32).unwrap_or(0.5);
         let size = egui::vec2(avail, avail * aspect);
+        let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
+
+        // 视频画面——点击切换暂停/播放（#5）
+        let mut toggled = false;
         if let Some(tex) = &self.src_texture {
-            ui.image((tex.id(), size));
+            let resp = ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()));
+            if resp.clicked() {
+                toggled = true;
+            }
         } else {
             ui.allocate_ui(size, |ui| {
                 ui.centered_and_justified(|ui| {
@@ -370,13 +370,41 @@ impl TestDialogState {
                 });
             });
         }
-        // 传输控制行：播放/跳过 + 进度条（可拖拽定位=选测试起点） + 时间 + 音量
-        let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
+        if toggled {
+            if self.src_player.is_playing() {
+                self.pos_base = self.play_pos(duration);
+                self.playing_since = None;
+                self.src_player.pause();
+            } else {
+                self.playing_since = Some(std::time::Instant::now());
+                self.src_player.resume();
+            }
+        }
+
+        // 进度条——紧邻视频下方、与视频等宽（#6）
+        let mut pos = self.play_pos(duration);
+        let resp = ui.add_sized(
+            [size.x, 20.0],
+            egui::Slider::new(&mut pos, 0.0..=duration.max(1.0)).show_value(false),
+        );
+        if resp.drag_started() {
+            self.scrubbing = true;
+        }
+        if resp.dragged() {
+            self.pos_base = pos;
+            self.playing_since = if self.src_player.is_playing() { Some(std::time::Instant::now()) } else { None };
+        }
+        if resp.drag_stopped() {
+            self.scrubbing = false;
+            self.seek_secs = pos.clamp(0.0, (duration - 1.0).max(0.0));
+            self.reopen_source_preview(state, job);
+        }
+
+        // 传输行：播放/跳过 + 时间 + 音量（音量移入此行 #9）
         ui.horizontal(|ui| {
             let playing = self.src_player.is_playing();
             if ui.button(if playing { icons::PAUSE } else { icons::PLAY }).clicked() {
                 if playing {
-                    // 暂停：沉淀位置基准
                     self.pos_base = self.play_pos(duration);
                     self.playing_since = None;
                     self.src_player.pause();
@@ -391,43 +419,19 @@ impl TestDialogState {
             if ui.button(format!("{}5s", icons::SKIP_FWD)).clicked() {
                 self.seek_relative(state, job, 5.0);
             }
-
-            // 进度条：占据剩余宽度，拖动即定位（同时就是测试起点——所见即所测）
-            let mut pos = self.play_pos(duration);
-            let bar_width = (ui.available_width() - 150.0).max(120.0);
-            let resp = ui.add_sized(
-                [bar_width, 18.0],
-                egui::Slider::new(&mut pos, 0.0..=duration.max(1.0)).show_value(false),
-            );
-            if resp.drag_started() {
-                self.scrubbing = true;
-            }
-            if resp.dragged() || self.scrubbing {
-                if resp.dragged() {
-                    // 拖动中实时更新位置显示（不重建管道）
-                    self.pos_base = pos;
-                    self.playing_since = if self.src_player.is_playing() { Some(std::time::Instant::now()) } else { None };
-                }
-            }
-            if resp.drag_stopped() {
-                self.scrubbing = false;
-                // 松手才重建管道定位
-                self.seek_secs = pos.clamp(0.0, (duration - 1.0).max(0.0));
-                self.reopen_source_preview(state, job);
-            }
-
             ui.label(egui::RichText::new(format!("{}/{}", human_duration(pos), human_duration(duration))).size(metrics::FONT_SMALL).color(colors::text_dim()));
-        });
-        // 音量行
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(icons::AUDIO).size(metrics::FONT_BODY).color(colors::text_dim()));
-            let mut vol = self.volume;
-            if ui.add_sized([120.0, 18.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
-                self.volume = vol;
-                self.src_player.set_volume(vol);
-                self.out_player.set_volume(vol);
-            }
-            ui.label(egui::RichText::new(format!("{:.0}%", self.volume * 100.0)).size(metrics::FONT_SMALL).color(colors::text_dim()));
+
+            // 音量右对齐
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(format!("{:.0}%", self.volume * 100.0)).size(metrics::FONT_SMALL).color(colors::text_dim()));
+                let mut vol = self.volume;
+                if ui.add_sized([90.0, 18.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
+                    self.volume = vol;
+                    self.src_player.set_volume(vol);
+                    self.out_player.set_volume(vol);
+                }
+                ui.label(egui::RichText::new(icons::AUDIO).size(metrics::FONT_BODY).color(colors::text_dim()));
+            });
         });
     }
 
@@ -440,10 +444,10 @@ impl TestDialogState {
     fn show_output_preview(&mut self, ui: &mut egui::Ui) {
         section_title(ui, t!(self.lang, "Output"));
         let avail = ui.available_width().min(640.0);
-        let aspect = self.out_texture.as_ref().map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32).unwrap_or(0.5);
-        let size = egui::vec2(avail, avail * aspect);
         match self.phase {
+            // 未生成时占位压缩为小条（#3——不再吃整个画面比例的大空盒）
             TestPhase::Idle | TestPhase::Converting => {
+                let size = egui::vec2(avail, 56.0);
                 ui.allocate_ui(size, |ui| {
                     ui.centered_and_justified(|ui| {
                         ui.small(if self.phase == TestPhase::Converting { t!(self.lang, "Converting…") } else { t!(self.lang, "Not tested yet") });
@@ -451,8 +455,14 @@ impl TestDialogState {
                 });
             }
             _ => {
+                let aspect = self.out_texture.as_ref().map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32).unwrap_or(0.5);
+                let size = egui::vec2(avail, avail * aspect);
                 if let Some(tex) = &self.out_texture {
-                    ui.image((tex.id(), size));
+                    // 成品视频点击切换暂停/播放（#8）
+                    let resp = ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()));
+                    if resp.clicked() {
+                        if self.out_player.is_playing() { self.out_player.pause() } else { self.out_player.resume() }
+                    }
                 } else {
                     ui.allocate_ui(size, |ui| {
                         ui.centered_and_justified(|ui| {
@@ -460,16 +470,16 @@ impl TestDialogState {
                         });
                     });
                 }
-            }
-        }
-        if matches!(self.phase, TestPhase::Done) {
-            ui.horizontal(|ui| {
-                let playing = self.out_player.is_playing();
-                if ui.add_enabled(self.out_player.is_open(), egui::Button::new(if playing { icons::PAUSE } else { icons::PLAY })).clicked() {
-                    if playing { self.out_player.pause() } else { self.out_player.resume() }
+                if matches!(self.phase, TestPhase::Done) {
+                    ui.horizontal(|ui| {
+                        let playing = self.out_player.is_playing();
+                        if ui.add_enabled(self.out_player.is_open(), egui::Button::new(if playing { icons::PAUSE } else { icons::PLAY })).clicked() {
+                            if playing { self.out_player.pause() } else { self.out_player.resume() }
+                        }
+                        ui.small(trf(self.lang, "Duration", &[&human_duration(self.duration_secs)]));
+                    });
                 }
-                ui.small(trf(self.lang, "Duration", &[&human_duration(self.duration_secs)]));
-            });
+            }
         }
     }
 
@@ -565,10 +575,14 @@ impl TestDialogState {
         self.out_texture = None;
         self.cancel = Arc::new(AtomicBool::new(false));
 
-        // 输出：临时目录固定名覆盖
+        // 输出：临时目录唯一名（并发/并行实例不互相踩踏）；清理上一次输出防堆积
+        if let Some(prev) = &self.output_file {
+            let _ = std::fs::remove_file(prev);
+        }
         let out_dir = std::env::temp_dir().join("retrovid_test");
         let _ = std::fs::create_dir_all(&out_dir);
-        let output = out_dir.join(format!("preview_{}.{}", preset.meta.id, preset.container.extension));
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let output = out_dir.join(format!("preview_{}_{}_{}.{}", preset.meta.id, self.job_id, nanos, preset.container.extension));
 
         let spec = ConvertSpec {
             input: job.input.clone(),

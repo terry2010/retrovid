@@ -1,6 +1,6 @@
 [package]
 name = "retrovid"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [dependencies]
@@ -15,6 +15,7 @@ rfd = "0.18.0"
 rodio = "0.23.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sys-locale = "0.3.2"
 thiserror = "2.0.21"
 toml = "1.2.3"
 tracing = "0.1.44"

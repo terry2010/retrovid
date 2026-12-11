@@ -73,14 +73,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\
     );
 
     for ev in events {
-        let positions = dialogue_positions(layout, style.margin_v);
-        for (x, y) in positions {
+        // 边距约束定位（不用 \\pos）：libass 在边距盒内换行+居中——
+        // 长行限制在单眼宽度内，杜绝两眼副本中间重叠（\\pos 不换行会溢出）
+        let margin_sets = dialogue_margins(layout, style.margin_v);
+        for (ml, mr, mv) in margin_sets {
             let text = escape_ass_text(&ev.text_ass());
             out.push_str(&format!(
-                "Dialogue: 0,{},{},Default,,0,0,0,,{{\\an2\\pos({:.0},{:.0})}}{}\n",
+                "Dialogue: 0,{},{},Default,,{},{},{},,{{\\an2}}{}\n",
                 ass_timestamp(ev.start_ms),
                 ass_timestamp(ev.end_ms),
-                x, y,
+                ml, mr, mv,
                 text,
             ));
         }
@@ -88,22 +90,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\
     out
 }
 
-/// 计算每条字幕的 (x,y) 位置列表（2D=一个位置，SBS=左右眼两个位置）
-fn dialogue_positions(layout: AssLayout, margin_v: u32) -> Vec<(f32, f32)> {
+/// 计算每条字幕的 (MarginL, MarginR, MarginV) 列表（2D=一组，SBS=左右眼两组）
+/// 边距盒限定在单眼区域内→libass 自动换行且居中于该眼；
+/// 视差通过边距盒整体平移实现
+fn dialogue_margins(layout: AssLayout, margin_v: u32) -> Vec<(i32, i32, i32)> {
     match layout {
-        AssLayout::Flat { width, height } => {
-            vec![(width as f32 / 2.0, height as f32 - margin_v as f32)]
+        AssLayout::Flat { .. } => {
+            vec![(20, 20, margin_v as i32)]
         }
-        AssLayout::Sbs { width, height, depth_px } => {
-            let eye_w = width as f32 / 2.0;
-            let y = height as f32 - margin_v as f32;
-            let shift = depth_px as f32 / 2.0;
-            // 正 depth = 出屏 = 负视差：左副本右移(+shift)，右副本左移(-shift)
-            let left_cx = eye_w / 2.0;
-            let right_cx = eye_w + eye_w / 2.0;
+        AssLayout::Sbs { width, depth_px, .. } => {
+            let eye_w = (width / 2) as i32;
+            let side = 12; // 眼内侧边距
+            let shift = depth_px / 2;
+            let mv = margin_v as i32;
+            // 正 depth = 出屏 = 负视差：左眼边距盒右移，右眼边距盒左移
             vec![
-                (left_cx + shift, y),
-                (right_cx - shift, y),
+                (side + shift, eye_w + side - shift, mv),           // 左眼盒：[side+s, eye_w-side+s]
+                (eye_w + side - shift, side + shift, mv),           // 右眼盒：[eye_w+side-s, w-side-s]
             ]
         }
     }
@@ -161,9 +164,9 @@ mod tests {
         let ass = generate_ass(&sample_events(), AssLayout::Flat { width: 960, height: 544 }, &AssStyleSpec::default());
         assert!(ass.contains("PlayResX: 960"));
         assert!(ass.contains("PlayResY: 544"));
-        // 2 条事件 = 2 行 Dialogue
+        // 2 条事件 = 2 行 Dialogue（边距约束定位，无 \\pos）
         assert_eq!(ass.matches("Dialogue:").count(), 2);
-        assert!(ass.contains("\\pos(480,"));
+        assert!(ass.contains("Default,,20,20,"));
         // 多行用 \N 连接
         assert!(ass.contains("两行\\N测试"));
         // 时间格式正确
@@ -179,28 +182,29 @@ mod tests {
             &AssStyleSpec::default(),
         );
         assert_eq!(ass.matches("Dialogue:").count(), 4); // 每事件两份
-        assert!(ass.contains("\\pos(200,"));  // 左眼中心
-        assert!(ass.contains("\\pos(600,"));  // 右眼中心
+        // width=800 eye_w=400 side=12：左眼盒 MarginL=12 MarginR=412，右眼盒互换
+        assert!(ass.contains("Default,,12,412,"), "左眼边距: {}", ass);
+        assert!(ass.contains("Default,,412,12,"), "右眼边距");
     }
 
     #[test]
     fn sbs_depth_shifts_positions() {
-        // depth = +20（出屏）：左副本 +10 → 210，右副本 -10 → 590
+        // depth = +20（出屏）shift=+10：左眼盒右移 (22,402)，右眼盒左移 (402,22)
         let ass = generate_ass(
             &sample_events(),
             AssLayout::Sbs { width: 800, height: 240, depth_px: 20 },
             &AssStyleSpec::default(),
         );
-        assert!(ass.contains("\\pos(210,"), "左副本右移: {}", ass);
-        assert!(ass.contains("\\pos(590,"), "右副本左移");
-        // depth = -20（入屏）：左副本 190，右副本 610
+        assert!(ass.contains("Default,,22,402,"), "左眼盒右移: {}", ass);
+        assert!(ass.contains("Default,,402,22,"), "右眼盒左移");
+        // depth = -20（入屏）shift=-10：(2,422)/(422,2)
         let ass2 = generate_ass(
             &sample_events(),
             AssLayout::Sbs { width: 800, height: 240, depth_px: -20 },
             &AssStyleSpec::default(),
         );
-        assert!(ass2.contains("\\pos(190,"));
-        assert!(ass2.contains("\\pos(610,"));
+        assert!(ass2.contains("Default,,2,422,"));
+        assert!(ass2.contains("Default,,422,2,"));
     }
 
     #[test]

@@ -51,6 +51,7 @@ fn sample_probe() -> ProbeResult {
 
 fn app_with_job() -> AppState {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let id = app.queue.add(PathBuf::from("/tmp/TestVideos.mkv"), "3ds-sbs");
     if let Some(j) = app.queue.get_mut(id) {
@@ -69,6 +70,7 @@ fn fonts<State>(h: &mut Harness<'_, State>) {
 #[test]
 fn topbar_renders_and_settings_toggle() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -92,6 +94,7 @@ fn topbar_renders_and_settings_toggle() {
 #[test]
 fn queue_empty_state() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -157,13 +160,13 @@ fn detail_panel_full_render() {
     harness.run_steps(3);
     assert_exists!(harness, "Details");
     assert_exists!(harness, "1920×1080");
-    assert_exists!(harness, "OUTPUT PRESET");
-    assert_exists!(harness, "AUDIO TRACK");
-    assert_exists!(harness, "3D SOURCE FORMAT");
-    assert_exists!(harness, "SUBTITLES");
+    // 紧凑化重构后：分区标签废弃；ComboBox 选中文字不作为节点 label 暴露——用 role 验证下拉存在
+    assert!(harness.query_all_by_role(egui::accesskit::Role::ComboBox).count() >= 3, "预设/音轨/3D 多个下拉");
     assert_exists!(harness, "Full Conversion");
     assert_exists!(harness, "Test 10s");
-    assert_exists!(harness, "Test Conversion (preview window)");
+    assert_exists!(harness, "Test Conversion");
+    // 试转30s 已移除（#12）
+    assert!(harness.query_all_by_label_contains("Test 30s").count() == 0, "试转30s 应移除");
 }
 
 #[test]
@@ -178,8 +181,8 @@ fn detail_panel_audio_track_combo() {
     );
     fonts(&mut harness);
     harness.run_steps(2);
-    // Audio Track区标题渲染（双Audio Track probe 注入成功）
-    assert_exists!(harness, "AUDIO TRACK");
+    // 音轨下拉渲染（图标行紧凑化——ComboBox 存在即证明区块渲染）
+    assert!(harness.query_all_by_role(egui::accesskit::Role::ComboBox).count() >= 2);
 }
 
 #[test]
@@ -194,8 +197,8 @@ fn detail_panel_3d_format_combo_opens() {
     );
     fonts(&mut harness);
     harness.run_steps(2);
-    // 3D Source Format区渲染（SBS 预设专属）
-    assert_exists!(harness, "3D SOURCE FORMAT");
+    // 3D 源格式下拉渲染（SBS 预设专属——ComboBox 存在即证明区块渲染）
+    assert!(harness.query_all_by_role(egui::accesskit::Role::ComboBox).count() >= 2);
 }
 
 #[test]
@@ -239,6 +242,7 @@ fn test_dialog_layout_toggle() {
 #[test]
 fn settings_window_render() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(

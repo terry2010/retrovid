@@ -1,7 +1,7 @@
 use crate::app::AppState;
 use crate::i18n::trf;
 use crate::t;
-use crate::ui::theme::{colors, dim_text, metrics, primary_button, section_label, segmented, ThemeMode};
+use crate::ui::theme::{colors, dim_text, metrics, section_label, segmented, ThemeMode};
 
 /// 设置面板内容——在独立 viewport / 测试 Ui 中渲染
 pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
@@ -67,7 +67,9 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
             if state.settings.ffmpeg_mode == "custom" {
                 ui.horizontal(|ui| {
                     dim_text(ui, t!(lang, "Path:"));
-                    ui.text_edit_singleline(&mut state.settings.ffmpeg_custom_path);
+                    if ui.text_edit_singleline(&mut state.settings.ffmpeg_custom_path).lost_focus() {
+                        let _ = state.settings.save();
+                    }
                 });
             }
             if let Some(bins) = &state.bins {
@@ -82,7 +84,9 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
             // —— 转换 ——
             section_label(ui, t!(lang, "Conversion"));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut state.settings.auto_start, t!(lang, "Auto-start conversion when files are added"));
+                if ui.checkbox(&mut state.settings.auto_start, t!(lang, "Auto-start conversion when files are added")).changed() {
+                    let _ = state.settings.save();
+                }
             });
             ui.horizontal(|ui| {
                 dim_text(ui, t!(lang, "Output directory:"));
@@ -113,12 +117,7 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
                     let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
                 }
             });
-            ui.add_space(metrics::SPACE_MD);
-            ui.separator();
-
-            if primary_button(ui, t!(lang, "Save & Close")).clicked() {
-                let _ = state.settings.save();
-                state.show_settings = false;
-            }
+            ui.add_space(metrics::SPACE_SM);
+            dim_text(ui, t!(lang, "Settings are saved automatically"));
         });
 }

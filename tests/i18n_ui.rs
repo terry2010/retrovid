@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 fn app_with_job(lang: &str) -> AppState {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = lang.into();
     let id = app.queue.add(PathBuf::from("/tmp/demo.mkv"), "3ds-sbs");
     app.probes.insert(id, retrovid::ffmpeg::probe::ProbeResult {
@@ -108,15 +109,15 @@ fn language_switch_button_cycles() {
 
 #[test]
 fn detail_panel_trilingual_strings() {
-    for (lang, input_label, preset_label) in [
-        ("en", "INPUT", "OUTPUT PRESET"),
-        ("zh", "输入", "输出预设"),
-        ("ja", "入力", "出力プリセット"),
+    for (lang, detail_label, convert_label) in [
+        ("en", "Details", "Full Conversion"),
+        ("zh", "详情", "完整转换"),
+        ("ja", "詳細", "完全変換"),
     ] {
         let mut h = harness_for(app_with_job(lang));
         h.run_steps(2);
-        assert!(h.get_all_by_label_contains(input_label).count() > 0, "{lang} 输入区");
-        assert!(h.get_all_by_label_contains(preset_label).count() > 0, "{lang} 预设区");
+        assert!(h.get_all_by_label_contains(detail_label).count() > 0, "{lang} 详情标题");
+        assert!(h.get_all_by_label_contains(convert_label).count() > 0, "{lang} 完整转换按钮");
     }
 }
 

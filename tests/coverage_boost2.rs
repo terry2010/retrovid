@@ -191,6 +191,7 @@ fn app_start_job_full_cycle() {
         return;
     }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "zh".into();
     // 输出定向到临时目录
     app.settings.output_dir = std::env::temp_dir().join("retrovid-appstate-out");
@@ -223,6 +224,7 @@ fn app_start_job_full_cycle() {
 #[test]
 fn app_start_all_dispatch() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "zh".into();
     app.queue.add(PathBuf::from("/nonexistent/a.mkv"), "3ds-sbs");
     app.queue.add(PathBuf::from("/nonexistent/b.mkv"), "psp");
@@ -236,6 +238,7 @@ fn app_start_all_dispatch() {
 #[test]
 fn app_cancel_running() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "zh".into();
     app.cancel_running(); // 无运行任务也不 panic
     assert!(app.logs.iter().any(|l| l.contains("取消")));

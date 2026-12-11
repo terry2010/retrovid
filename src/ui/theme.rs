@@ -419,6 +419,11 @@ pub mod icons {
     pub const LAYOUT: &str = ph::ARROWS_VERTICAL;
     pub const LANGUAGE: &str = ph::TRANSLATE;
     pub const SAVING: &str = ph::CLOUD_ARROW_DOWN;
+    pub const EXPORT: &str = ph::EXPORT;
+    pub const FLAME: &str = ph::FIRE;
+    pub const CUBE: &str = ph::CUBE;
+    pub const EXPAND: &str = ph::CARET_DOWN;
+    pub const COLLAPSE: &str = ph::CARET_UP;
 }
 
 /// 图标+文字组合（图标着色与文字一致，间距一致）

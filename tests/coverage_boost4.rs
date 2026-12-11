@@ -12,6 +12,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov4-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -106,8 +107,8 @@ fn detail_audio_track_combo_interaction() {
         state_pair
     );
     harness.run_steps(3);
-    // Audio Track区段渲染
-    assert!(harness.query_all_by_label_contains("AUDIO TRACK").count() > 0);
+    // 音轨区段渲染（紧凑化后验证下拉存在）
+    assert!(harness.query_all_by_role(egui::accesskit::Role::ComboBox).count() > 0);
     // 点击第二个 combobox（Audio Track）——节点作用域隔离避免借用冲突
     let ncombos = harness.query_all_by_role(egui::accesskit::Role::ComboBox).count();
     if ncombos >= 2 {
@@ -224,25 +225,24 @@ fn detail_subtitle_mode_combo_interaction() {
         state_pair
     );
     harness.run_steps(3);
-    // 找模式选项（烧录/封装）
-    let ncombos = harness.query_all_by_role(egui::accesskit::Role::ComboBox).count();
-    for i in 0..ncombos {
-        {
-            let combos: Vec<_> = harness.query_all_by_role(egui::accesskit::Role::ComboBox).collect();
-            combos[i].click();
-        }
-        harness.run_steps(2);
-        let clicked = {
-            let mut nodes = harness.query_all_by_label_contains("封装");
-            nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
-        };
-        if clicked {
-            harness.run_steps(2);
-            let mode = harness.state().0.queue.get(id).unwrap().subtitles.mode;
-            assert!(matches!(mode, SubtitleMode::Mux | SubtitleMode::BurnAndMux), "Subtitles模式切换: {mode:?}");
-            return;
-        }
+    // 模式下拉在紧凑布局中的顺序：预设0/音轨1/3D2/字幕源3/模式4——
+    // 直接首个动作点 index 4（无其他弹窗干扰，最确定）
+    {
+        let combos: Vec<_> = harness.query_all_by_role(egui::accesskit::Role::ComboBox).collect();
+        assert!(combos.len() >= 5, "下拉数量足够: {}", combos.len());
+        combos[4].click();
     }
+    harness.run_steps(2);
+    // en 标签：Burn-in / Mux / Burn-in+Mux——点 Mux（注意 Burn-in+Mux 也含 Mux 子串，取精确短匹配优先）
+    // Mux/Burn-in+Mux 均满足断言——点第一个匹配即可
+    let clicked = {
+        let nodes: Vec<_> = harness.query_all_by_label_contains("Mux").collect();
+        nodes.first().map(|n| { n.click(); true }).unwrap_or(false)
+    };
+    assert!(clicked, "Mux 选项应出现");
+    harness.run_steps(2);
+    let mode = harness.state().0.queue.get(id).unwrap().subtitles.mode;
+    assert!(matches!(mode, SubtitleMode::Mux | SubtitleMode::BurnAndMux), "模式切换生效: {mode:?}");
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn detail_demo30_button() {
         state_pair
     );
     harness.run_steps(2);
-    harness.get_all_by_label_contains("Test 30s").next().expect("按钮").click();
+    harness.get_all_by_label_contains("Test 10s").next().expect("按钮").click();
     harness.run_steps(2);
 }
 
@@ -339,6 +339,7 @@ fn worker_output_exists_triggers_dedupe_rename() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = out_dir;
     app.add_files(vec![asset]);
@@ -363,6 +364,7 @@ fn app_probe_cache_reuse() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.add_files(vec![asset.clone()]);
     let first_count = app.probes.len();
@@ -374,6 +376,7 @@ fn app_probe_cache_reuse() {
 #[test]
 fn app_status_summary_variants() {
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     let s1 = app.status_summary();
     assert!(!s1.is_empty());

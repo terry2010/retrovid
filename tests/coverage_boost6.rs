@@ -10,6 +10,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov6-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -171,6 +172,7 @@ fn worker_ffmpeg_failure_cleans_part_file() {
     std::fs::create_dir_all(&out_dir).unwrap();
 
     let mut app = AppState::new();
+    app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
     app.settings.output_dir = out_dir.clone();
     app.add_files(vec![garbage.clone()]);
@@ -228,6 +230,12 @@ fn detail_all_presets_render() {
             },
             app
         );
+        harness.run_steps(2);
+        // 紧凑布局：Container 在输出区展开态——点击摘要行（含 ~ 预估大小）展开
+        {
+            let mut nodes = harness.query_all_by_label_contains("~");
+            if let Some(n) = nodes.next() { n.click(); }
+        }
         harness.run_steps(2);
         assert!(harness.query_all_by_label_contains("Container").count() > 0, "{preset} Details渲染");
     }

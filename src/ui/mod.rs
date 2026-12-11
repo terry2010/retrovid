@@ -102,6 +102,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
                 if vctx.input(|i| i.viewport().close_requested()) {
                     close = true;
                 }
+                // 全视口铺底——Frame 只覆盖内容区，内容短于窗口时底部会露出
+                // egui 默认清屏色（浅色模式下呈黑灰），先按调色板铺满
+                ui.painter().rect_filled(ui.max_rect(), 0.0, crate::ui::theme::colors::bg_panel());
                 egui::Frame::NONE
                     .fill(crate::ui::theme::colors::bg_panel())
                     .inner_margin(egui::Margin::same(crate::ui::theme::metrics::SPACE_MD as i8))
@@ -135,6 +138,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
                 if vctx.input(|i| i.viewport().close_requested()) {
                     close = true;
                 }
+                ui.painter().rect_filled(ui.max_rect(), 0.0, crate::ui::theme::colors::bg_panel());
                 egui::Frame::NONE
                     .fill(crate::ui::theme::colors::bg_panel())
                     .inner_margin(egui::Margin::same(crate::ui::theme::metrics::SPACE_LG as i8))

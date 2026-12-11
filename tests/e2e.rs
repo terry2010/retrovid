@@ -344,6 +344,19 @@ fn e2e_narrow_content_padded_to_800() {
 }
 
 #[test]
+fn e2e_anaglyph_output_real_conversion() {
+    // 红蓝眼镜输出：真实转换必须成功且帧尺寸=预设整帧（非半宽/堆叠）
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("anaglyph").join("out.mp4");
+    let mut spec = make_spec("3ds-sbs", &dir.join("hsbs.mkv"), &out, Input3DFormat::SbsHalf);
+    spec.output3d = retrovid::input3d::Output3DFormat::AnaglyphRedCyan;
+    assert!(run_ffmpeg(&spec), "红蓝转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (800, 240), "红蓝单帧几何=预设整帧");
+}
+
+#[test]
 fn e2e_loudnorm_boosts_quiet_audio() {
     // v0.4.3：响度归一化——轻声源成品显著增响（3DS 小扬声器场景核心体验）
     ensure_assets();

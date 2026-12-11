@@ -90,7 +90,8 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
             return format!("[0:v]{},{}{}[v]", spec.input3d.mono_eye_filter(), post(fw, fh), subs_suffix);
         }
         // 立体输出：双眼拆分（眼尺寸参数化）→ 堆叠
-        let (ew, eh) = (fw / 2, fh);
+        // 红蓝/行交错是单帧几何——眼需要全帧尺寸；SBS/OU 家族眼占半宽
+        let (ew, eh) = if out3d.eye_is_fullframe() { (fw, fh) } else { (fw / 2, fh) };
         let split = spec.input3d.split_filter_chain_sized(ew, eh);
         format!("[0:v]{};{},format=yuv420p,setsar=1{}[v]", split, out3d.stack_filter(), subs_suffix)
     };
@@ -103,7 +104,8 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
                 build_fc(spec)
             } else {
                 // 高级链（3DS SBS）：展开占位符——{STACK}（v0.4.3+）或字面 hstack 兼容
-                let split = spec.input3d.split_filter_chain_sized(fw / 2, fh);
+                let (tew, teh) = if out3d.eye_is_fullframe() { (fw, fh) } else { (fw / 2, fh) };
+                let split = spec.input3d.split_filter_chain_sized(tew, teh);
                 let mut fc = fc_template
                     .replace("{SPLIT_TO_EYES}", &split)
                     .replace("{SUBS}", &subs_suffix);
@@ -442,6 +444,28 @@ mod tests {
         assert!(!joined.contains("split=2"), "平面输入不拆眼: {joined}");
         assert!(!joined.contains("hstack"));
         assert!(joined.contains("pad=800:240"), "整帧缩放 pad 到预设画幅");
+    }
+
+    #[test]
+    fn anaglyph_output_chain_stereo3d() {
+        // 红蓝输出：眼全帧尺寸+hstack+stereo3d dubois 转换
+        let mut spec = spec_for("3ds-sbs");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.output3d = Output3DFormat::AnaglyphRedCyan;
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("stereo3d=sbsl:arcd"), "红蓝 dubois 转换: {joined}");
+        assert!(joined.contains("scale=800:240"), "红蓝眼全帧尺寸（非半宽）");
+    }
+
+    #[test]
+    fn interlace_rows_output_chain() {
+        let mut spec = spec_for("3ds-sbs");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.output3d = Output3DFormat::InterleaveRows;
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("stereo3d=sbsl:irl"), "行交错转换: {joined}");
     }
 
     #[test]

@@ -20,6 +20,9 @@ pub enum Input3DFormat {
     AnaglyphRedCyan,
     AnaglyphRedBlue,
     AnaglyphRedGreen,
+    // 交错家族（被动式 3D 电视录制/广播）
+    InterleaveRows,
+    InterleaveCols,
 }
 
 impl Default for Input3DFormat {
@@ -43,6 +46,8 @@ impl Input3DFormat {
         Self::AnaglyphRedCyan,
         Self::AnaglyphRedBlue,
         Self::AnaglyphRedGreen,
+        Self::InterleaveRows,
+        Self::InterleaveCols,
     ];
 
     /// 单眼（左眼内容）提取滤镜片段（#4 Mono2D 输出）——
@@ -57,6 +62,8 @@ impl Input3DFormat {
             Self::OuReversed => "crop=iw:ih/2:0:ih/2".into(),
             Self::OuHalf => "crop=iw:ih/2:0:0,scale=iw:ih*2".into(),
             Self::OuHalfReversed => "crop=iw:ih/2:0:ih/2,scale=iw:ih*2".into(),
+            Self::InterleaveRows => "stereo3d=irl:sbsl,crop=iw/2:ih:0:0".into(),
+            Self::InterleaveCols => "stereo3d=icl:sbsl,crop=iw/2:ih:0:0".into(),
             // 红蓝/平面：无法几何分离——全帧直通
             _ => "null".into(),
         }
@@ -88,6 +95,8 @@ impl Input3DFormat {
             Self::AnaglyphRedCyan => "Red-Cyan",
             Self::AnaglyphRedBlue => "Red-Blue",
             Self::AnaglyphRedGreen => "Red-Green",
+            Self::InterleaveRows => "Interlaced rows",
+            Self::InterleaveCols => "Interlaced cols",
         }
     }
 
@@ -236,6 +245,21 @@ pad={eye_w}:{eye_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
             Self::AnaglyphRedCyan => Self::anaglyph_chain("1", "0", "0", "0", "0.5", "0.5", &eye_post),
             Self::AnaglyphRedBlue => Self::anaglyph_chain("1", "0", "0", "0", "0", "1", &eye_post),
             Self::AnaglyphRedGreen => Self::anaglyph_chain("1", "0", "0", "0", "1", "0", &eye_post),
+            // 交错家族：stereo3d 前置解交织转 sbsl，之后同标准 SBS 链
+            Self::InterleaveRows => format!(
+                "stereo3d=irl:sbsl,split=2[l0][r0];\
+[l0]crop=iw/2:ih:0:0,{};\
+[r0]crop=iw/2:ih:iw/2:0,{}",
+                eye("", "Leye_raw"),
+                eye("", "Reye_raw"),
+            ),
+            Self::InterleaveCols => format!(
+                "stereo3d=icl:sbsl,split=2[l0][r0];\
+[l0]crop=iw/2:ih:0:0,{};\
+[r0]crop=iw/2:ih:iw/2:0,{}",
+                eye("", "Leye_raw"),
+                eye("", "Reye_raw"),
+            ),
             // 平面 2D：无眼可拆——左右眼同源（语义兜底，实际转换走 mono/普通路径）
             Self::Flat2D => format!(
                 "split=2[l0][r0];[l0]{};[r0]{}",
@@ -367,7 +391,7 @@ mod tests {
     #[test]
     fn labels() {
         assert_eq!(Input3DFormat::SbsHalf.label(), "HSBS");
-        assert_eq!(Input3DFormat::ALL.len(), 13);
+        assert_eq!(Input3DFormat::ALL.len(), 15);
     }
 }
 
@@ -386,6 +410,14 @@ pub enum Output3DFormat {
     OuHalf,
     /// 平面 2D（只取左眼——3D 源转普通设备）
     Mono2D,
+    /// 红蓝红青眼镜（Dubois 算法——重影最少，普通屏幕+红蓝眼镜看 3D）
+    AnaglyphRedCyan,
+    /// 绿品红眼镜（Dubois）
+    AnaglyphGreenMagenta,
+    /// 琥珀蓝眼镜（Dubois——ColorCode 体系）
+    AnaglyphAmberBlue,
+    /// 行交错（被动式 3D 电视/显示器）
+    InterleaveRows,
 }
 
 impl Default for Output3DFormat {
@@ -402,6 +434,10 @@ impl Output3DFormat {
         Self::Ou,
         Self::OuHalf,
         Self::Mono2D,
+        Self::AnaglyphRedCyan,
+        Self::AnaglyphGreenMagenta,
+        Self::AnaglyphAmberBlue,
+        Self::InterleaveRows,
     ];
 
     pub fn label(&self) -> &'static str {
@@ -412,6 +448,10 @@ impl Output3DFormat {
             Self::Ou => "OU",
             Self::OuHalf => "HOU",
             Self::Mono2D => "2D (mono)",
+            Self::AnaglyphRedCyan => "Red-Cyan glasses",
+            Self::AnaglyphGreenMagenta => "Green-Magenta glasses",
+            Self::AnaglyphAmberBlue => "Amber-Blue glasses",
+            Self::InterleaveRows => "Interlaced rows",
         }
     }
 
@@ -432,7 +472,18 @@ impl Output3DFormat {
             Self::Ou => "[Leye_raw][Reye_raw]vstack",
             Self::OuHalf => "[Leye_raw][Reye_raw]vstack,scale=iw:ih/2:force_divisible_by=2",
             Self::Mono2D => "[Leye_raw]null",
+            // 红蓝家族：hstack 后 stereo3d 转换（Dubois 矩阵——重影最少的通用算法）
+            Self::AnaglyphRedCyan => "[Leye_raw][Reye_raw]hstack,stereo3d=sbsl:arcd",
+            Self::AnaglyphGreenMagenta => "[Leye_raw][Reye_raw]hstack,stereo3d=sbsl:agmd",
+            Self::AnaglyphAmberBlue => "[Leye_raw][Reye_raw]hstack,stereo3d=sbsl:aybd",
+            Self::InterleaveRows => "[Leye_raw][Reye_raw]hstack,stereo3d=sbsl:irl",
         }
+    }
+
+    /// 每眼目标尺寸占预设帧的比例（#4——红蓝/行交错是单帧几何，眼需要全帧尺寸；
+    /// SBS/OU 家族眼占半帧宽）
+    pub fn eye_is_fullframe(&self) -> bool {
+        matches!(self, Self::AnaglyphRedCyan | Self::AnaglyphGreenMagenta | Self::AnaglyphAmberBlue | Self::InterleaveRows)
     }
 
     pub fn is_mono(&self) -> bool {

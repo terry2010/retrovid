@@ -36,6 +36,7 @@ pub fn ass_layout(job: &Job, preset: &Preset) -> AssLayout {
         // OU 家族：暂无上下复制布局——按平面近似（v1 取舍）
         Output3DFormat::Ou => AssLayout::Flat { width: (w / 2).max(2), height: h * 2 },
         Output3DFormat::OuHalf => AssLayout::Flat { width: (w / 2).max(2), height: h },
+        // 红蓝/行交错/mono：全帧平面布局
         _ => AssLayout::Flat { width: w, height: h },
     }
 }

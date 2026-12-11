@@ -10,15 +10,15 @@ use egui::{Color32, CornerRadius, Stroke, Visuals};
 pub mod colors {
     use egui::Color32;
     /// 窗口底色（最深）
-    pub const BG_DEEP: Color32 = Color32::from_rgb(18, 19, 22);
+    pub const BG_DEEP: Color32 = Color32::from_rgb(15, 16, 19);
     /// 面板底色
-    pub const BG_PANEL: Color32 = Color32::from_rgb(26, 28, 33);
+    pub const BG_PANEL: Color32 = Color32::from_rgb(24, 26, 31);
     /// 卡片/控件表面
-    pub const SURFACE: Color32 = Color32::from_rgb(34, 37, 43);
+    pub const SURFACE: Color32 = Color32::from_rgb(40, 44, 51);
     /// 悬停表面
-    pub const SURFACE_HOVER: Color32 = Color32::from_rgb(43, 47, 55);
+    pub const SURFACE_HOVER: Color32 = Color32::from_rgb(52, 57, 66);
     /// 按下表面
-    pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(50, 55, 64);
+    pub const SURFACE_ACTIVE: Color32 = Color32::from_rgb(58, 64, 74);
     /// 发丝边框
     pub const BORDER: Color32 = Color32::from_rgb(52, 56, 65);
     /// 主文字
@@ -49,6 +49,7 @@ pub mod metrics {
     pub const SPACE_XL: f32 = 28.0;
     pub const ROUNDING_BTN: u8 = 6;
     pub const ROUNDING_CARD: u8 = 8;
+    pub const FONT_MICRO: f32 = 11.0;
     pub const FONT_SMALL: f32 = 12.5;
     pub const FONT_BODY: f32 = 14.5;
     pub const FONT_HEADING: f32 = 17.0;
@@ -56,8 +57,13 @@ pub mod metrics {
 }
 
 /// 把设计系统应用到 egui 上下文（启动时一次）
+///
+/// egui 0.38 关键坑：dark/light 两套 style 并存，`global_style_mut` 只改"当前激活"那套，
+/// 而激活套由系统主题决定——macOS 浅色模式下我们的深色系定制会整个落空（控件渲染 stock 浅色）。
+/// 本应用只做深色专业工具风：强制 Theme::Dark + 两套 style 都写死我们的设计系统。
 pub fn install(ctx: &egui::Context) {
-    let mut style = (*ctx.global_style()).clone();
+    ctx.set_theme(egui::Theme::Dark);
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
 
     // 字号阶梯
     use egui::{FontFamily, FontId, TextStyle};
@@ -111,6 +117,11 @@ pub fn install(ctx: &egui::Context) {
 
     // 超链接/强调
     v.hyperlink_color = colors::ACCENT;
+    // 打开态（combo 按下）也保持暗色镀铬
+    v.widgets.open.bg_fill = colors::SURFACE_ACTIVE;
+    v.widgets.open.fg_stroke = Stroke::new(1.0, colors::TEXT);
+    v.widgets.open.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);
+    v.widgets.open.bg_stroke = Stroke::new(1.0, colors::ACCENT.gamma_multiply(0.7));
 
     // 窗口
     v.window_corner_radius = CornerRadius::same(metrics::ROUNDING_CARD);
@@ -130,7 +141,7 @@ pub fn install(ctx: &egui::Context) {
         color: Color32::from_black_alpha(70),
     };
 
-    ctx.global_style_mut(|s| *s = style);
+    ctx.all_styles_mut(|s| *s = style.clone());
 }
 
 // ——— 组件助手 ———
@@ -174,13 +185,25 @@ pub fn danger_button(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Respon
     )
 }
 
-/// 小节标题（弱大写风格的分区标签）
+/// 小节标题——商业软件分区 micro-label：拉丁转大写+小字号+弱色+间距
 pub fn section_label(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(metrics::SPACE_XS);
+    ui.add_space(metrics::SPACE_SM);
+    // 拉丁文大写化（CJK 无大小写概念，保持原样但同样弱化）
+    let label = if text.is_ascii() { text.to_uppercase() } else { text.to_string() };
     ui.label(
-        semibold(text, metrics::FONT_SMALL).color(colors::TEXT_DIM),
+        semibold(&label, metrics::FONT_MICRO).color(colors::TEXT_FAINT),
     );
     ui.add_space(metrics::SPACE_XS / 2.0);
+}
+
+/// 细发丝分隔线（比 egui 默认 separator 克制）
+pub fn hairline(ui: &mut egui::Ui) {
+    ui.add_space(metrics::SPACE_XS);
+    let rect = ui.available_rect_before_wrap();
+    let h = rect.height().min(1.0);
+    let line = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width().min(ui.available_width()), h));
+    ui.painter().rect_filled(line, 0.0, colors::BORDER.gamma_multiply(0.5));
+    ui.add_space(metrics::SPACE_XS);
 }
 
 /// 说明性弱文字

@@ -109,7 +109,7 @@ fn language_switch_button_cycles() {
 #[test]
 fn detail_panel_trilingual_strings() {
     for (lang, input_label, preset_label) in [
-        ("en", "Input", "Output Preset"),
+        ("en", "INPUT", "OUTPUT PRESET"),
         ("zh", "输入", "输出预设"),
         ("ja", "入力", "出力プリセット"),
     ] {

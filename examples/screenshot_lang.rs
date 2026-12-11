@@ -26,7 +26,7 @@ impl eframe::App for ShotApp {
         }
         self.frames += 1;
         ui.ctx().request_repaint();
-        if self.frames > 150 {
+        if self.frames > 600 {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }

@@ -30,7 +30,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                 ui.label(semibold(truncate_name(&job.file_name(), 34), metrics::FONT_BODY).color(colors::TEXT));
                 if let Some(p) = &probe {
                     info_text(ui, trf(lang, "Size: {}   Duration: {}", &[&human_size(p.size_bytes), &human_duration(p.duration_secs)]));
-                    info_text(ui, trf(lang, "Frame: {}×{}  {:.2}fps", &[&p.width, &p.height, &p.fps]));
+                    info_text(ui, trf(lang, "Frame: {}×{}  {}fps", &[&p.width, &p.height, &format!("{:.2}", p.fps).trim_end_matches('0').trim_end_matches('.').to_string()]));
                     let audio_desc = p.audio_streams.first()
                         .map(|a| format!("{} {}ch", a.codec, a.channels))
                         .unwrap_or_else(|| t!(lang, "None").into());
@@ -49,6 +49,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                 let preset_name = state.registry.get(&cur_preset).map(|p| p.meta.name.clone())
                     .unwrap_or_else(|| cur_preset.clone());
                 egui::ComboBox::from_id_salt("detail_preset")
+                    .width(ui.available_width())
                     .selected_text(&preset_name)
                     .show_ui(ui, |ui| {
                         for pid in state.registry.ids() {
@@ -86,6 +87,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                             .map(|a| a.label())
                             .unwrap_or_else(|| trf(lang, "Default ({})", &[&p.audio_streams[0].label()]));
                         egui::ComboBox::from_id_salt("audio_track")
+                            .width(ui.available_width())
                             .selected_text(truncate_name(&cur_label, 28))
                             .show_ui(ui, |ui| {
                                 if ui.selectable_label(cur_track.is_none(), t!(lang, "Default (first track)")).clicked() {
@@ -115,6 +117,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                         None => t!(lang, "Auto").to_string(),
                     };
                     egui::ComboBox::from_id_salt("input3d")
+                        .width(ui.available_width())
                         .selected_text(if cur3d == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, cur3d.label()).to_string() })
                         .show_ui(ui, |ui| {
                             for fmt in Input3DFormat::ALL {
@@ -194,6 +197,7 @@ fn show_subtitle_section(
     ui.horizontal(|ui| {
         dim_text(ui, t!(lang, "Source:"));
         egui::ComboBox::from_id_salt("sub_source")
+            .width(152.0)
             .selected_text(truncate_name(&source_label, 24))
             .show_ui(ui, |ui| {
                 if ui.selectable_label(matches!(job.subtitles.source, SubtitleSource::None), t!(lang, "None")).clicked() {
@@ -226,6 +230,7 @@ fn show_subtitle_section(
 
         // 模式
         egui::ComboBox::from_id_salt("sub_mode")
+            .width(ui.available_width() - 8.0)
             .selected_text(crate::i18n::tr(lang, job.subtitles.mode.label()))
             .show_ui(ui, |ui| {
                 for mode in SubtitleMode::ALL {

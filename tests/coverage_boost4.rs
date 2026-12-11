@@ -107,7 +107,7 @@ fn detail_audio_track_combo_interaction() {
     );
     harness.run_steps(3);
     // Audio Track区段渲染
-    assert!(harness.query_all_by_label_contains("Audio Track").count() > 0);
+    assert!(harness.query_all_by_label_contains("AUDIO TRACK").count() > 0);
     // 点击第二个 combobox（Audio Track）——节点作用域隔离避免借用冲突
     let ncombos = harness.query_all_by_role(egui::accesskit::Role::ComboBox).count();
     if ncombos >= 2 {

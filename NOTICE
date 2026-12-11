@@ -51,3 +51,10 @@ The application UI uses icons from the Phosphor Icons family
 (https://phosphoricons.com), embedded via the egui-phosphor crate.
 Phosphor Icons are licensed under the MIT license.
 https://github.com/phosphor-icons/web/blob/master/LICENSE
+
+================================================================================
+Inter Font Family
+================================================================================
+The application UI embeds the Inter typeface (https://rsms.me/inter/),
+licensed under the SIL Open Font License 1.1.
+https://github.com/rsms/inter/blob/master/LICENSE.txt

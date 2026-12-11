@@ -77,9 +77,14 @@ fn topbar_renders_and_settings_toggle() {
         app,
     );
     fonts(&mut harness);
+    harness.set_size(egui::vec2(1280.0, 720.0));
     harness.run_steps(2);
     assert_exists!(harness, "RetroVid");
-    click_label!(harness, "Settings");
+    {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let btn = harness.get_all_by_label_contains("Settings").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button).expect("Settings 按钮");
+        btn.click();
+    }
     harness.run_steps(2);
     assert!(harness.state().show_settings, "Settings窗口状态开启");
 }
@@ -96,7 +101,7 @@ fn queue_empty_state() {
     );
     fonts(&mut harness);
     harness.run_steps(2);
-    assert_exists!(harness, "Drag video files");
+    assert_exists!(harness, "Drop video files");
     assert_exists!(harness, "Add Files");
 }
 
@@ -152,10 +157,10 @@ fn detail_panel_full_render() {
     harness.run_steps(3);
     assert_exists!(harness, "Details");
     assert_exists!(harness, "1920×1080");
-    assert_exists!(harness, "Output Preset");
-    assert_exists!(harness, "Audio Track");
-    assert_exists!(harness, "3D Source Format");
-    assert_exists!(harness, "Subtitles");
+    assert_exists!(harness, "OUTPUT PRESET");
+    assert_exists!(harness, "AUDIO TRACK");
+    assert_exists!(harness, "3D SOURCE FORMAT");
+    assert_exists!(harness, "SUBTITLES");
     assert_exists!(harness, "Full Conversion");
     assert_exists!(harness, "Test 10s");
     assert_exists!(harness, "Test Conversion (preview window)");
@@ -174,7 +179,7 @@ fn detail_panel_audio_track_combo() {
     fonts(&mut harness);
     harness.run_steps(2);
     // Audio Track区标题渲染（双Audio Track probe 注入成功）
-    assert_exists!(harness, "Audio Track");
+    assert_exists!(harness, "AUDIO TRACK");
 }
 
 #[test]
@@ -190,7 +195,7 @@ fn detail_panel_3d_format_combo_opens() {
     fonts(&mut harness);
     harness.run_steps(2);
     // 3D Source Format区渲染（SBS 预设专属）
-    assert_exists!(harness, "3D Source Format");
+    assert_exists!(harness, "3D SOURCE FORMAT");
 }
 
 #[test]

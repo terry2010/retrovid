@@ -96,8 +96,11 @@ pub fn trf(lang: Lang, key: &'static str, args: &[&dyn std::fmt::Display]) -> St
     let template = tr(lang, key);
     let mut out = template.to_string();
     for a in args {
-        if let Some(pos) = out.find("{}") {
-            out.replace_range(pos..pos + 2, &a.to_string());
+        // 消费下一个占位符——支持 {} 与带格式 spec 的 {:.2} 等（spec 由调用方预先格式化）
+        if let Some(start) = out.find('{') {
+            if let Some(end) = out[start..].find('}') {
+                out.replace_range(start..start + end + 1, &a.to_string());
+            }
         }
     }
     out
@@ -138,7 +141,6 @@ fn zh(key: &'static str) -> &'static str {
         "Details" => "详情",
         "Input" => "输入",
         "Size: {}   Duration: {}" => "大小: {}   时长: {}",
-        "Frame: {}×{}  {:.2}fps" => "画面: {}×{}  {:.2}fps",
         "Codec: {}   Audio: {}" => "编码: {}   音频: {}",
         "3D metadata: {sm}" => "3D 元数据: {sm}",
         "Probe info unavailable" => "探测信息不可用",
@@ -275,7 +277,6 @@ fn ja(key: &'static str) -> &'static str {
         "Details" => "詳細",
         "Input" => "入力",
         "Size: {}   Duration: {}" => "サイズ: {}   長さ: {}",
-        "Frame: {}×{}  {:.2}fps" => "映像: {}×{}  {:.2}fps",
         "Codec: {}   Audio: {}" => "コーデック: {}   音声: {}",
         "3D metadata: {sm}" => "3D メタデータ: {sm}",
         "Probe info unavailable" => "解析情報なし",

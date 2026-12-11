@@ -73,7 +73,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     let is_selected = state.selected == Some(id);
                     let mut frame = card_frame(ui);
                     if is_selected {
-                        frame = frame.stroke(egui::Stroke::new(1.5, colors::ACCENT));
+                        // 商业级选中态：克制的提亮填充+细发丝边框（拒绝刺眼的粗蓝框）
+                        frame = frame
+                            .fill(colors::SURFACE_HOVER.gamma_multiply(0.75))
+                            .stroke(egui::Stroke::new(1.0, colors::ACCENT.gamma_multiply(0.55)));
                     }
 
                     // 注意：不能对整个卡片做 interact——命中测试平局时后注册者优先，
@@ -92,7 +95,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 JobStatus::Failed => (icons::FAILED, colors::DANGER),
                                 JobStatus::Cancelled => (icons::CANCELLED, colors::TEXT_FAINT),
                             };
-                            let icon_resp = ui.label(egui::RichText::new(icon).size(16.0).color(color));
+                            let icon_resp = egui::Frame::NONE
+                                .fill(color.gamma_multiply(0.15))
+                                .corner_radius(6)
+                                .inner_margin(egui::Margin::same(6))
+                                .show(ui, |ui| {
+                                    ui.label(egui::RichText::new(icon).size(17.0).color(color));
+                                })
+                                .response;
                             let info_resp = ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::TEXT));

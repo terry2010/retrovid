@@ -2,6 +2,12 @@
 name = "retrovid"
 version = "0.4.8"
 edition = "2024"
+description = "One-click video converter for Nintendo 3DS (3D SBS), PSP and PS Vita, with bundled ffmpeg, hardcoded subtitles and batch queue"
+repository = "https://github.com/terry2010/retrovid"
+readme = "README.md"
+license-file = "LICENSE"
+keywords = ["video-converter", "3ds", "psp", "ps-vita", "ffmpeg"]
+categories = ["multimedia::video", "multimedia::encoding", "gui"]
 
 [dependencies]
 anyhow = "1.0.105"

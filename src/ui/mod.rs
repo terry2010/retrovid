@@ -99,11 +99,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
                 if vctx.input(|i| i.viewport().close_requested()) {
                     close = true;
                 }
-                if let Some(dialog) = test_dialog.as_mut() {
-                    if !dialog.ui(ui, state) {
-                        close = true; // job 被移除等情况
-                    }
-                }
+                egui::Frame::NONE
+                    .fill(crate::ui::theme::colors::BG_PANEL)
+                    .inner_margin(egui::Margin::same(crate::ui::theme::metrics::SPACE_MD as i8))
+                    .show(ui, |ui| {
+                        if let Some(dialog) = test_dialog.as_mut() {
+                            if !dialog.ui(ui, state) {
+                                close = true; // job 被移除等情况
+                            }
+                        }
+                    });
                 // 预览/进度活跃时持续重绘本视口
                 vctx.request_repaint_after(std::time::Duration::from_millis(66));
             },

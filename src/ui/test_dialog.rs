@@ -143,29 +143,37 @@ impl TestDialogState {
 
         let job_for_params = job.clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // 标题参数行
+            // 标题区——两行结构：行1 文件名+时长+布局切换（右对齐）；行2 参数摘要（弱化）
             ui.horizontal(|ui| {
-                ui.strong(crate::ui::queue_panel::truncate_name(&job_for_params.file_name(), 24));
+                ui.label(crate::ui::theme::semibold(crate::ui::queue_panel::truncate_name(&job_for_params.file_name(), 30), crate::ui::theme::metrics::FONT_BODY));
                 let probe = state.probes.get(&self.job_id);
                 if let Some(p) = probe {
-                    ui.small(human_duration(p.duration_secs));
+                    ui.label(egui::RichText::new(human_duration(p.duration_secs)).size(crate::ui::theme::metrics::FONT_SMALL).color(colors::TEXT_DIM));
                 }
-                ui.separator();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(icon_text(icons::LAYOUT, t!(state.lang(), "Layout"))).clicked() {
+                        self.layout = match self.layout {
+                            PreviewLayout::Vertical => PreviewLayout::Horizontal,
+                            PreviewLayout::Horizontal => PreviewLayout::Vertical,
+                        };
+                        self.layout_manual = true;
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
                 let preset_name = state.registry.get(&job_for_params.preset_id)
                     .map(|p| p.meta.name.clone()).unwrap_or(job_for_params.preset_id.clone());
-                ui.small(trf(state.lang(), "Params: [{preset_name}] {}", &[&preset_name, &crate::i18n::tr(state.lang(), job_for_params.subtitles.mode.label())]));
                 let track_label = job_for_params.audio_track.map(|t| trf(state.lang(), "track{N}", &[&(t + 1)])).unwrap_or_else(|| t!(state.lang(), "track1").into());
-                ui.small(format!("{}{}", icons::AUDIO, track_label));
-                ui.small(t!(state.lang(), "follows main window"));
-                if ui.small_button(icon_text(icons::LAYOUT, t!(state.lang(), "Layout"))).clicked() {
-                    self.layout = match self.layout {
-                        PreviewLayout::Vertical => PreviewLayout::Horizontal,
-                        PreviewLayout::Horizontal => PreviewLayout::Vertical,
-                    };
-                    self.layout_manual = true;
-                }
+                let summary = format!(
+                    "{} · {} · {}{} · {}",
+                    preset_name,
+                    crate::i18n::tr(state.lang(), job_for_params.subtitles.mode.label()),
+                    icons::AUDIO, track_label,
+                    t!(state.lang(), "follows main window"),
+                );
+                ui.label(egui::RichText::new(summary).size(crate::ui::theme::metrics::FONT_SMALL).color(colors::TEXT_DIM));
             });
-            ui.separator();
+            ui.add_space(crate::ui::theme::metrics::SPACE_XS);
 
             // 预览区：按布局排布
             match self.layout {

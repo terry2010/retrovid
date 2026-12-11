@@ -85,6 +85,16 @@ pub fn tr(lang: Lang, key: &'static str) -> &'static str {
 
 
 
+
+/// 预设显示名本地化（v0.4.9）——预设名是 TOML 运行时字符串无法走 tr 的静态键，
+/// 按名匹配已知可译条目，未命中原样返回（产品名 3DS/PSP 等本来就不译）
+pub fn localized_preset_name(lang: Lang, name: &str) -> String {
+    match name {
+        "3D Format Converter" => tr(lang, "3D Format Converter").to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// ffmpeg 来源枚举的本地化显示
 pub fn tr_binsource(lang: Lang, source: crate::ffmpeg::BinSource) -> &'static str {
     match source {
@@ -189,6 +199,11 @@ fn zh(key: &'static str) -> &'static str {
         "3D depth:" => "3D深度:",
         "Font:" => "字号:",
         "Depth:" => "深度:",
+        "Select…" => "选择…",
+        "＋ New style…" => "＋ 新建样式…",
+        "✎ Edit" => "✎ 编辑",
+        "Delete" => "删除",
+        "3D Format Converter" => "3D 格式转换器",
         "Recommended 0~+4 (gentle pop-out, easy on eyes)" => "推荐 0~+4（字幕轻度浮出屏外，阅读不费力）",
         "+ pop-out / - sink-in; comfort ±8, beyond ~10 most eyes can't fuse (double vision)" => "+浮出屏幕 / -沉入屏内；舒适区 ±8，超 ~10 多数人无法融合（重影）",
         "Outline:" => "描边:",
@@ -359,6 +374,11 @@ fn ja(key: &'static str) -> &'static str {
         "3D depth:" => "3D深度:",
         "Font:" => "サイズ:",
         "Depth:" => "深度:",
+        "Select…" => "選択…",
+        "＋ New style…" => "＋ 新規スタイル…",
+        "✎ Edit" => "✎ 編集",
+        "Delete" => "削除",
+        "3D Format Converter" => "3Dフォーマット変換",
         "Recommended 0~+4 (gentle pop-out, easy on eyes)" => "推奨 0~+4（字幕が軽く浮き出し、長時間でも楽）",
         "+ pop-out / - sink-in; comfort ±8, beyond ~10 most eyes can't fuse (double vision)" => "+手前に浮出 / -奥に沈む；快適域 ±8、~10 超は融合困難（二重像）",
         "Outline:" => "縁取り:",

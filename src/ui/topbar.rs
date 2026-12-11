@@ -23,11 +23,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     let ids = state.registry.ids();
                     egui::ComboBox::from_id_salt("default_preset")
                         .selected_text(
-                            state.registry.get(&current).map(|p| p.meta.name.as_str()).unwrap_or(&current),
+                            state.registry.get(&current).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(current.clone()),
                         )
                         .show_ui(ui, |ui| {
                             for id in ids {
-                                let name = state.registry.get(&id).map(|p| p.meta.name.clone()).unwrap_or(id.clone());
+                                let name = state.registry.get(&id).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(id.clone());
                                 if ui.selectable_label(state.settings.default_preset == id, &name).clicked() {
                                     state.settings.default_preset = id;
                                     let _ = state.settings.save();

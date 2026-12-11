@@ -42,7 +42,8 @@ pub fn ass_layout(job: &Job, preset: &Preset) -> AssLayout {
 }
 
 /// 从字幕源文件（srt/ass/ssa，任意编码）生成布局感知 ASS 并写出
-pub fn generate_for_job(src: &Path, job: &Job, preset: &Preset, out: &Path) -> anyhow::Result<usize> {
+/// 共享事件准备：读取/解码/解析 + seek 时间轴平移（burn/mux 共用）
+fn prepare_events(src: &Path, seek_secs: Option<f64>) -> anyhow::Result<Vec<SubtitleEvent>> {
     let bytes = std::fs::read(src).with_context(|| format!("无法读取字幕文件: {}", src.display()))?;
     let text = decode_to_utf8(&bytes);
     let mut events = parse_any(&text, src)?;
@@ -51,7 +52,7 @@ pub fn generate_for_job(src: &Path, job: &Job, preset: &Preset, out: &Path) -> a
     }
     // seek 时间轴平移：-ss 输入 seek 使输出视频时间戳从 0 起，
     // 字幕事件须同步前移，否则试转/测试弹窗里字幕永不出现
-    if let Some(seek) = job.seek_secs {
+    if let Some(seek) = seek_secs {
         if seek > 0.0 {
             let shift_ms = (seek * 1000.0) as i64;
             events = events
@@ -73,13 +74,38 @@ pub fn generate_for_job(src: &Path, job: &Job, preset: &Preset, out: &Path) -> a
             }
         }
     }
-    let layout = ass_layout(job, preset);
-    let style = final_style(job, preset);
-    let ass = generate_ass(&events, layout, &style);
+    Ok(events)
+}
+
+fn write_ass(out: &Path, ass: String) -> anyhow::Result<()> {
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).ok();
     }
     std::fs::write(out, ass).with_context(|| format!("无法写入 ASS: {}", out.display()))?;
+    Ok(())
+}
+
+pub fn generate_for_job(src: &Path, job: &Job, preset: &Preset, out: &Path) -> anyhow::Result<usize> {
+    let events = prepare_events(src, job.seek_secs)?;
+    let layout = ass_layout(job, preset);
+    let style = final_style(job, preset);
+    let ass = generate_ass(&events, layout, &style);
+    write_ass(out, ass)?;
+    Ok(events.len())
+}
+
+/// 封装软字幕专用 ASS（v0.4.9 #3）——单份 flat 布局（软轨不做双眼复制——
+/// 3D 播放端的深度由播放器/显示设备处理，软轨复制会在普通播放器里出双份字幕），
+/// 但**样式全量应用**（颜色/字号/描边——用户显式要求软字幕也要有样式）。
+/// PlayRes=输出帧几何，字号等比输出尺寸——播放器渲染比例与烧录版一致
+pub fn generate_for_mux(src: &Path, job: &Job, preset: &Preset, out: &Path) -> anyhow::Result<usize> {
+    let events = prepare_events(src, job.seek_secs)?;
+    let w = preset.video.width.max(2);
+    let h = preset.video.height.max(2);
+    let layout = AssLayout::Flat { width: w, height: h };
+    let style = final_style(job, preset);
+    let ass = generate_ass(&events, layout, &style);
+    write_ass(out, ass)?;
     Ok(events.len())
 }
 

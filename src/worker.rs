@@ -44,6 +44,7 @@ pub struct Converter {
 pub struct SubtitlePrep {
     /// burn 用生成的 ASS 文件
     pub burn_ass: Option<PathBuf>,
+    pub mux_ass: Option<PathBuf>,
     /// 需要清理的临时文件
     pub temp_files: Vec<PathBuf>,
     /// PGS 等图片字幕警告
@@ -126,7 +127,7 @@ impl Converter {
         preset: &Preset,
         work_dir: &Path,
     ) -> anyhow::Result<SubtitlePrep> {
-        let mut prep = SubtitlePrep { burn_ass: None, temp_files: vec![], warning: None };
+        let mut prep = SubtitlePrep { burn_ass: None, mux_ass: None, temp_files: vec![], warning: None };
         if !job.subtitles.has_subtitles() {
             return Ok(prep);
         }
@@ -174,11 +175,23 @@ impl Converter {
 
         // burn 模式：生成布局感知 ASS
         if job.subtitles.mode.needs_burn() {
-            if let Some(src) = source_file {
+            if let Some(src) = &source_file {
                 let ass_path = work_dir.join(format!("burn_{}.ass", job.id));
                 generate_for_job(&src, job, preset, &ass_path)?;
                 prep.temp_files.push(ass_path.clone());
                 prep.burn_ass = Some(ass_path);
+            }
+        }
+        // mux 模式：生成样式化 flat ASS 软轨（v0.4.9 #3——软字幕也要有样式）
+        if job.subtitles.mode.needs_mux() {
+            if let Some(src) = &source_file {
+                let ass_path = work_dir.join(format!("mux_{}.ass", job.id));
+                if let Ok(n) = crate::subtitles::ass_generate::generate_for_mux(&src, job, preset, &ass_path) {
+                    if n > 0 {
+                        prep.temp_files.push(ass_path.clone());
+                        prep.mux_ass = Some(ass_path);
+                    }
+                }
             }
         }
         Ok(prep)

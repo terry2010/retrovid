@@ -160,6 +160,7 @@ fn make_spec(preset_id: &str, input: &Path, output: &Path, input3d: Input3DForma
         duration_secs: Some(2.0), // 短时长加速测试
         subtitles: SubtitleOptions::default(),
         burn_ass_file: None,
+        mux_ass_file: None,
         final_style: AssStyleSpec::default(),
     }
 }
@@ -549,6 +550,36 @@ fn e2e_mux_mode_embeds_track() {
     assert!(run_ffmpeg(&spec), "mux 转换必须成功");
     let pr = probe_out(&out);
     assert_eq!(pr.subtitle_streams.len(), 1, "mux 输出应含 1 条字幕轨");
+}
+
+#[test]
+fn e2e_mux_ass_file_carries_user_style() {
+    // v0.4.9 #3：软字幕轨样式化——mux_ass_file 优先于原始源，成品轨带用户颜色
+    ensure_assets();
+    let dir = assets_dir();
+    // ① 样式化 ASS 生成：用户色（亮黄 primary &H0000D7FF = RGB 255,215,0）
+    let ass_path = out_dir("muxstyle").join("styled.ass");
+    let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap();
+    let preset = reg.get("psvita").unwrap().clone();
+    let mut job = retrovid::queue::Job::new(1, dir.join("x.mkv"), "psvita".into());
+    job.subtitles.primary_color = Some("&H0000D7FF".into());
+    let n = retrovid::subtitles::ass_generate::generate_for_mux(
+        &dir.join("ext_gbk.srt"), &job, &preset, &ass_path).expect("mux ASS 生成");
+    assert!(n > 0);
+    let ass = std::fs::read_to_string(&ass_path).unwrap();
+    assert!(ass.contains("&H0000D7FF") || ass.to_uppercase().contains("00D7FF"), "ASS 必须带用户样式色: {}", &ass[..ass.len().min(600)]);
+    // ② 转换接线：mux_ass_file 优先——成品字幕轨为 ass/mov_text 且内容样式保留
+    let out = out_dir("muxstyled").join("out.mp4");
+    let mut spec = make_spec("psvita", &dir.join("with_subs.mkv"), &out, Input3DFormat::Sbs);
+    spec.subtitles.mode = SubtitleMode::Mux;
+    spec.subtitles.source = SubtitleSource::Embedded { track: 0 };
+    spec.mux_ass_file = Some(ass_path);
+    let args = build_args(&spec);
+    let joined = args.join(" ");
+    assert!(joined.contains("styled.ass"), "mux_ass 必须作为输入: {joined}");
+    assert!(run_ffmpeg(&spec), "样式化 mux 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!(pr.subtitle_streams.len(), 1, "成品含 1 条字幕轨");
 }
 
 #[test]

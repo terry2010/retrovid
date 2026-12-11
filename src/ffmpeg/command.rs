@@ -23,6 +23,8 @@ pub struct ConvertSpec {
     pub subtitles: SubtitleOptions,
     /// burn 模式：已生成的布局感知 ASS 文件路径
     pub burn_ass_file: Option<PathBuf>,
+    /// mux 模式：已生成的样式化 ASS 软轨（优先于原始字幕源——带用户样式）
+    pub mux_ass_file: Option<PathBuf>,
     /// 最终样式（预设+Job合并）——force_style 注入用
     pub final_style: AssStyleSpec,
 }
@@ -45,6 +47,22 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
     }
     args.push("-i".into());
     args.push(spec.input.to_string_lossy().to_string());
+
+    // 字幕第二输入必须紧跟主输入——ffmpeg 选项位置敏感：-map 等输出选项
+    // 出现在输入文件之前即报错（外挂 mux 历史 bug——e2e 只测内嵌从未暴露）
+    let mux_needs_second_input = spec.mux_ass_file.is_some()
+        || (spec.subtitles.mode.needs_mux() && matches!(spec.subtitles.source, SubtitleSource::External(_)));
+    if mux_needs_second_input {
+        let sub_path = if let Some(ass) = &spec.mux_ass_file {
+            ass.clone()
+        } else if let SubtitleSource::External(p) = &spec.subtitles.source {
+            p.clone()
+        } else {
+            unreachable!()
+        };
+        args.push("-i".into());
+        args.push(sub_path.to_string_lossy().to_string());
+    }
 
     // -t 输出时长限制
     if let Some(t) = spec.duration_secs {
@@ -161,14 +179,10 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     let mux_external = spec.subtitles.mode.needs_mux()
         && matches!(spec.subtitles.source, SubtitleSource::External(_));
 
-    if mux_external {
-        // 外挂字幕作为第二输入封装
-        if let SubtitleSource::External(path) = &spec.subtitles.source {
-            args.push("-i".into());
-            args.push(path.to_string_lossy().to_string());
-            args.push("-map".into());
-            args.push("1:s:0".into());
-        }
+    if spec.mux_ass_file.is_some() || mux_external {
+        // 第二输入已在主输入后随位（见上——ffmpeg 位置敏感）；此处仅映射
+        args.push("-map".into());
+        args.push("1:s:0".into());
     } else if let Some(track) = mux_embedded_track {
         args.push("-map".into());
         args.push(format!("0:s:{track}"));
@@ -359,6 +373,7 @@ mod tests {
             duration_secs: None,
             subtitles: SubtitleOptions::default(),
             burn_ass_file: None,
+        mux_ass_file: None,
             final_style: AssStyleSpec::default(),
         }
     }

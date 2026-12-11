@@ -231,7 +231,7 @@ impl TestDialogState {
             });
             ui.horizontal(|ui| {
                 let preset_name = state.registry.get(&job_for_params.preset_id)
-                    .map(|p| p.meta.name.clone()).unwrap_or(job_for_params.preset_id.clone());
+                    .map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(job_for_params.preset_id.clone());
                 let track_label = job_for_params.audio_track.map(|t| trf(state.lang(), "track{N}", &[&(t + 1)])).unwrap_or_else(|| t!(state.lang(), "track1").into());
                 let summary = format!(
                     "{} · {} · {}{} · {}",
@@ -923,6 +923,7 @@ impl TestDialogState {
             duration_secs: Some(self.duration_secs),
             subtitles: job.subtitles.clone(),
             burn_ass_file: None,
+            mux_ass_file: None,
             final_style: final_style(&job, &preset),
         };
 
@@ -945,7 +946,10 @@ impl TestDialogState {
             };
             let mut spec = spec;
             match converter.prepare_subtitles(&job.input, &prep_job, &preset, &work_dir) {
-                Ok(p) => spec.burn_ass_file = p.burn_ass,
+                Ok(p) => {
+                    spec.burn_ass_file = p.burn_ass;
+                    spec.mux_ass_file = p.mux_ass;
+                }
                 Err(e) => {
                     let _ = tx.send(TestEvent::Failed(trf(lang_copy, "Subtitle prep failed: {e}", &[&e.to_string()])));
                     return;

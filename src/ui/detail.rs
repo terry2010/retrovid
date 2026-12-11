@@ -151,7 +151,7 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
 fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &crate::queue::Job, probe: Option<&crate::ffmpeg::probe::ProbeResult>, lang: crate::i18n::Lang) {
     let is_open = expanded(ui, id, "output");
     let cur_preset = job.preset_id.clone();
-    let preset_name = state.registry.get(&cur_preset).map(|p| p.meta.name.clone())
+    let preset_name = state.registry.get(&cur_preset).map(|p| crate::i18n::localized_preset_name(lang, &p.meta.name))
         .unwrap_or_else(|| cur_preset.clone());
 
     ui.horizontal(|ui| {
@@ -161,7 +161,7 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
             .selected_text(&preset_name)
             .show_ui(ui, |ui| {
                 for pid in state.registry.ids() {
-                    let name = state.registry.get(&pid).map(|p| p.meta.name.clone()).unwrap_or(pid.clone());
+                    let name = state.registry.get(&pid).map(|p| crate::i18n::localized_preset_name(lang, &p.meta.name)).unwrap_or(pid.clone());
                     if ui.selectable_label(cur_preset == pid, &name).clicked() {
                         if let Some(j) = state.queue.get_mut(id) {
                             j.preset_id = pid;
@@ -299,13 +299,16 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
         let resolved = Output3DFormat::Auto.resolve(is_sbs_preset);
         trf(lang, "Auto (→{})", &[&crate::i18n::tr(lang, resolved.label())])
     };
-    // 两行：输入格式行 / 输出格式行（v0.4.8——单行半宽太窄用户实报看不清，全宽两行）
-    let dd_w = (ui.available_width() - 46.0).max(160.0);
+    // 单行：输入格式 → 输出格式（v0.4.9 回退——用户澄清要的是**弹层**加长而非控件加宽）
     ui.horizontal(|ui| {
         section_icon(ui, "3D");
         ui.spacing_mut().item_spacing.x = 4.0;
+        let half_w = (ui.available_width() - 30.0) / 2.0;
         egui::ComboBox::from_id_salt("input3d")
-            .width(dd_w)
+            .width(half_w)
+            // 弹层高度：默认 combo_height 只有几项高，15 项格式看不到底
+            // （用户曾因此以为交错格式缺失）——加长到一屏尽览
+            .height(420.0)
             .selected_text(if cur3d == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, cur3d.label()).to_string() })
             .show_ui(ui, |ui| {
                 for fmt in Input3DFormat::ALL {
@@ -317,13 +320,10 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
                     }
                 }
             });
-    });
-    ui.horizontal(|ui| {
-        // 与上行图标位对齐的缩进 + 转换箭头
-        ui.add_space(28.0);
         dim_text(ui, "→");
         egui::ComboBox::from_id_salt("output3d")
-            .width(dd_w)
+            .width(half_w)
+            .height(420.0)
             .selected_text(if out_cur == Output3DFormat::Auto { out_auto_label.clone() } else { crate::i18n::tr(lang, out_cur.label()).to_string() })
             .show_ui(ui, |ui| {
                 for fmt in Output3DFormat::ALL {
@@ -439,8 +439,8 @@ fn show_subtitle_section(
         }
     }
 
-    // 样式（仅烧录相关）
-    if job.subtitles.mode.needs_burn() && !matches!(job.subtitles.source, SubtitleSource::None) {
+    // 样式（烧录或封装——v0.4.9 #3：软字幕轨也注入样式，不再是烧录专属）
+    if (job.subtitles.mode.needs_burn() || job.subtitles.mode.needs_mux()) && !matches!(job.subtitles.source, SubtitleSource::None) {
         ui.horizontal(|ui| {
             // #8：字号/3D深度/描边同一行——小标签+紧凑 DragValue
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -463,9 +463,9 @@ fn show_subtitle_section(
             }
         });
 
-        // ——— 深度独立行（仅 SBS 预设）——推荐值+原因说明（用户需求：悬浮不如直显） ———
+        // ——— 深度独立行（仅 SBS 预设+烧录相关——mux 软轨无双眼复制概念） ———
         let is_sbs = state.registry.get(&job.preset_id).map(|p| p.meta.requires_sbs).unwrap_or(false);
-        if is_sbs {
+        if is_sbs && job.subtitles.mode.needs_burn() {
             ui.horizontal(|ui| {
                 dim_text(ui, t!(lang, "Depth:"));
                 let mut depth = job.subtitles.depth_px.unwrap_or(0);
@@ -481,122 +481,242 @@ fn show_subtitle_section(
             });
         }
 
-        // ——— 颜色选择器+样式预设（#11） ———
+        // ——— 颜色选择器+样式管理器（v0.4.9 重写） ———
+        // 模型：任务级颜色**常可编辑**（#4——旧只读门控废除：样式修改已收敛到专用编辑器，
+        // 任务级自定义不违反"内置样式不可改"）；样式仅在编辑器里新建/修改/删除（#5）
         let (def_primary, def_outline) = state.registry.get(&job.preset_id)
             .map(|p| { let s = p.subtitle_spec(); (s.primary_color, s.outline_color) })
             .unwrap_or(("&H00FFFFFF".into(), "&H00000000".into()));
         let cur_primary = job.subtitles.primary_color.clone().unwrap_or(def_primary);
         let cur_outline = job.subtitles.outline_color.clone().unwrap_or(def_outline);
 
-        // v0.4.8：激活样式身份模型——旧颜色匹配判定有"只能改一次"缺陷
-        // （改第一刀后颜色偏离样式，颜色匹配失效→后续修改不再回写）。
-        // 显式追踪激活样式名：内置激活=只读；自定义激活=可编辑按名回写（与颜色偏离无关）
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            dim_text(ui, t!(lang, "Text color:"));
+            let mut pc = ass_to_color32(&cur_primary);
+            if ui.color_edit_button_srgba(&mut pc).changed() {
+                if let Some(j) = state.queue.get_mut(id) {
+                    j.subtitles.primary_color = Some(color32_to_ass(pc));
+                }
+            }
+            // hex 直输（egui 选择器无 hex 输入——用户实报要手输颜色值）
+            if let Some(newc) = hex_color_input(ui, egui::Id::unique(("hexp", id)), &cur_primary) {
+                if let Some(j) = state.queue.get_mut(id) {
+                    j.subtitles.primary_color = Some(newc);
+                }
+            }
+            dim_text(ui, t!(lang, "Outline color:"));
+            let mut oc = ass_to_color32(&cur_outline);
+            if ui.color_edit_button_srgba(&mut oc).changed() {
+                if let Some(j) = state.queue.get_mut(id) {
+                    j.subtitles.outline_color = Some(color32_to_ass(oc));
+                }
+            }
+            if let Some(newc) = hex_color_input(ui, egui::Id::unique(("hexo", id)), &cur_outline) {
+                if let Some(j) = state.queue.get_mut(id) {
+                    j.subtitles.outline_color = Some(newc);
+                }
+            }
+        });
+
+        // ——— 样式管理器行：下拉（内置+自定义+末项新建）+ 自定义激活时的编辑图标 ———
         let builtins = builtin_subtitle_styles();
         let active_key = egui::Id::unique(("sub_style_active", id));
         let active_name = ui.ctx().data_mut(|d| d.get_temp::<String>(active_key)).filter(|s| !s.is_empty());
-        let active_is_builtin = active_name.as_ref().map(|n| builtins.iter().any(|s| &s.name == n)).unwrap_or(false);
-        let active_is_custom = active_name.as_ref().map(|n| state.settings.custom_subtitle_styles.iter().any(|s| &s.name == n)).unwrap_or(false);
-        let builtin_color_match = builtins.iter().any(|s| s.primary_color == cur_primary && s.outline_color == cur_outline);
-        let read_only = active_is_builtin || (active_name.is_none() && builtin_color_match);
-        // 回写目标：仅自定义激活时（身份而非颜色匹配——修复多次编辑失效）
-        let custom_match = if active_is_custom { active_name.clone() } else { None };
+        let active_is_custom = active_name.as_ref()
+            .map(|n| state.settings.custom_subtitle_styles.iter().any(|s| &s.name == n))
+            .unwrap_or(false);
+        let editor_key = egui::Id::unique(("style_editor_open", id));
+        let editor_open = ui.ctx().data_mut(|d| d.get_temp::<bool>(editor_key)).unwrap_or(false);
 
-        ui.horizontal(|ui| {
-            dim_text(ui, t!(lang, "Text color:"));
-            ui.add_enabled_ui(!read_only, |ui| {
-                let mut pc = ass_to_color32(&cur_primary);
-                if ui.color_edit_button_srgba(&mut pc).changed() {
-                    let newc = color32_to_ass(pc);
-                    if let Some(j) = state.queue.get_mut(id) {
-                        j.subtitles.primary_color = Some(newc.clone());
-                    }
-                    // 自定义样式激活时回写样式本身（#6——修改自己的样式）
-                    if let Some(nm) = &custom_match {
-                        if let Some(st) = state.settings.custom_subtitle_styles.iter_mut().find(|s| &s.name == nm) {
-                            st.primary_color = newc;
-                            let _ = state.settings.save();
-                        }
-                    }
-                }
-            });
-            dim_text(ui, t!(lang, "Outline color:"));
-            ui.add_enabled_ui(!read_only, |ui| {
-                let mut oc = ass_to_color32(&cur_outline);
-                if ui.color_edit_button_srgba(&mut oc).changed() {
-                    let newc = color32_to_ass(oc);
-                    if let Some(j) = state.queue.get_mut(id) {
-                        j.subtitles.outline_color = Some(newc.clone());
-                    }
-                    if let Some(nm) = &custom_match {
-                        if let Some(st) = state.settings.custom_subtitle_styles.iter_mut().find(|s| &s.name == nm) {
-                            st.outline_color = newc;
-                            let _ = state.settings.save();
-                        }
-                    }
-                }
-            });
-        });
-
-        // 样式预设行：内置+用户自定义，另存为按钮
         ui.horizontal(|ui| {
             dim_text(ui, t!(lang, "Style:"));
-            let mut styles = builtin_subtitle_styles();
-            styles.extend(state.settings.custom_subtitle_styles.clone());
+            let customs = state.settings.custom_subtitle_styles.clone();
             egui::ComboBox::from_id_salt("sub_style_preset")
-                .width(120.0)
-                .selected_text(active_name.clone().unwrap_or_else(|| t!(lang, "Apply…").to_string()))
+                .width(130.0)
+                .selected_text(active_name.clone().unwrap_or_else(|| t!(lang, "Select…").to_string()))
                 .show_ui(ui, |ui| {
-                    for st in &styles {
+                    for st in &builtins {
                         if ui.selectable_label(false, &st.name).clicked() {
                             if let Some(j) = state.queue.get_mut(id) {
                                 j.subtitles.primary_color = Some(st.primary_color.clone());
                                 j.subtitles.outline_color = Some(st.outline_color.clone());
                             }
-                            // 记录激活样式身份（内置→只读门控；自定义→回写目标）
                             ui.ctx().data_mut(|d| d.insert_temp(active_key, st.name.clone()));
                         }
                     }
+                    for st in &customs {
+                        if ui.selectable_label(false, &st.name).clicked() {
+                            if let Some(j) = state.queue.get_mut(id) {
+                                j.subtitles.primary_color = Some(st.primary_color.clone());
+                                j.subtitles.outline_color = Some(st.outline_color.clone());
+                            }
+                            ui.ctx().data_mut(|d| d.insert_temp(active_key, st.name.clone()));
+                        }
+                    }
+                    ui.separator();
+                    // #5：末项=新建——打开编辑器（初始色=当前任务色）
+                    if ui.selectable_label(false, t!(lang, "＋ New style…")).clicked() {
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(editor_key, true);
+                            d.insert_temp(egui::Id::unique(("style_editor_target", id)), String::new());
+                            d.insert_temp(egui::Id::unique(("style_editor_name", id)), String::new());
+                            d.insert_temp(egui::Id::unique(("style_editor_primary", id)), cur_primary.clone());
+                            d.insert_temp(egui::Id::unique(("style_editor_outline", id)), cur_outline.clone());
+                        });
+                    }
                 });
-
-            // 另存为：展开命名输入
-            let save_key = egui::Id::unique(("sub_style_save_open", id));
-            let save_open = ui.ctx().data_mut(|d| d.get_temp::<bool>(save_key)).unwrap_or(false);
-            if !save_open {
-                if ui.small_button(t!(lang, "Save style…")).clicked() {
-                    ui.ctx().data_mut(|d| d.insert_temp(save_key, true));
+            // 自定义样式激活时显示编辑图标（内置无编辑路径=不可改）
+            if active_is_custom {
+                if ui.small_button(t!(lang, "✎ Edit")).clicked() {
+                    if let Some(st) = state.settings.custom_subtitle_styles.iter().find(|s| Some(&s.name) == active_name.as_ref()) {
+                        let st = st.clone();
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(editor_key, true);
+                            d.insert_temp(egui::Id::unique(("style_editor_target", id)), st.name.clone());
+                            d.insert_temp(egui::Id::unique(("style_editor_name", id)), st.name.clone());
+                            d.insert_temp(egui::Id::unique(("style_editor_primary", id)), st.primary_color.clone());
+                            d.insert_temp(egui::Id::unique(("style_editor_outline", id)), st.outline_color.clone());
+                        });
+                    }
                 }
             }
         });
-        // 命名输入行（展开态）
-        let save_key = egui::Id::unique(("sub_style_save_open", id));
-        if ui.ctx().data_mut(|d| d.get_temp::<bool>(save_key)).unwrap_or(false) {
-            let name_key = egui::Id::unique(("sub_style_save_name", id));
+
+        // ——— 编辑器区（新建/修改共用；修改态有删除） ———
+        if editor_open {
+            let target_key = egui::Id::unique(("style_editor_target", id));
+            let name_key = egui::Id::unique(("style_editor_name", id));
+            let ep_key = egui::Id::unique(("style_editor_primary", id));
+            let eo_key = egui::Id::unique(("style_editor_outline", id));
+            let target = ui.ctx().data_mut(|d| d.get_temp::<String>(target_key)).unwrap_or_default();
             let mut name = ui.ctx().data_mut(|d| d.get_temp::<String>(name_key)).unwrap_or_default();
+            let ep = ui.ctx().data_mut(|d| d.get_temp::<String>(ep_key)).unwrap_or_else(|| cur_primary.clone());
+            let eo = ui.ctx().data_mut(|d| d.get_temp::<String>(eo_key)).unwrap_or_else(|| cur_outline.clone());
+
             ui.horizontal(|ui| {
                 dim_text(ui, t!(lang, "Name:"));
-                let resp = ui.text_edit_singleline(&mut name);
+                let resp = ui.add(egui::TextEdit::singleline(&mut name).desired_width(110.0));
                 if resp.changed() {
                     ui.ctx().data_mut(|d| d.insert_temp(name_key, name.clone()));
                 }
-                if ui.small_button(t!(lang, "Save")).clicked() && !name.trim().is_empty() {
-                    state.settings.custom_subtitle_styles.push(crate::settings::SubtitleStylePreset {
-                        name: name.trim().to_string(),
-                        primary_color: cur_primary.clone(),
-                        outline_color: cur_outline.clone(),
-                    });
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                dim_text(ui, t!(lang, "Text color:"));
+                let mut pc = ass_to_color32(&ep);
+                if ui.color_edit_button_srgba(&mut pc).changed() {
+                    ui.ctx().data_mut(|d| d.insert_temp(ep_key, color32_to_ass(pc)));
+                }
+                if let Some(nc) = hex_color_input(ui, egui::Id::unique(("ehexp", id)), &ep) {
+                    ui.ctx().data_mut(|d| d.insert_temp(ep_key, nc));
+                }
+                dim_text(ui, t!(lang, "Outline color:"));
+                let mut oc = ass_to_color32(&eo);
+                if ui.color_edit_button_srgba(&mut oc).changed() {
+                    ui.ctx().data_mut(|d| d.insert_temp(eo_key, color32_to_ass(oc)));
+                }
+                if let Some(nc) = hex_color_input(ui, egui::Id::unique(("ehexo", id)), &eo) {
+                    ui.ctx().data_mut(|d| d.insert_temp(eo_key, nc));
+                }
+            });
+            ui.horizontal(|ui| {
+                let ep_now = ui.ctx().data_mut(|d| d.get_temp::<String>(ep_key)).unwrap_or_else(|| cur_primary.clone());
+                let eo_now = ui.ctx().data_mut(|d| d.get_temp::<String>(eo_key)).unwrap_or_else(|| cur_outline.clone());
+                let name_now = ui.ctx().data_mut(|d| d.get_temp::<String>(name_key)).unwrap_or_default();
+                // 保存：target 空=新建（重名则更新），否则按 target 定位更新（支持改名）
+                if ui.small_button(t!(lang, "Save")).clicked() && !name_now.trim().is_empty() {
+                    let nn = name_now.trim().to_string();
+                    if target.is_empty() {
+                        if let Some(st) = state.settings.custom_subtitle_styles.iter_mut().find(|s| s.name == nn) {
+                            st.primary_color = ep_now.clone();
+                            st.outline_color = eo_now.clone();
+                        } else {
+                            state.settings.custom_subtitle_styles.push(crate::settings::SubtitleStylePreset {
+                                name: nn.clone(), primary_color: ep_now.clone(), outline_color: eo_now.clone(),
+                            });
+                        }
+                    } else if let Some(st) = state.settings.custom_subtitle_styles.iter_mut().find(|s| s.name == target) {
+                        st.name = nn.clone();
+                        st.primary_color = ep_now.clone();
+                        st.outline_color = eo_now.clone();
+                    }
                     let _ = state.settings.save();
+                    // 保存后立即激活+应用到当前任务（闭环）
                     ui.ctx().data_mut(|d| {
-                        d.insert_temp(save_key, false);
-                        d.insert_temp(name_key, String::new());
-                        // 新样式立即激活——用户随即可改且按名回写（新增+修改闭环）
-                        d.insert_temp(active_key, name.trim().to_string());
+                        d.insert_temp(active_key, nn.clone());
+                        d.insert_temp(editor_key, false);
                     });
+                    if let Some(j) = state.queue.get_mut(id) {
+                        j.subtitles.primary_color = Some(ep_now.clone());
+                        j.subtitles.outline_color = Some(eo_now.clone());
+                    }
+                }
+                // 删除：仅编辑已有样式时（#5——可修改和删除自己的配置）
+                if !target.is_empty() {
+                    if ui.small_button(t!(lang, "Delete")).clicked() {
+                        state.settings.custom_subtitle_styles.retain(|s| s.name != target);
+                        let _ = state.settings.save();
+                        // 先读后写——嵌套 data_mut 有重入死锁风险
+                        let cur_active = ui.ctx().data_mut(|d| d.get_temp::<String>(active_key));
+                        ui.ctx().data_mut(|d| {
+                            if cur_active.as_deref() == Some(target.as_str()) {
+                                d.insert_temp(active_key, String::new());
+                            }
+                            d.insert_temp(editor_key, false);
+                        });
+                    }
                 }
                 if ui.small_button(t!(lang, "Cancel")).clicked() {
-                    ui.ctx().data_mut(|d| d.insert_temp(save_key, false));
+                    ui.ctx().data_mut(|d| d.insert_temp(editor_key, false));
                 }
             });
         }
+    }
+}
+
+/// hex 颜色直输（#4——egui 选择器不支持手输）。非聚焦态同步显示当前值；
+/// 输入实时解析合法 hex（#rgb/#rrggbb/rrggbb）立即生效。返回新 ASS 色值
+fn hex_color_input(ui: &mut egui::Ui, key: egui::Id, cur_ass: &str) -> Option<String> {
+    let display = ass_to_hex_display(cur_ass);
+    let mut buf = ui.ctx().data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| display.clone());
+    let resp = ui.add(egui::TextEdit::singleline(&mut buf).desired_width(56.0).font(egui::TextStyle::Monospace));
+    let mut applied = None;
+    if resp.changed() {
+        ui.ctx().data_mut(|d| d.insert_temp(key, buf.clone()));
+        if let Some(c) = parse_hex_color(&buf) {
+            applied = Some(color32_to_ass(c));
+        }
+    }
+    if !resp.has_focus() {
+        // 非编辑态强制同步——picker 改动/外部变化时输入框跟随；清除半输入残留
+        ui.ctx().data_mut(|d| d.insert_temp(key, display));
+    }
+    applied
+}
+
+/// ASS &HAABBGGRR → 用户心智 web hex #RRGGBB
+pub fn ass_to_hex_display(s: &str) -> String {
+    let c = ass_to_color32(s);
+    format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
+/// web hex → Color32（#rgb/#rrggbb/rrggbb 宽容解析）
+pub fn parse_hex_color(s: &str) -> Option<egui::Color32> {
+    let h = s.trim().trim_start_matches('#');
+    match h.len() {
+        3 => {
+            let v = u32::from_str_radix(h, 16).ok()?;
+            let r = ((v >> 8) & 0xF) as u8 * 17;
+            let g = ((v >> 4) & 0xF) as u8 * 17;
+            let b = (v & 0xF) as u8 * 17;
+            Some(egui::Color32::from_rgb(r, g, b))
+        }
+        6 => {
+            let v = u32::from_str_radix(h, 16).ok()?;
+            Some(egui::Color32::from_rgb(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8))
+        }
+        _ => None,
     }
 }
 

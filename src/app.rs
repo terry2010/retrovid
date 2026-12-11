@@ -277,6 +277,7 @@ impl AppState {
             duration_secs: job.demo_secs.map(|d| d as f64),
             subtitles: job.subtitles.clone(),
             burn_ass_file: None, // worker 准备字幕后填充
+            mux_ass_file: None,
             final_style: final_style(&job, &preset),
         };
         Some(ConversionTask { job_id, job, preset, spec, work_dir })
@@ -441,6 +442,7 @@ fn worker_loop(
                     let _ = tx.send(JobEvent::Log { id, line: format!("⚠️ {warn}") });
                 }
                 spec.burn_ass_file = p.burn_ass;
+                spec.mux_ass_file = p.mux_ass;
                 // burn 模式但没生成 ass（无有效源）→ 降级无字幕继续
                 if task.job.subtitles.mode.needs_burn()
                     && task.job.subtitles.has_subtitles()
@@ -480,6 +482,7 @@ fn worker_loop(
             drop(p);
         }
         for f in [task.work_dir.join(format!("burn_{}.ass", task.job.id)),
+                  task.work_dir.join(format!("mux_{}.ass", task.job.id)),
                   task.work_dir.join(format!("extracted_{}.srt", task.job.id))] {
             let _ = std::fs::remove_file(f);
         }

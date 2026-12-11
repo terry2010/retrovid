@@ -132,10 +132,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                     let ids = state.registry.ids();
                                     let cur = job.preset_id.clone();
                                     egui::ComboBox::from_id_salt(("preset", id))
-                                        .selected_text(state.registry.get(&cur).map(|p| p.meta.name.as_str()).unwrap_or(&cur))
+                                        .selected_text(state.registry.get(&cur).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(cur.clone()))
                                         .show_ui(ui, |ui| {
                                             for pid in ids {
-                                                let name = state.registry.get(&pid).map(|p| p.meta.name.clone()).unwrap_or(pid.clone());
+                                                let name = state.registry.get(&pid).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(pid.clone());
                                                 if ui.selectable_label(cur == pid, &name).clicked() {
                                                     if let Some(j) = state.queue.get_mut(id) {
                                                         j.preset_id = pid;
@@ -144,7 +144,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                             }
                                         });
                                 } else {
-                                    dim_text(ui, state.registry.get(&job.preset_id).map(|p| p.meta.name.as_str()).unwrap_or(&job.preset_id));
+                                    dim_text(ui, state.registry.get(&job.preset_id).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(job.preset_id.clone()));
                                 }
                             });
                         });

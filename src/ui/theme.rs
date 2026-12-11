@@ -228,6 +228,7 @@ pub fn install_theme(ctx: &egui::Context, mode: ThemeMode) {
         v.selection.stroke = Stroke::new(1.0, p.accent);
 
         v.hyperlink_color = p.accent;
+        v.slider_trailing_fill = true;
         v.widgets.open.bg_fill = p.surface_active;
         v.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
         v.widgets.open.corner_radius = CornerRadius::same(metrics::ROUNDING_BTN);

@@ -1,0 +1,558 @@
+//! 全自动 e2e 测试（§13.2）——lavfi 合成输入 → 真跑转换 → ffprobe/像素反验输出
+//!
+//! 运行：`cargo test --test e2e -- --test-threads=2`（编码密集，控制并发）
+
+use retrovid::ffmpeg::command::{build_args, ConvertSpec};
+use retrovid::ffmpeg::probe;
+use retrovid::ffmpeg::{locate, FFmpegBins};
+use retrovid::input3d::Input3DFormat;
+use retrovid::presets::PresetRegistry;
+use retrovid::subtitles::ass_generate::generate_for_job;
+use retrovid::subtitles::sbs_ass::AssStyleSpec;
+use retrovid::subtitles::{SubtitleMode, SubtitleOptions, SubtitleSource};
+use retrovid::queue::Job;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+static BINS: OnceLock<FFmpegBins> = OnceLock::new();
+
+fn bins() -> &'static FFmpegBins {
+    BINS.get_or_init(|| locate(None).expect("ffmpeg 必须可用（bin/ 捆绑或系统）"))
+}
+
+fn assets_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join("retrovid-e2e-assets");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn ff(args: &[&str]) -> bool {
+    let out = Command::new(&bins().ffmpeg)
+        .args(args)
+        .output()
+        .expect("spawn ffmpeg");
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        eprintln!("ffmpeg 失败 argv: {:?}", &args[..args.len().min(8)]);
+        for line in lines.iter().rev().take(8).rev() {
+            eprintln!("  {line}");
+        }
+    }
+    out.status.success()
+}
+
+// ——— 资产合成 ———
+
+fn ensure_assets() {
+    let dir = assets_dir();
+    // 2D 基础视频：testsrc2 + 440Hz 音轨，5s
+    gen_once(&dir.join("2d.mkv"), &[
+        "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=5",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+        "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
+    ]);
+    // SBS 源：左眼 testsrc2 / 右眼 smptebars（不同图案验串眼）
+    gen_once(&dir.join("sbs.mkv"), &[
+        "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=4",
+        "-f", "lavfi", "-i", "smptebars=size=960x540:rate=24:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-filter_complex", "[0:v][1:v]hstack[out]",
+        "-map", "[out]", "-map", "2:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
+    ]);
+    // HSBS 源：hstack 后横向压缩一半（每眼 480x540 压缩态）
+    gen_once(&dir.join("hsbs.mkv"), &[
+        "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=4",
+        "-f", "lavfi", "-i", "smptebars=size=960x540:rate=24:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-filter_complex", "[0:v][1:v]hstack,scale=iw/2:ih[out]",
+        "-map", "[out]", "-map", "2:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
+    ]);
+    // OU 源：上下排列
+    gen_once(&dir.join("ou.mkv"), &[
+        "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=4",
+        "-f", "lavfi", "-i", "smptebars=size=960x540:rate=24:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-filter_complex", "[0:v][1:v]vstack[out]",
+        "-map", "[out]", "-map", "2:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
+    ]);
+    // 红蓝源：内容是伪红蓝风格即可——转换链对任何输入机械执行，资产只需能跑通
+    gen_once(&dir.join("anaglyph.mkv"), &[
+        "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-filter_complex", "[0:v]hue=s=0.6[out]",
+        "-map", "[out]", "-map", "1:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
+    ]);
+    // 多音轨：轨0轻声(0.05) 轨1重声(0.9)
+    gen_once(&dir.join("multi_audio.mkv"), &[
+        "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-filter_complex", "[1:a]volume=0.05[quiet];[2:a]volume=0.9[loud]",
+        "-map", "0:v", "-map", "[quiet]", "-map", "[loud]",
+        "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
+    ]);
+    // 内嵌字幕轨视频
+    let srt_path = dir.join("embedded.srt");
+    if !srt_path.exists() {
+        std::fs::write(&srt_path, "1\n00:00:00,500 --> 00:00:03,500\n内嵌字幕测试\n").unwrap();
+    }
+    gen_once(&dir.join("with_subs.mkv"), &[
+        "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-i", &srt_path.to_string_lossy(),
+        "-map", "0:v", "-map", "1:a", "-map", "2:s",
+        "-c:v", "libx264", "-crf", "23", "-c:a", "aac", "-c:s", "srt",
+    ]);
+    // 外挂字幕：UTF-8 + GBK
+    let utf8 = dir.join("ext_utf8.srt");
+    if !utf8.exists() {
+        std::fs::write(&utf8, "1\n00:00:00,500 --> 00:00:03,500\n外挂字幕测试ABC\n").unwrap();
+    }
+    let gbk = dir.join("ext_gbk.srt");
+    if !gbk.exists() {
+        let text = "1\n00:00:00,500 --> 00:00:03,500\n中文字幕编码\n";
+        let (encoded, _, _) = encoding_rs::GBK.encode(text);
+        std::fs::write(&gbk, encoded).unwrap();
+    }
+    // 窄幅内容（4:3）验证 pad 保底
+    gen_once(&dir.join("narrow43.mkv"), &[
+        "-y", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=24:duration=4",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-filter_complex", "[0:v]split[a][b];[a][b]hstack[out]",
+        "-map", "[out]", "-map", "1:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
+    ]);
+}
+
+fn gen_once(path: &Path, args: &[&str]) {
+    // 已存在且非空 → 跳过（空/残缺文件是失败合成残留，重新生成）
+    if path.exists() && std::fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false) {
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+    let full: Vec<&str> = std::iter::once("-hide_banner")
+        .chain(std::iter::once("-loglevel"))
+        .chain(std::iter::once("error"))
+        .chain(args.iter().copied())
+        .chain(std::iter::once(path.to_str().unwrap()))
+        .collect();
+    assert!(ff(&full), "测试资产合成失败: {}", path.display());
+}
+
+// ——— 验证辅助 ———
+
+fn probe_out(path: &Path) -> probe::ProbeResult {
+    probe::probe(&bins().ffprobe, path).expect("输出文件必须可探测")
+}
+
+fn make_spec(preset_id: &str, input: &Path, output: &Path, input3d: Input3DFormat) -> ConvertSpec {
+    let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap();
+    let preset = reg.get(preset_id).unwrap().clone();
+    ConvertSpec {
+        input: input.to_path_buf(),
+        output: output.to_path_buf(),
+        preset,
+        audio_track: None,
+        input3d,
+        seek_secs: None,
+        duration_secs: Some(2.0), // 短时长加速测试
+        subtitles: SubtitleOptions::default(),
+        burn_ass_file: None,
+        final_style: AssStyleSpec::default(),
+    }
+}
+
+fn run_ffmpeg(spec: &ConvertSpec) -> bool {
+    let args = build_args(spec);
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    ff(&arg_refs)
+}
+
+fn out_dir(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("retrovid-e2e-out-{test}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 抽取输出文件某时刻帧为灰度 rawvideo
+fn extract_frame_gray(video: &Path, seek: f64, out_w: u32, out_h: u32) -> Option<Vec<u8>> {
+    let output = Command::new(&bins().ffmpeg)
+        .args([
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", &format!("{seek:.2}"),
+            "-i", &video.to_string_lossy(),
+            "-frames:v", "1",
+            "-vf", &format!("scale={out_w}:{out_h},format=gray"),
+            "-f", "rawvideo", "-pix_fmt", "gray", "-",
+        ])
+        .output()
+        .ok()?;
+    if output.status.success() && output.stdout.len() >= (out_w * out_h) as usize {
+        Some(output.stdout[..(out_w * out_h) as usize].to_vec())
+    } else {
+        None
+    }
+}
+
+/// 两帧区域差异比例（差异像素占比）
+fn region_diff_ratio(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let diff = a.iter().zip(b.iter()).filter(|(x, y)| (**x as i32 - **y as i32).abs() > 24).count();
+    diff as f32 / a.len() as f32
+}
+
+/// 提取半幅像素（缩放后整帧内裁 x0..x0+w/2 区域）
+fn half_region_pixels(frame: &[u8], x0: usize, w: usize, h: usize) -> Vec<u8> {
+    let half = w / 2;
+    let mut out = Vec::with_capacity(half * h);
+    for y in 0..h {
+        for x in x0..x0 + half {
+            out.push(frame[y * w + x]);
+        }
+    }
+    out
+}
+
+/// 音量测量：mean_volume dB
+fn measure_volume(path: &Path) -> Option<f64> {
+    let output = Command::new(&bins().ffmpeg)
+        .args([
+            "-hide_banner", "-i", &path.to_string_lossy(),
+            "-af", "volumedetect", "-f", "null", "-",
+        ])
+        .output()
+        .ok()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for line in stderr.lines() {
+        if let Some(pos) = line.find("mean_volume:") {
+            let rest = &line[pos + 12..];
+            let num_str: String = rest.trim().trim_end_matches(" dB").trim().to_string();
+            return num_str.parse().ok();
+        }
+    }
+    None
+}
+
+// ——— e2e 测试 ———
+
+#[test]
+fn e2e_2d_basic_conversion() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("2d").join("out.mkv");
+    let spec = make_spec("3ds-2d", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec), "2D 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!(pr.width, 800, "3ds-2d 输出宽 800");
+    assert_eq!(pr.height, 240, "3ds-2d 输出高 240");
+    assert_eq!(pr.video_codec, "h264");
+    assert!((pr.fps - 30.0).abs() < 0.5, "fps 30: {}", pr.fps);
+    assert!(!pr.audio_streams.is_empty(), "必须有音轨");
+    // 时长约 2s（-t 2）
+    assert!((pr.duration_secs - 2.0).abs() < 0.8, "时长≈2s: {}", pr.duration_secs);
+}
+
+#[test]
+fn e2e_sbs_output_dimensions() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("sbs").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec), "SBS 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (800, 240), "SBS 输出恒为 800x240");
+}
+
+#[test]
+fn e2e_hsbs_aspect_restored() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("hsbs").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &dir.join("hsbs.mkv"), &out, Input3DFormat::SbsHalf);
+    assert!(run_ffmpeg(&spec), "HSBS 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (800, 240));
+    // 不竖图验证：HSBS 源每眼 480x540 压缩 → 还原 960x540 → 16:9 宽幅内容
+    // 正确还原时眼睛内容几乎填满 400 宽（而非瘦高竖图）
+    // 用像素验证：左眼下部区域应有 testsrc2 的特征亮度分布
+    let frame = extract_frame_gray(&out, 0.5, 800, 240).expect("抽帧成功");
+    // 左眼中心列（x=200）从上到下应有亮度变化（非纯色竖条）
+    let col: Vec<u8> = (20..220).step_by(10).map(|y| frame[y * 800 + 200]).collect();
+    let mean = col.iter().map(|&v| v as f64).sum::<f64>() / col.len() as f64;
+    let var = col.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / col.len() as f64;
+    assert!(var > 10.0, "画面应有内容变化（非空白/竖图）: var={var}");
+}
+
+#[test]
+fn e2e_eye_separation_no_cross() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("eyesep").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec));
+    // 左眼区（0-400）应是 testsrc2，右眼区（400-800）应是 smptebars
+    // smptebars 灰度下有竖直条纹特征：单行内明暗交替剧烈
+    let frame = extract_frame_gray(&out, 0.5, 800, 240).expect("抽帧");
+    // 验证两眼内容不同（拆分发生了）：对应位置镜像区域像素差异
+    // testsrc2 与 smptebars 画面结构完全不同 → 左眼帧与右眼帧整体 diff 大
+    let diff = region_diff_ratio(
+        &half_region_pixels(&frame, 0, 800, 240),
+        &half_region_pixels(&frame, 400, 800, 240),
+    );
+    assert!(
+        diff > 0.15,
+        "左右眼内容差异 {diff:.3} 应显著（两源画面不同）——证明拆分真实发生"
+    );
+}
+
+#[test]
+fn e2e_ou_conversion() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("ou").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &dir.join("ou.mkv"), &out, Input3DFormat::Ou);
+    assert!(run_ffmpeg(&spec), "OU 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (800, 240));
+}
+
+#[test]
+fn e2e_anaglyph_produces_output() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("ana").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &dir.join("anaglyph.mkv"), &out, Input3DFormat::AnaglyphRedCyan);
+    assert!(run_ffmpeg(&spec), "红蓝转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (800, 240));
+}
+
+#[test]
+fn e2e_narrow_content_padded_to_800() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("narrow").join("out.mkv");
+    // narrow43 是 4:3 双拼（1280x480），按 SBS 处理
+    let spec = make_spec("3ds-sbs", &dir.join("narrow43.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec), "窄幅转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (800, 240), "窄幅内容 pad 保底恒 800x240（topos 识别线）");
+}
+
+#[test]
+fn e2e_audio_track_selection() {
+    ensure_assets();
+    let dir = assets_dir();
+    // 选轨 0（轻声）
+    let out0 = out_dir("a0").join("out.mkv");
+    let mut spec = make_spec("3ds-2d", &dir.join("multi_audio.mkv"), &out0, Input3DFormat::Sbs);
+    spec.audio_track = Some(0);
+    assert!(run_ffmpeg(&spec));
+    // 选轨 1（重声）
+    let out1 = out_dir("a1").join("out.mkv");
+    let mut spec = make_spec("3ds-2d", &dir.join("multi_audio.mkv"), &out1, Input3DFormat::Sbs);
+    spec.audio_track = Some(1);
+    assert!(run_ffmpeg(&spec));
+
+    let v0 = measure_volume(&out0).expect("测量轨0音量");
+    let v1 = measure_volume(&out1).expect("测量轨1音量");
+    assert!(
+        v1 > v0 + 10.0,
+        "轨1(重声 {v1:.1}dB) 应显著响于轨0(轻声 {v0:.1}dB)——音轨选择生效"
+    );
+}
+
+#[test]
+fn e2e_subtitle_burn_pixels() {
+    ensure_assets();
+    let dir = assets_dir();
+    // 生成 burn 用 ASS
+    let ass_path = out_dir("burnass").join("gen.ass");
+    let job = {
+        let mut j = Job::new(1, dir.join("2d.mkv"), "3ds-2d".into());
+        j.input3d = Input3DFormat::Sbs;
+        j
+    };
+    let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap();
+    let preset = reg.get("3ds-2d").unwrap().clone();
+    let count = generate_for_job(&dir.join("ext_utf8.srt"), &job, &preset, &ass_path).expect("ASS 生成成功");
+    assert!(count >= 1);
+
+    // 烧录转换
+    let out = out_dir("burn").join("out.mkv");
+    let mut spec = make_spec("3ds-2d", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
+    spec.subtitles.source = SubtitleSource::External(dir.join("ext_utf8.srt"));
+    spec.subtitles.mode = SubtitleMode::Burn;
+    spec.burn_ass_file = Some(ass_path);
+    assert!(run_ffmpeg(&spec), "烧录转换必须成功");
+
+    // 无字幕对照
+    let out_clean = out_dir("burnclean").join("out.mkv");
+    let spec_clean = make_spec("3ds-2d", &dir.join("2d.mkv"), &out_clean, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec_clean));
+
+    // 字幕活跃时刻（1s）两版本底部区域应有显著差异
+    let f_burn = extract_frame_gray(&out, 1.0, 800, 240).expect("烧录帧");
+    let f_clean = extract_frame_gray(&out_clean, 1.0, 800, 240).expect("对照帧");
+    // 底部 60 行区域
+    let region = |f: &[u8]| -> Vec<u8> {
+        let mut r = Vec::new();
+        for y in 180..240 {
+            for x in 200..600 {
+                r.push(f[y * 800 + x]);
+            }
+        }
+        r
+    };
+    let diff = region_diff_ratio(&region(&f_burn), &region(&f_clean));
+    assert!(diff > 0.005, "字幕区域差异 {diff:.4} 应显著——证明烧录发生");
+
+    // burn 输出不应含字幕轨（-map -0:s 生效）
+    let pr = probe_out(&out);
+    assert!(pr.subtitle_streams.is_empty(), "burn 输出不得封装字幕轨");
+}
+
+#[test]
+fn e2e_subtitle_sbs_dual_copy() {
+    ensure_assets();
+    let dir = assets_dir();
+    let ass_path = out_dir("sbass").join("gen.ass");
+    let job = {
+        let mut j = Job::new(1, dir.join("sbs.mkv"), "3ds-sbs".into());
+        j.input3d = Input3DFormat::Sbs;
+        j
+    };
+    let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap();
+    let preset = reg.get("3ds-sbs").unwrap().clone();
+    generate_for_job(&dir.join("ext_utf8.srt"), &job, &preset, &ass_path).expect("ASS 生成");
+
+    // 验证 ASS 结构：每事件两份
+    let ass_text = std::fs::read_to_string(&ass_path).unwrap();
+    let dialogues = ass_text.matches("Dialogue:").count();
+    assert_eq!(dialogues, 2, "1 条字幕事件 → SBS 两份 Dialogue");
+    assert!(ass_text.contains("PlayResX: 800"));
+
+    // 烧录
+    let out = out_dir("sbsburn").join("out.mkv");
+    let mut spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
+    spec.subtitles.source = SubtitleSource::External(dir.join("ext_utf8.srt"));
+    spec.burn_ass_file = Some(ass_path);
+    assert!(run_ffmpeg(&spec), "SBS 烧录成功");
+
+    // 左右半幅底部区域都应有字幕痕迹（与对照帧 diff）
+    let out_clean = out_dir("sbsburnclean").join("out.mkv");
+    let spec_clean = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out_clean, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec_clean));
+    let f_burn = extract_frame_gray(&out, 1.0, 800, 240).unwrap();
+    let f_clean = extract_frame_gray(&out_clean, 1.0, 800, 240).unwrap();
+    let half_region = |f: &[u8], x0: usize| -> Vec<u8> {
+        let mut r = Vec::new();
+        for y in 180..240 {
+            for x in (x0 + 60)..(x0 + 340) {
+                r.push(f[y * 800 + x]);
+            }
+        }
+        r
+    };
+    let dl = region_diff_ratio(&half_region(&f_burn, 0), &half_region(&f_clean, 0));
+    let dr = region_diff_ratio(&half_region(&f_burn, 400), &half_region(&f_clean, 400));
+    assert!(dl > 0.002, "左眼区域字幕差异显著: {dl:.4}");
+    assert!(dr > 0.002, "右眼区域字幕差异显著: {dr:.4}");
+}
+
+#[test]
+fn e2e_gbk_subtitle_transcoding() {
+    ensure_assets();
+    let dir = assets_dir();
+    let ass_path = out_dir("gbk").join("gen.ass");
+    let job = {
+        let mut j = Job::new(1, dir.join("2d.mkv"), "3ds-2d".into());
+        j.input3d = Input3DFormat::Sbs;
+        j
+    };
+    let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap();
+    let preset = reg.get("3ds-2d").unwrap().clone();
+    generate_for_job(&dir.join("ext_gbk.srt"), &job, &preset, &ass_path).expect("GBK ASS 生成成功");
+    let text = std::fs::read_to_string(&ass_path).unwrap();
+    assert!(text.contains("中文字幕编码"), "GBK 必须正确转码为 UTF-8 中文: {}", &text[..text.len().min(800)]);
+}
+
+#[test]
+fn e2e_mux_mode_embeds_track() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("mux").join("out.mkv");
+    let mut spec = make_spec("psvita", &dir.join("with_subs.mkv"), &out, Input3DFormat::Sbs);
+    spec.subtitles.mode = SubtitleMode::Mux;
+    spec.subtitles.source = SubtitleSource::Embedded { track: 0 };
+    assert!(run_ffmpeg(&spec), "mux 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!(pr.subtitle_streams.len(), 1, "mux 输出应含 1 条字幕轨");
+}
+
+#[test]
+fn e2e_embedded_extraction_pipeline() {
+    ensure_assets();
+    let dir = assets_dir();
+    // 内嵌字幕轨抽取 → ffmpeg 转 srt
+    let extracted = out_dir("extract").join("ex.srt");
+    let ok = ff(&[
+        "-y", "-i", &dir.join("with_subs.mkv").to_string_lossy(),
+        "-map", "0:s:0", "-f", "srt", &extracted.to_string_lossy(),
+    ]);
+    assert!(ok, "内嵌字幕轨抽取必须成功");
+    let content = std::fs::read_to_string(&extracted).unwrap();
+    assert!(content.contains("内嵌字幕测试"), "抽取内容正确");
+}
+
+#[test]
+fn e2e_seek_duration() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("seek").join("out.mkv");
+    let mut spec = make_spec("3ds-2d", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
+    spec.seek_secs = Some(1.0);
+    spec.duration_secs = Some(2.0);
+    assert!(run_ffmpeg(&spec));
+    let pr = probe_out(&out);
+    assert!((pr.duration_secs - 2.0).abs() < 1.0, "-ss 1 -t 2 → 时长≈2s: {}", pr.duration_secs);
+}
+
+#[test]
+fn e2e_psp_preset_baseline() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("psp").join("out.mp4");
+    let spec = make_spec("psp", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec), "PSP 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (480, 272));
+    assert_eq!(pr.video_codec, "h264");
+    assert!(pr.format_name.contains("mp4"), "MP4 容器");
+}
+
+#[test]
+fn e2e_psvita_preset() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("vita").join("out.mkv");
+    let spec = make_spec("psvita", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec), "Vita 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (960, 544));
+}
+
+#[test]
+fn e2e_no_stereo_metadata_leak() {
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("nostereo").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec));
+    let pr = probe_out(&out);
+    // 输出不应携带 stereo_mode side data（hstack 合成后自然消除）
+    assert!(pr.stereo_mode.is_none(), "输出不得带 stereo 元数据: {:?}", pr.stereo_mode);
+}

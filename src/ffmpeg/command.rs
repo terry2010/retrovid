@@ -1,0 +1,465 @@
+use crate::input3d::Input3DFormat;
+use crate::presets::Preset;
+use crate::subtitles::sbs_ass::{escape_filter_path, AssStyleSpec};
+use crate::subtitles::{SubtitleOptions, SubtitleSource};
+use std::path::PathBuf;
+
+/// 一次转换的完整参数（与 UI/Job 解耦，纯数据）
+#[derive(Debug, Clone)]
+pub struct ConvertSpec {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub preset: Preset,
+    /// 音轨选择：None=首轨
+    pub audio_track: Option<u32>,
+    /// 已解析的 3D 输入格式（Auto 必须在此之前解析为具体格式）
+    pub input3d: Input3DFormat,
+    /// 输入寻址起点（测试区间）
+    pub seek_secs: Option<f64>,
+    /// 只转前 N 秒（demo/测试）
+    pub duration_secs: Option<f64>,
+    pub subtitles: SubtitleOptions,
+    /// burn 模式：已生成的布局感知 ASS 文件路径
+    pub burn_ass_file: Option<PathBuf>,
+    /// 最终样式（预设+Job合并）——force_style 注入用
+    pub final_style: AssStyleSpec,
+}
+
+/// 构建完整 ffmpeg 参数向量（不含 ffmpeg 可执行名本身）
+pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-y".into(),
+        "-nostats".into(),
+        "-progress".into(), "pipe:1".into(),
+    ];
+
+    // -ss 必须在 -i 前（输入寻址，快速）
+    if let Some(ss) = spec.seek_secs {
+        if ss > 0.0 {
+            args.push("-ss".into());
+            args.push(format!("{:.3}", ss));
+        }
+    }
+    args.push("-i".into());
+    args.push(spec.input.to_string_lossy().to_string());
+
+    // -t 输出时长限制
+    if let Some(t) = spec.duration_secs {
+        args.push("-t".into());
+        args.push(format!("{:.3}", t));
+    }
+
+    let v = &spec.preset.video;
+    let burn_active = spec.subtitles.mode.needs_burn()
+        && spec.subtitles.has_subtitles()
+        && spec.burn_ass_file.is_some();
+
+    // —— 视频映射 ——
+    if let Some(fc_template) = &v.filter_complex {
+        // 高级链（3DS SBS）：展开占位符
+        let split = spec.input3d.split_filter_chain();
+        let subs = if burn_active {
+            // 样式已烘焙进生成的 ASS，无需 force_style（规避 filtergraph 转义地狱）
+            let path = escape_filter_path(&spec.burn_ass_file.as_ref().unwrap().to_string_lossy());
+            format!(",subtitles='{}'", path)
+        } else {
+            String::new()
+        };
+        let fc = fc_template
+            .replace("{SPLIT_TO_EYES}", &split)
+            .replace("{SUBS}", &subs);
+        args.push("-filter_complex".into());
+        args.push(fc);
+        args.push("-map".into());
+        args.push("[v]".into());
+    } else {
+        // 简单链：-map 0:v:0 + -vf
+        args.push("-map".into());
+        args.push("0:v:0".into());
+        let mut vf = v.vf.clone().unwrap_or_default();
+        if burn_active {
+            let path = escape_filter_path(&spec.burn_ass_file.as_ref().unwrap().to_string_lossy());
+            let sub_filter = format!("subtitles='{}'", path);
+            vf = if vf.is_empty() { sub_filter } else { format!("{vf},{sub_filter}") };
+        }
+        if !vf.is_empty() {
+            args.push("-vf".into());
+            args.push(vf);
+        }
+    }
+
+    // —— 音频映射（一旦用了 -map 就必须显式配对所有流）——
+    args.push("-map".into());
+    match spec.audio_track {
+        Some(n) => args.push(format!("0:a:{n}")),
+        None => args.push("0:a?".into()),
+    }
+
+    // —— 字幕映射 ——
+    let mux_embedded_track = if spec.subtitles.mode.needs_mux() {
+        match &spec.subtitles.source {
+            SubtitleSource::Embedded { track } => Some(*track),
+            SubtitleSource::External(_) => None, // 外挂 mux 走第二输入（见下）
+            SubtitleSource::None => None,
+        }
+    } else {
+        None
+    };
+    let mux_external = spec.subtitles.mode.needs_mux()
+        && matches!(spec.subtitles.source, SubtitleSource::External(_));
+
+    if mux_external {
+        // 外挂字幕作为第二输入封装
+        if let SubtitleSource::External(path) = &spec.subtitles.source {
+            args.push("-i".into());
+            args.push(path.to_string_lossy().to_string());
+            args.push("-map".into());
+            args.push("1:s:0".into());
+        }
+    } else if let Some(track) = mux_embedded_track {
+        args.push("-map".into());
+        args.push(format!("0:s:{track}"));
+    } else {
+        // burn 或无字幕：显式排除字幕轨，防自动封装双字幕
+        args.push("-map".into());
+        args.push("-0:s".into());
+    }
+
+    // —— 视频编码参数 ——
+    args.push("-c:v".into());
+    args.push(v.codec.clone());
+    if let Some(p) = &v.preset {
+        // mpeg4/mpeg2video 无 -preset 概念
+        if v.codec.contains("264") || v.codec.contains("265") || v.codec == "libx264" {
+            args.push("-preset".into());
+            args.push(p.clone());
+        }
+    }
+    // 质量参数按编码器映射：libx264→-crf；mpeg4/mpeg2video→-q:v
+    if let Some(crf) = v.crf {
+        if v.codec == "libx264" || v.codec == "libx265" {
+            args.push("-crf".into());
+            args.push(crf.to_string());
+        } else {
+            args.push("-q:v".into());
+            args.push(crf.to_string());
+        }
+    } else if let Some(br) = &v.bitrate {
+        args.push("-b:v".into());
+        args.push(br.clone());
+    }
+    if let Some(profile) = &v.profile {
+        if v.codec == "libx264" || v.codec == "libx265" {
+            args.push("-profile:v".into());
+            args.push(profile.clone());
+        }
+    }
+    if let Some(level) = &v.level {
+        if v.codec == "libx264" || v.codec == "libx265" {
+            args.push("-level".into());
+            args.push(level.clone());
+        }
+    }
+    if let Some(pix) = &v.pix_fmt {
+        args.push("-pix_fmt".into());
+        args.push(pix.clone());
+    }
+    if v.fps > 0 {
+        args.push("-r".into());
+        args.push(v.fps.to_string());
+    }
+    if let Some(cp) = &v.color_primaries {
+        args.push("-color_primaries".into());
+        args.push(cp.clone());
+    }
+    if let Some(ct) = &v.color_trc {
+        args.push("-color_trc".into());
+        args.push(ct.clone());
+    }
+    if let Some(cs) = &v.colorspace {
+        args.push("-colorspace".into());
+        args.push(cs.clone());
+    }
+    if let Some(xp) = &v.x264_params {
+        if v.codec == "libx264" {
+            args.push("-x264-params".into());
+            args.push(xp.clone());
+        }
+    }
+
+    // —— 音频编码参数 ——
+    let a = &spec.preset.audio;
+    args.push("-c:a".into());
+    args.push(a.codec.clone());
+    args.push("-b:a".into());
+    args.push(a.bitrate.clone());
+    args.push("-ar".into());
+    args.push(a.sample_rate.to_string());
+    args.push("-ac".into());
+    args.push(a.channels.to_string());
+
+    // —— 字幕轨编码（mux 模式）——
+    if mux_embedded_track.is_some() || mux_external {
+        let sub_codec = match spec.preset.container.format.as_str() {
+            "mp4" => "mov_text",
+            "matroska" | "mkv" => match &spec.subtitles.source {
+                // MKV 保留原格式：ass 源用 ass，srt 源用 srt
+                SubtitleSource::External(p) => {
+                    match p.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).as_deref() {
+                        Some("ass") | Some("ssa") => "ass",
+                        _ => "srt",
+                    }
+                }
+                SubtitleSource::Embedded { .. } => "ass", // 内嵌统一转 ass 保留样式
+                SubtitleSource::None => "srt",
+            },
+            _ => "srt",
+        };
+        args.push("-c:s".into());
+        args.push(sub_codec.into());
+    }
+
+    // —— 容器/输出 ——
+    if let Some(mf) = &spec.preset.container.movflags {
+        args.push("-movflags".into());
+        args.push(mf.clone());
+    }
+    // 注：-stereo_mode muxer 选项在 ffmpeg 9.x 不存在；输出经 hstack 合成后不携带
+    // stereo3d side data，无需额外处理（e2e 验证）
+    args.push("-f".into());
+    args.push(spec.preset.container.format.clone());
+    args.push(spec.output.to_string_lossy().to_string());
+    args
+}
+
+/// 估算输出大小（粗略：码率经验值 × 时长 + 音频）
+pub fn estimate_output_size(preset: &Preset, duration_secs: f64) -> u64 {
+    // crf → 经验码率（Mbps）：3DS 高细节 crf16≈2.5M，crf20≈1.2M，crf4(mpeg4)≈4M
+    let video_mbps = if let Some(br) = &preset.video.bitrate {
+        parse_bitrate_kbps(br) as f64 / 1000.0
+    } else {
+        match preset.video.crf.unwrap_or(20) {
+            0..=8 => 4.0,
+            9..=16 => 2.5,
+            17..=20 => 1.2,
+            21..=24 => 0.7,
+            _ => 0.4,
+        }
+    };
+    let audio_mbps = parse_bitrate_kbps(&preset.audio.bitrate) as f64 / 1000.0;
+    ((video_mbps + audio_mbps) * duration_secs / 8.0 * 1e6) as u64
+}
+
+fn parse_bitrate_kbps(br: &str) -> u64 {
+    let s = br.trim().to_lowercase();
+    if let Some(num) = s.strip_suffix('k') {
+        num.parse().unwrap_or(128)
+    } else if let Some(num) = s.strip_suffix('m') {
+        num.parse::<u64>().unwrap_or(1) * 1000
+    } else {
+        s.parse().unwrap_or(128)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::subtitles::SubtitleMode;
+    use crate::presets::PresetRegistry;
+
+    fn spec_for(preset_id: &str) -> ConvertSpec {
+        let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap();
+        let preset = reg.get(preset_id).unwrap().clone();
+        ConvertSpec {
+            input: PathBuf::from("/in/movie.mkv"),
+            output: PathBuf::from("/out/movie.mkv"),
+            preset,
+            audio_track: None,
+            input3d: Input3DFormat::SbsHalf,
+            seek_secs: None,
+            duration_secs: None,
+            subtitles: SubtitleOptions::default(),
+            burn_ass_file: None,
+            final_style: AssStyleSpec::default(),
+        }
+    }
+
+    #[test]
+    fn basic_2d_command_structure() {
+        let mut spec = spec_for("3ds-2d");
+        spec.input3d = Input3DFormat::Sbs;
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        // -map 成对出现
+        assert!(joined.contains("-map 0:v:0"), "视频必须显式映射: {joined}");
+        assert!(joined.contains("-map 0:a?"), "音频默认首轨可缺省");
+        // 无字幕 → -map -0:s 排除
+        assert!(joined.contains("-map -0:s"), "必须排除字幕轨防双字幕");
+        // 编码参数
+        assert!(joined.contains("-c:v libx264"));
+        assert!(joined.contains("-crf 20"));
+        assert!(joined.contains("-profile:v high"));
+        assert!(joined.contains("-level 3.1"));
+        assert!(joined.contains("-pix_fmt yuv420p"));
+        assert!(joined.contains("-r 30"));
+        assert!(joined.contains("-c:a aac"));
+        assert!(joined.contains("-b:a 128k"));
+        // vf 含 scale+pad
+        assert!(joined.contains("scale=800:240"));
+        assert!(joined.contains("pad=800:240"));
+        // -ss/-t 不存在
+        assert!(!joined.contains(" -ss "));
+        assert!(!joined.contains(" -t "));
+    }
+
+    #[test]
+    fn sbs_filter_complex_expansion() {
+        let spec = spec_for("3ds-sbs");
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("-filter_complex"), "SBS 用 filter_complex");
+        assert!(joined.contains("-map [v]"), "映射滤镜输出");
+        // HSBS 拆分链含还原
+        assert!(joined.contains("scale=iw*2:ih"), "HSBS 必须横向还原");
+        assert!(joined.contains("pad=400:240"), "每眼 pad 保底");
+        assert!(joined.contains("hstack"), "双眼 hstack");
+        // stereo_mode 选项已移除（ffmpeg 9.x 无此 muxer 选项）
+        assert!(!joined.contains("-stereo_mode"));
+        // x264 params / color
+        assert!(joined.contains("-x264-params"));
+        assert!(joined.contains("-color_primaries bt709"));
+        // crf 16
+        assert!(joined.contains("-crf 16"));
+    }
+
+    #[test]
+    fn seek_and_duration_positions() {
+        let mut spec = spec_for("3ds-2d");
+        spec.seek_secs = Some(12.3);
+        spec.duration_secs = Some(10.0);
+        let args = build_args(&spec);
+        let i_pos = args.iter().position(|a| a == "-i").unwrap();
+        let ss_pos = args.iter().position(|a| a == "-ss").unwrap();
+        assert!(ss_pos < i_pos, "-ss 必须在 -i 之前（输入寻址）");
+        let t_pos = args.iter().position(|a| a == "-t").unwrap();
+        assert!(t_pos > i_pos, "-t 必须在 -i 之后");
+        let ss_val = &args[ss_pos + 1];
+        assert_eq!(ss_val, "12.300");
+        assert_eq!(args[t_pos + 1], "10.000");
+    }
+
+    #[test]
+    fn audio_track_mapping() {
+        let mut spec = spec_for("3ds-2d");
+        spec.audio_track = Some(1);
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("-map 0:a:1"), "指定第 2 音轨");
+        assert!(!joined.contains("-map 0:a?"));
+    }
+
+    #[test]
+    fn burn_mode_embeds_subtitle_filter() {
+        let mut spec = spec_for("3ds-sbs");
+        spec.subtitles.source = SubtitleSource::External(PathBuf::from("/subs/test.srt"));
+        spec.subtitles.mode = SubtitleMode::Burn;
+        spec.burn_ass_file = Some(PathBuf::from("/tmp/gen.ass"));
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("subtitles='/tmp/gen.ass'"), "burn 滤镜注入: {joined}");
+        // 样式烘焙进 ASS 文件，无 force_style（规避转义地狱）
+        assert!(!joined.contains("force_style"), "样式已烘焙进 ASS，不用 force_style");
+        // burn 模式排除内嵌字幕轨
+        assert!(joined.contains("-map -0:s"));
+    }
+
+    #[test]
+    fn burn_filter_in_simple_vf_chain() {
+        let mut spec = spec_for("3ds-2d");
+        spec.subtitles.source = SubtitleSource::External(PathBuf::from("/x.srt"));
+        spec.burn_ass_file = Some(PathBuf::from("/tmp/g.ass"));
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        // subtitles 追加在 scale/pad 之后
+        let vf_idx = joined.find("scale=800:240").unwrap();
+        let sub_idx = joined.find("subtitles=").unwrap();
+        assert!(sub_idx > vf_idx, "字幕滤镜在缩放之后");
+    }
+
+    #[test]
+    fn mux_embedded_track() {
+        let mut spec = spec_for("psvita");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.subtitles.mode = SubtitleMode::Mux;
+        spec.subtitles.source = SubtitleSource::Embedded { track: 0 };
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("-map 0:s:0"), "内嵌轨 mux 映射");
+        assert!(joined.contains("-c:s ass"), "MKV 内嵌转 ass");
+        assert!(!joined.contains("-map -0:s"));
+    }
+
+    #[test]
+    fn mux_external_second_input() {
+        let mut spec = spec_for("psvita");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.subtitles.mode = SubtitleMode::Mux;
+        spec.subtitles.source = SubtitleSource::External(PathBuf::from("/subs/ext.srt"));
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        // 第二输入 + 映射
+        assert!(joined.contains("1:s:0"), "外挂第二输入映射");
+        assert!(joined.contains("-c:s srt"), "srt 源 MKV 保留 srt");
+    }
+
+    #[test]
+    fn mp4_mux_uses_mov_text() {
+        let mut spec = spec_for("psp");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.subtitles.mode = SubtitleMode::Mux;
+        spec.subtitles.source = SubtitleSource::Embedded { track: 0 };
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("-c:s mov_text"), "MP4 用 mov_text");
+        assert!(joined.contains("-movflags faststart"));
+        // psp baseline profile
+        assert!(joined.contains("-profile:v baseline"));
+        assert!(joined.contains("-level 2.1"));
+    }
+
+    #[test]
+    fn burnandmux_combines() {
+        let mut spec = spec_for("psvita");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.subtitles.mode = SubtitleMode::BurnAndMux;
+        spec.subtitles.source = SubtitleSource::Embedded { track: 1 };
+        spec.burn_ass_file = Some(PathBuf::from("/tmp/g.ass"));
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("subtitles='/tmp/g.ass'"), "烧录滤镜");
+        assert!(joined.contains("-map 0:s:1"), "同时封装轨");
+    }
+
+    #[test]
+    fn no_burn_without_ass_file() {
+        // burn 模式但 ass 未生成（异常情况）→ 不应注入滤镜，但仍排除字幕轨
+        let mut spec = spec_for("3ds-2d");
+        spec.subtitles.mode = SubtitleMode::Burn;
+        spec.subtitles.source = SubtitleSource::External(PathBuf::from("/x.srt"));
+        spec.burn_ass_file = None;
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(!joined.contains("subtitles="));
+        assert!(joined.contains("-map -0:s"));
+    }
+
+    #[test]
+    fn estimate_sizes_reasonable() {
+        let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap();
+        let preset = reg.get("3ds-sbs").unwrap();
+        // 2.7Mbps * 100s / 8 ≈ 33MB
+        let est = estimate_output_size(preset, 100.0);
+        assert!(est > 10_000_000 && est < 100_000_000, "估算量级: {}", est);
+    }
+}

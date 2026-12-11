@@ -1,0 +1,40 @@
+[meta]
+id = "psvita"
+name = "PlayStation Vita"
+description = "MKV + H.264 960x544 native for VitaMediaDeck"
+category = "playstation"
+
+[video]
+codec = "libx264"
+preset = "medium"
+crf = 20
+profile = "high"
+level = "3.2"
+pix_fmt = "yuv420p"
+fps = 30
+width = 960
+height = 544
+vf = "scale=960:544:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=960:544:(ow-iw)/2:(oh-ih)/2"
+
+[audio]
+codec = "aac"
+bitrate = "128k"
+sample_rate = 48000
+channels = 2
+
+[container]
+format = "matroska"
+extension = "mkv"
+
+[output]
+subdir = "PSVita/"
+
+[subtitle]
+default_mode = "mux"
+font_size = 50
+font_name = "sans-serif"
+primary_color = "&H00FFFFFF"
+outline_color = "&H00000000"
+outline_width = 2.5
+margin_v = 28
+bold = true

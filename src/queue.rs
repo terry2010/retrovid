@@ -1,0 +1,222 @@
+use crate::input3d::Input3DFormat;
+use crate::subtitles::SubtitleOptions;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Paused,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl JobStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Queued => "排队中",
+            Self::Running => "转换中",
+            Self::Paused => "已暂停",
+            Self::Done => "已完成",
+            Self::Failed => "失败",
+            Self::Cancelled => "已取消",
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Job {
+    pub id: u64,
+    pub input: PathBuf,
+    pub preset_id: String,
+    pub status: JobStatus,
+    pub progress: f32,
+    /// ffmpeg out_time（微秒）
+    pub out_time_us: u64,
+    /// ffprobe 总时长（微秒）
+    pub duration_us: u64,
+    pub eta_secs: Option<u64>,
+    pub output_path: Option<PathBuf>,
+    /// 试转模式秒数（None=完整转换）
+    pub demo_secs: Option<u64>,
+    pub subtitles: SubtitleOptions,
+    /// 音轨选择：None=首轨
+    pub audio_track: Option<u32>,
+    pub input3d: Input3DFormat,
+    /// 自动识别出的 3D 格式（供 UI 显示"自动→X"）
+    pub detected3d: Option<Input3DFormat>,
+    /// 测试区间起点
+    pub seek_secs: Option<f64>,
+    pub error: Option<String>,
+}
+
+impl Job {
+    pub fn new(id: u64, input: PathBuf, preset_id: String) -> Self {
+        Self {
+            id,
+            input,
+            preset_id,
+            status: JobStatus::Queued,
+            progress: 0.0,
+            out_time_us: 0,
+            duration_us: 0,
+            eta_secs: None,
+            output_path: None,
+            demo_secs: None,
+            subtitles: SubtitleOptions::default(),
+            audio_track: None,
+            input3d: Input3DFormat::Auto,
+            detected3d: None,
+            seek_secs: None,
+            error: None,
+        }
+    }
+
+    pub fn file_name(&self) -> String {
+        self.input.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.input.to_string_lossy().to_string())
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.demo_secs.is_some()
+    }
+
+    /// 实际生效的 3D 格式（Auto → 检测结果 → 默认 SBS）
+    pub fn effective_input3d(&self) -> Input3DFormat {
+        match self.input3d {
+            Input3DFormat::Auto => self.detected3d.unwrap_or(Input3DFormat::Sbs),
+            other => other,
+        }
+    }
+}
+
+/// 队列：纯逻辑，无 UI 依赖（可 headless 测试）
+#[derive(Debug, Default)]
+pub struct JobQueue {
+    pub jobs: Vec<Job>,
+    next_id: u64,
+}
+
+impl JobQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&mut self, input: PathBuf, preset_id: &str) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.jobs.push(Job::new(id, input, preset_id.to_string()));
+        id
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Job> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Job> {
+        self.jobs.iter_mut().find(|j| j.id == id)
+    }
+
+    pub fn remove(&mut self, id: u64) -> bool {
+        let len_before = self.jobs.len();
+        self.jobs.retain(|j| j.id != id || j.status == JobStatus::Running);
+        self.jobs.len() != len_before
+    }
+
+    pub fn clear_finished(&mut self) {
+        self.jobs.retain(|j| !matches!(j.status, JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled));
+    }
+
+    /// 下一个待执行的任务
+    pub fn next_queued(&self) -> Option<&Job> {
+        self.jobs.iter().find(|j| j.status == JobStatus::Queued)
+    }
+
+    pub fn running(&self) -> Option<&Job> {
+        self.jobs.iter().find(|j| j.status == JobStatus::Running)
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.jobs.iter().filter(|j| j.status.is_active()).count()
+    }
+
+    pub fn finished_count(&self) -> usize {
+        self.jobs.iter().filter(|j| matches!(j.status, JobStatus::Done)).count()
+    }
+}
+
+/// worker → UI 事件
+#[derive(Debug, Clone)]
+pub enum JobEvent {
+    Progress { id: u64, progress: f32, out_time_us: u64, eta_secs: Option<u64> },
+    Done { id: u64, output: PathBuf },
+    Failed { id: u64, error: String },
+    Log { id: u64, line: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_operations() {
+        let mut q = JobQueue::new();
+        let id1 = q.add(PathBuf::from("/a.mkv"), "psp");
+        let id2 = q.add(PathBuf::from("/b.mkv"), "3ds-sbs");
+        assert_eq!(q.jobs.len(), 2);
+        assert_ne!(id1, id2);
+        // 下一个排队的是第一个
+        assert_eq!(q.next_queued().unwrap().id, id1);
+        // 状态流转
+        q.get_mut(id1).unwrap().status = JobStatus::Running;
+        assert_eq!(q.running().unwrap().id, id1);
+        assert_eq!(q.next_queued().unwrap().id, id2);
+        q.get_mut(id1).unwrap().status = JobStatus::Done;
+        assert_eq!(q.next_queued().unwrap().id, id2);
+        assert_eq!(q.finished_count(), 1);
+        // clear_finished
+        q.clear_finished();
+        assert_eq!(q.jobs.len(), 1);
+        assert_eq!(q.jobs[0].id, id2);
+        // remove
+        assert!(q.remove(id2));
+        assert!(q.jobs.is_empty());
+        assert!(!q.remove(999));
+    }
+
+    #[test]
+    fn running_job_cannot_be_removed() {
+        let mut q = JobQueue::new();
+        let id = q.add(PathBuf::from("/a.mkv"), "psp");
+        q.get_mut(id).unwrap().status = JobStatus::Running;
+        assert!(!q.remove(id));
+        assert_eq!(q.jobs.len(), 1);
+    }
+
+    #[test]
+    fn effective_input3d_resolution() {
+        let mut job = Job::new(1, PathBuf::from("/x.mkv"), "3ds-sbs".into());
+        // Auto 无检测 → 默认 SBS
+        assert_eq!(job.effective_input3d(), Input3DFormat::Sbs);
+        // Auto 有检测 → 检测结果
+        job.detected3d = Some(Input3DFormat::SbsHalf);
+        assert_eq!(job.effective_input3d(), Input3DFormat::SbsHalf);
+        // 手动指定覆盖一切
+        job.input3d = Input3DFormat::Ou;
+        assert_eq!(job.effective_input3d(), Input3DFormat::Ou);
+    }
+
+    #[test]
+    fn job_labels() {
+        assert_eq!(JobStatus::Running.label(), "转换中");
+        let job = Job::new(1, PathBuf::from("/path/to/电影 file.mkv"), "psp".into());
+        assert_eq!(job.file_name(), "电影 file.mkv");
+        assert!(!job.is_demo());
+    }
+}

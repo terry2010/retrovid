@@ -1,0 +1,41 @@
+[meta]
+id = "psp"
+name = "PlayStation Portable"
+description = "MP4 + H.264 baseline, 480x272 native screen"
+category = "playstation"
+
+[video]
+codec = "libx264"
+preset = "medium"
+crf = 20
+profile = "baseline"
+level = "2.1"
+pix_fmt = "yuv420p"
+fps = 30
+width = 480
+height = 272
+vf = "scale=480:272:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=480:272:(ow-iw)/2:(oh-ih)/2"
+
+[audio]
+codec = "aac"
+bitrate = "128k"
+sample_rate = 48000
+channels = 2
+
+[container]
+format = "mp4"
+movflags = "faststart"
+extension = "mp4"
+
+[output]
+subdir = "PSP/"
+
+[subtitle]
+default_mode = "burn"
+font_size = 24
+font_name = "sans-serif"
+primary_color = "&H00FFFFFF"
+outline_color = "&H00000000"
+outline_width = 1.5
+margin_v = 14
+bold = true

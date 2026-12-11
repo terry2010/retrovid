@@ -1,0 +1,22 @@
+/target
+docs/
+.DS_Store
+
+# 测试视频等大型媒体文件不入库
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.wmv
+*.flv
+*.ts
+*.m2ts
+*.webm
+*.nfo
+bin/
+
+# Avatar 测试片源目录（含海报 png/字幕/nfo）
+Avatar*/
+*.srt
+*.png
+!.github/**/*.png

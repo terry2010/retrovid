@@ -1,0 +1,295 @@
+use crate::presets::Preset;
+use crate::queue::Job;
+use crate::subtitles::decode_to_utf8;
+use crate::subtitles::sbs_ass::{generate_ass, AssLayout, AssStyleSpec};
+use crate::subtitles::srt::{parse_srt, SubtitleEvent};
+use anyhow::{anyhow, Context};
+use std::path::{Path, PathBuf};
+
+/// 合并预设样式 + Job 覆盖 → 最终样式
+pub fn final_style(job: &Job, preset: &Preset) -> AssStyleSpec {
+    let spec = preset.subtitle_spec();
+    let o = &job.subtitles;
+    AssStyleSpec {
+        font_name: o.font_name.clone().unwrap_or(spec.font_name),
+        font_size: o.font_size.unwrap_or(spec.font_size),
+        primary_color: o.primary_color.clone().unwrap_or(spec.primary_color),
+        outline_color: o.outline_color.clone().unwrap_or(spec.outline_color),
+        outline_width: o.outline_width.unwrap_or(spec.outline_width),
+        margin_v: o.margin_v.unwrap_or(spec.margin_v),
+        bold: o.bold.unwrap_or(spec.bold),
+    }
+}
+
+/// 计算 ASS 布局
+pub fn ass_layout(job: &Job, preset: &Preset) -> AssLayout {
+    let w = preset.video.width.max(2);
+    let h = preset.video.height.max(2);
+    if preset.meta.requires_sbs {
+        AssLayout::Sbs { width: w, height: h, depth_px: job.subtitles.depth_px.unwrap_or(0) }
+    } else {
+        AssLayout::Flat { width: w, height: h }
+    }
+}
+
+/// 从字幕源文件（srt/ass/ssa，任意编码）生成布局感知 ASS 并写出
+pub fn generate_for_job(src: &Path, job: &Job, preset: &Preset, out: &Path) -> anyhow::Result<usize> {
+    let bytes = std::fs::read(src).with_context(|| format!("无法读取字幕文件: {}", src.display()))?;
+    let text = decode_to_utf8(&bytes);
+    let mut events = parse_any(&text, src)?;
+    if events.is_empty() {
+        return Err(anyhow!("字幕文件无有效事件: {}", src.display()));
+    }
+    // seek 时间轴平移：-ss 输入 seek 使输出视频时间戳从 0 起，
+    // 字幕事件须同步前移，否则试转/测试弹窗里字幕永不出现
+    if let Some(seek) = job.seek_secs {
+        if seek > 0.0 {
+            let shift_ms = (seek * 1000.0) as i64;
+            events = events
+                .into_iter()
+                .filter_map(|mut ev| {
+                    // u64 无法表达负值，先转 i64 平移再截断
+                    let start = ev.start_ms as i64 - shift_ms;
+                    let end = ev.end_ms as i64 - shift_ms;
+                    if end <= 0 {
+                        return None; // 完全在 seek 点之前 → 丢弃
+                    }
+                    ev.start_ms = start.max(0) as u64;
+                    ev.end_ms = end as u64;
+                    Some(ev)
+                })
+                .collect();
+            if events.is_empty() {
+                return Err(anyhow!("seek 区间内无字幕事件"));
+            }
+        }
+    }
+    let layout = ass_layout(job, preset);
+    let style = final_style(job, preset);
+    let ass = generate_ass(&events, layout, &style);
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::write(out, ass).with_context(|| format!("无法写入 ASS: {}", out.display()))?;
+    Ok(events.len())
+}
+
+/// 按扩展名/内容解析字幕文本为事件列表
+pub fn parse_any(text: &str, src: &Path) -> anyhow::Result<Vec<SubtitleEvent>> {
+    let ext = src.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase());
+    match ext.as_deref() {
+        Some("ass") | Some("ssa") => parse_ass_dialogues(text),
+        Some("srt") => parse_srt(text),
+        _ => {
+            // 内容嗅探：ASS 有 [Script Info]，SRT 有 --> 序号结构
+            if text.contains("[Script Info]") || text.contains("[V4+ Styles]") || text.contains("[V4 Styles]") {
+                parse_ass_dialogues(text)
+            } else {
+                parse_srt(text)
+            }
+        }
+    }
+}
+
+/// 极简 ASS Dialogue 提取：开始/结束/文本（剥离覆盖标签）
+/// 用于外挂 .ass 文件；复杂嵌入式样式不归一化，仅提取纯文本内容
+pub fn parse_ass_dialogues(text: &str) -> anyhow::Result<Vec<SubtitleEvent>> {
+    let mut events = Vec::new();
+    let mut format_fields: Vec<String> = Vec::new();
+    let mut in_events = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_events = trimmed.to_lowercase().starts_with("[events");
+            continue;
+        }
+        if !in_events {
+            continue;
+        }
+        if let Some(fmt) = trimmed.strip_prefix("Format:") {
+            format_fields = fmt.split(',').map(|s| s.trim().to_lowercase()).collect();
+            continue;
+        }
+        if let Some(dialogue) = trimmed.strip_prefix("Dialogue:") {
+            if let Some(ev) = parse_dialogue_line(dialogue, &format_fields) {
+                events.push(ev);
+            }
+        }
+    }
+    Ok(events)
+}
+
+fn parse_dialogue_line(line: &str, format_fields: &[String]) -> Option<SubtitleEvent> {
+    // Dialogue: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+    // Text 是最后一个字段，可能含逗号 —— 按 format 字段数分割
+    let nfields = if format_fields.is_empty() { 10 } else { format_fields.len() };
+    let parts: Vec<&str> = line.splitn(nfields, ',').collect();
+    if parts.len() < nfields {
+        return None;
+    }
+    let idx = |name: &str, default: usize| -> usize {
+        format_fields.iter().position(|f| f == name).unwrap_or(default)
+    };
+    let start_idx = idx("start", 1);
+    let end_idx = idx("end", 2);
+    let text_idx = idx("text", nfields - 1);
+    let start = parse_ass_time(parts.get(start_idx)?.trim())?;
+    let end = parse_ass_time(parts.get(end_idx)?.trim())?;
+    let raw_text = parts.get(text_idx)?;
+    let clean = strip_ass_overrides(raw_text);
+    if clean.trim().is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = clean.split("\\N").flat_map(|l| l.split("\\n")).map(|s| s.to_string()).collect();
+    Some(SubtitleEvent { start_ms: start, end_ms: end, lines })
+}
+
+/// ASS 时间 "H:MM:SS.cc" → 毫秒
+pub fn parse_ass_time(ts: &str) -> Option<u64> {
+    let mut parts = ts.splitn(2, '.');
+    let hms = parts.next()?;
+    let cs: u64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let segs: Vec<&str> = hms.split(':').collect();
+    if segs.len() != 3 {
+        return None;
+    }
+    let h: u64 = segs[0].trim().parse().ok()?;
+    let m: u64 = segs[1].trim().parse().ok()?;
+    let s: u64 = segs[2].trim().parse().ok()?;
+    Some(h * 3600_000 + m * 60_000 + s * 1000 + cs * 10)
+}
+
+/// 剥离 ASS 覆盖标签 {\pos(100,200)} 等
+fn strip_ass_overrides(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth: u32 = 0;
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 确保输出目录存在并返回输出文件路径
+pub fn output_path_for(job: &Job, preset: &Preset, output_root: &Path) -> PathBuf {
+    let stem = job.input.file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "output".into());
+    let suffix = if let Some(d) = job.demo_secs {
+        format!("_demo{}s", d)
+    } else {
+        String::new()
+    };
+    let dir = if job.is_demo() {
+        output_root.join("demo")
+    } else {
+        output_root.join(&preset.output.subdir)
+    };
+    dir.join(format!("{}{}.{}", stem, suffix, preset.container.extension))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_ASS: &str = r#"[Script Info]
+Title: test
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize
+Style: Default,Arial,20
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\pos(100,200)}Hello, world
+Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
+"#;
+
+    #[test]
+    fn parse_ass_events() {
+        let events = parse_ass_dialogues(SAMPLE_ASS).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].start_ms, 1000);
+        assert_eq!(events[0].end_ms, 3000);
+        // 覆盖标签剥离，逗号保留（Text 字段完整）
+        assert_eq!(events[0].lines, vec!["Hello, world"]);
+        assert_eq!(events[1].lines.len(), 2);
+        assert_eq!(events[1].end_ms, 6500);
+    }
+
+    #[test]
+    fn ass_time_parsing() {
+        assert_eq!(parse_ass_time("0:00:01.00"), Some(1000));
+        assert_eq!(parse_ass_time("1:23:45.67"), Some(5025_670));
+        assert_eq!(parse_ass_time("bad"), None);
+    }
+
+    #[test]
+    fn override_stripping() {
+        assert_eq!(strip_ass_overrides("{\\pos(1,2)}text"), "text");
+        assert_eq!(strip_ass_overrides("a{\\b1}b{\\b0}c"), "abc");
+    }
+
+    #[test]
+    fn output_paths() {
+        use crate::input3d::Input3DFormat;
+        let reg = crate::presets::PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap();
+        let preset = reg.get("3ds-sbs").unwrap();
+        let mut job = Job::new(1, PathBuf::from("/movies/film name.mkv"), "3ds-sbs".into());
+        job.input3d = Input3DFormat::Sbs;
+        let root = Path::new("/out");
+        let p = output_path_for(&job, preset, root);
+        assert_eq!(p, PathBuf::from("/out/3DS/film name.mkv"));
+        job.demo_secs = Some(10);
+        let p2 = output_path_for(&job, preset, root);
+        assert_eq!(p2, PathBuf::from("/out/demo/film name_demo10s.mkv"));
+    }
+
+    #[test]
+    fn seek_shifts_subtitle_timeline() {
+        let dir = std::env::temp_dir().join("retrovid-seekshift-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let srt = dir.join("in.srt");
+        std::fs::write(&srt, "1
+00:00:05,000 --> 00:00:08,000\n早事件
+
+2
+00:00:15,000 --> 00:00:18,000
+晚事件
+").unwrap();
+        let out = dir.join("out.ass");
+        let mut job = crate::queue::Job::new(1, std::path::PathBuf::from("/x.mkv"), "3ds-2d".into());
+        job.seek_secs = Some(10.0);
+        let reg = crate::presets::PresetRegistry::load_with_user_dir(std::path::PathBuf::from("/nonexistent")).unwrap();
+        let preset = reg.get("3ds-2d").unwrap().clone();
+        generate_for_job(&srt, &job, &preset, &out).unwrap();
+        let ass = std::fs::read_to_string(&out).unwrap();
+        assert!(!ass.contains("早事件"), "seek 前事件应被丢弃");
+        assert!(ass.contains("晚事件"), "seek 后事件保留");
+        assert!(ass.contains("0:00:05.00"), "事件平移到 5s");
+    }
+
+    #[test]
+    fn seek_clamps_straddling_event() {
+        let dir = std::env::temp_dir().join("retrovid-seekclamp-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let srt = dir.join("in.srt");
+        std::fs::write(&srt, "1
+00:00:08,000 --> 00:00:12,000
+跨界
+").unwrap();
+        let out = dir.join("out.ass");
+        let mut job = crate::queue::Job::new(1, std::path::PathBuf::from("/x.mkv"), "3ds-2d".into());
+        job.seek_secs = Some(10.0);
+        let reg = crate::presets::PresetRegistry::load_with_user_dir(std::path::PathBuf::from("/nonexistent")).unwrap();
+        let preset = reg.get("3ds-2d").unwrap().clone();
+        generate_for_job(&srt, &job, &preset, &out).unwrap();
+        let ass = std::fs::read_to_string(&out).unwrap();
+        assert!(ass.contains("0:00:00.00"), "跨界事件起始截断到 0");
+        assert!(ass.contains("0:00:02.00"), "结束时间 12-10=2s");
+    }
+}

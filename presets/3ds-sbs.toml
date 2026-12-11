@@ -1,0 +1,45 @@
+[meta]
+id = "3ds-sbs"
+name = "3DS (SBS 3D)"
+description = "SBS 3D -> 800x240 H.264 for topos player"
+category = "nintendo"
+requires_sbs = true
+
+[video]
+codec = "libx264"
+preset = "slow"
+crf = 16
+profile = "high"
+level = "3.1"
+pix_fmt = "yuv420p"
+fps = 24
+width = 800
+height = 240
+filter_complex = "[0:v]{SPLIT_TO_EYES};[Leye_raw][Reye_raw]hstack,format=yuv420p,setsar=1{SUBS}[v]"
+x264_params = "aq-mode=3:aq-strength=1.0:qcomp=0.65:ref=4:bframes=4:no-fast-pskip=1"
+color_primaries = "bt709"
+color_trc = "bt709"
+colorspace = "bt709"
+
+[audio]
+codec = "aac"
+bitrate = "128k"
+sample_rate = 48000
+channels = 2
+
+[container]
+format = "matroska"
+extension = "mkv"
+
+[output]
+subdir = "3DS/"
+
+[subtitle]
+default_mode = "burn"
+font_size = 30
+font_name = "sans-serif"
+primary_color = "&H00FFFFFF"
+outline_color = "&H00000000"
+outline_width = 2.0
+margin_v = 20
+bold = true

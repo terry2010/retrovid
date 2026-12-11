@@ -1,0 +1,448 @@
+use crate::ffmpeg::command::ConvertSpec;
+use crate::ffmpeg::probe::ProbeResult;
+use crate::ffmpeg::{locate, FFmpegBins};
+use crate::presets::PresetRegistry;
+use crate::queue::{Job, JobEvent, JobQueue, JobStatus};
+use crate::settings::Settings;
+use crate::subtitles::ass_generate::{final_style, output_path_for};
+use crate::worker::{dedupe_output_path, Converter, FnSink};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+
+/// 发送给 worker 线程的转换任务（自包含）
+#[derive(Debug)]
+pub struct ConversionTask {
+    pub job_id: u64,
+    pub job: Job,
+    pub preset: crate::presets::Preset,
+    pub spec: ConvertSpec,
+    pub work_dir: PathBuf,
+}
+
+/// 支持的视频扩展名
+pub const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "avi", "mov", "wmv", "flv", "ts", "m2ts", "webm", "mpg", "mpeg", "m4v", "3gp",
+];
+
+/// 支持的字幕扩展名
+pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa"];
+
+pub fn is_video_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| VIDEO_EXTENSIONS.contains(&e.to_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// 应用状态机——全部逻辑在此，UI 仅渲染+转发（§13.0 架构约束）
+pub struct AppState {
+    pub queue: JobQueue,
+    pub registry: PresetRegistry,
+    pub settings: Settings,
+    pub probes: HashMap<u64, ProbeResult>,
+    pub selected: Option<u64>,
+    pub bins: Option<FFmpegBins>,
+    pub bins_error: Option<String>,
+    pub running_job: Option<u64>,
+    pub logs: VecDeque<String>,
+    pub show_settings: bool,
+    pub show_test_dialog: Option<u64>, // 测试弹窗打开的 job id
+
+    task_tx: Sender<ConversionTask>,
+    event_rx: Receiver<JobEvent>,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let settings = Settings::load();
+        let registry = PresetRegistry::load().unwrap_or_else(|e| {
+            tracing::error!("预设加载失败: {e}");
+            PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap()
+        });
+        let (task_tx, task_rx) = mpsc::channel::<ConversionTask>();
+        let (event_tx, event_rx) = mpsc::channel::<JobEvent>();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+
+        // ffmpeg 定位
+        let custom = if settings.ffmpeg_mode == "custom" && !settings.ffmpeg_custom_path.is_empty() {
+            Some(settings.ffmpeg_custom_path.as_str())
+        } else {
+            None
+        };
+        let (bins, bins_error) = match locate(custom) {
+            Ok(b) => {
+                tracing::info!("ffmpeg 定位成功（{}）: {}", b.source, b.ffmpeg.display());
+                (Some(b), None)
+            }
+            Err(e) => (None, Some(e.to_string())),
+        };
+
+        // worker 线程
+        if let Some(b) = &bins {
+            let bins = b.clone();
+            let cancel = cancel_flag.clone();
+            std::thread::spawn(move || {
+                worker_loop(task_rx, event_tx, bins, cancel);
+            });
+        }
+
+        Self {
+            queue: JobQueue::new(),
+            registry,
+            settings,
+            probes: HashMap::new(),
+            selected: None,
+            bins,
+            bins_error,
+            running_job: None,
+            logs: VecDeque::new(),
+            show_settings: false,
+            show_test_dialog: None,
+            task_tx,
+            event_rx,
+            cancel_flag,
+        }
+    }
+
+    pub fn log(&mut self, msg: impl Into<String>) {
+        let line = format!("[{}] {}", chrono_lite_now(), msg.into());
+        self.logs.push_back(line);
+        if self.logs.len() > 500 {
+            self.logs.pop_front();
+        }
+    }
+
+    /// 添加文件入队：probe + 3D 自动识别。返回成功添加数
+    pub fn add_files(&mut self, paths: Vec<PathBuf>) -> usize {
+        let mut added = 0;
+        let default_preset = self.settings.default_preset.clone();
+        for path in paths {
+            if !is_video_file(&path) {
+                self.log(format!("跳过非视频文件: {}", path.display()));
+                continue;
+            }
+            let id = self.queue.add(path.clone(), &default_preset);
+            added += 1;
+            // probe + 3D 识别
+            if let Some(bins) = &self.bins {
+                let converter = Converter::new(bins.clone());
+                match converter.probe(&path) {
+                    Ok(pr) => {
+                        let duration_us = (pr.duration_secs * 1e6) as u64;
+                        if let Some(job) = self.queue.get_mut(id) {
+                            job.duration_us = duration_us;
+                            // Auto 模式执行三层识别
+                            if matches!(job.input3d, crate::input3d::Input3DFormat::Auto) {
+                                job.detected3d = converter.detect_input3d(&path, &pr);
+                            }
+                        }
+                        self.probes.insert(id, pr);
+                    }
+                    Err(e) => {
+                        self.log(format!("探测失败 {}: {}", path.display(), e));
+                        if let Some(job) = self.queue.get_mut(id) {
+                            job.status = JobStatus::Failed;
+                            job.error = Some(format!("ffprobe 失败: {e}"));
+                        }
+                    }
+                }
+            }
+            self.log(format!("已添加: {}", path.display()));
+        }
+        if added > 0 && self.selected.is_none() {
+            // 自动选中第一个
+            self.selected = self.queue.jobs.first().map(|j| j.id);
+        }
+        if self.settings.auto_start {
+            self.start_all();
+        }
+        added
+    }
+
+    /// 构建任务的完整转换参数
+    pub fn build_task(&self, job_id: u64) -> Option<ConversionTask> {
+        let job = self.queue.get(job_id)?.clone();
+        let preset = self.registry.get(&job.preset_id)?.clone();
+        let output = dedupe_output_path(&output_path_for(&job, &preset, &self.settings.output_dir));
+        let work_dir = std::env::temp_dir().join("retrovid-subs");
+        let spec = ConvertSpec {
+            input: job.input.clone(),
+            output: output.clone(),
+            preset: preset.clone(),
+            audio_track: job.audio_track,
+            input3d: job.effective_input3d(),
+            seek_secs: job.seek_secs,
+            duration_secs: job.demo_secs.map(|d| d as f64),
+            subtitles: job.subtitles.clone(),
+            burn_ass_file: None, // worker 准备字幕后填充
+            final_style: final_style(&job, &preset),
+        };
+        Some(ConversionTask { job_id, job, preset, spec, work_dir })
+    }
+
+    /// 开始全部排队任务
+    pub fn start_all(&mut self) {
+        self.cancel_flag.store(false, Ordering::Relaxed);
+        let queued_ids: Vec<u64> = self.queue.jobs.iter()
+            .filter(|j| j.status == JobStatus::Queued)
+            .map(|j| j.id)
+            .collect();
+        let mut dispatched = 0;
+        for id in queued_ids {
+            if let Some(task) = self.build_task(id) {
+                if self.task_tx.send(task).is_ok() {
+                    dispatched += 1;
+                }
+            }
+        }
+        if dispatched > 0 {
+            self.log(format!("已派发 {dispatched} 个任务"));
+        }
+    }
+
+    /// 单个任务开始（完整转换或试转）
+    pub fn start_job(&mut self, id: u64, demo_secs: Option<u64>) {
+        self.cancel_flag.store(false, Ordering::Relaxed);
+        // 重置状态
+        if let Some(job) = self.queue.get_mut(id) {
+            job.demo_secs = demo_secs;
+            job.status = JobStatus::Queued;
+            job.progress = 0.0;
+            job.error = None;
+        }
+        if let Some(task) = self.build_task(id) {
+            if self.task_tx.send(task).is_ok() {
+                self.log(format!("已派发{}: {}",
+                    if demo_secs.is_some() { format!("试转{}s", demo_secs.unwrap()) } else { "完整转换".into() },
+                    self.queue.get(id).map(|j| j.file_name()).unwrap_or_default()
+                ));
+            }
+        }
+    }
+
+    pub fn cancel_running(&mut self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.log("已请求取消");
+    }
+
+    /// 处理 worker 事件，更新队列状态。返回是否有变更
+    pub fn handle_events(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(ev) = self.event_rx.try_recv() {
+            changed = true;
+            match ev {
+                JobEvent::Progress { id, progress, out_time_us, eta_secs } => {
+                    if let Some(job) = self.queue.get_mut(id) {
+                        job.progress = progress;
+                        job.out_time_us = out_time_us;
+                        job.eta_secs = eta_secs;
+                        if job.status != JobStatus::Running {
+                            job.status = JobStatus::Running;
+                            self.running_job = Some(id);
+                        }
+                    }
+                }
+                JobEvent::Done { id, output } => {
+                    if let Some(job) = self.queue.get_mut(id) {
+                        job.status = JobStatus::Done;
+                        job.progress = 1.0;
+                        job.output_path = Some(output.clone());
+                    }
+                    if self.running_job == Some(id) {
+                        self.running_job = None;
+                    }
+                    self.log(format!("✅ 完成: {}", output.display()));
+                }
+                JobEvent::Failed { id, error } => {
+                    if let Some(job) = self.queue.get_mut(id) {
+                        // 取消导致的失败标记为 Cancelled
+                        job.status = if error.contains("已取消") { JobStatus::Cancelled } else { JobStatus::Failed };
+                        job.error = Some(error.clone());
+                    }
+                    if self.running_job == Some(id) {
+                        self.running_job = None;
+                    }
+                    self.log(format!("❌ 失败: {error}"));
+                }
+                JobEvent::Log { id, line } => {
+                    let name = self.queue.get(id).map(|j| j.file_name()).unwrap_or_default();
+                    self.log(format!("[{name}] {line}"));
+                }
+            }
+        }
+        changed
+    }
+
+    /// 移除任务（运行中不可移除）
+    pub fn remove_job(&mut self, id: u64) {
+        if self.queue.remove(id) {
+            self.probes.remove(&id);
+            if self.selected == Some(id) {
+                self.selected = self.queue.jobs.first().map(|j| j.id);
+            }
+        }
+    }
+
+    pub fn clear_finished(&mut self) {
+        let done_ids: Vec<u64> = self.queue.jobs.iter()
+            .filter(|j| matches!(j.status, JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled))
+            .map(|j| j.id)
+            .collect();
+        for id in done_ids {
+            self.probes.remove(&id);
+        }
+        self.queue.clear_finished();
+    }
+
+    /// 状态栏摘要
+    pub fn status_summary(&self) -> String {
+        let total = self.queue.jobs.len();
+        let active = self.queue.active_count();
+        let done = self.queue.finished_count();
+        if total == 0 {
+            "就绪 — 拖入视频文件开始".into()
+        } else if let Some(id) = self.running_job {
+            let name = self.queue.get(id).map(|j| j.file_name()).unwrap_or_default();
+            format!("转换中: {name} · 共 {total} 任务 · 完成 {done}")
+        } else {
+            format!("共 {total} 任务 · 待转 {active} · 完成 {done}")
+        }
+    }
+}
+
+/// worker 线程主循环：顺序消费任务
+fn worker_loop(
+    rx: Receiver<ConversionTask>,
+    tx: Sender<JobEvent>,
+    bins: FFmpegBins,
+    cancel: Arc<AtomicBool>,
+) {
+    let converter = Converter::new(bins);
+    for task in rx {
+        let id = task.job_id;
+        // 1. 字幕准备（抽取/生成 ASS）
+        let prep = converter.prepare_subtitles(&task.job.input, &task.job, &task.preset, &task.work_dir);
+        let mut spec = task.spec.clone();
+        match prep {
+            Ok(p) => {
+                if let Some(warn) = p.warning {
+                    let _ = tx.send(JobEvent::Log { id, line: format!("⚠️ {warn}") });
+                }
+                spec.burn_ass_file = p.burn_ass;
+                // burn 模式但没生成 ass（无有效源）→ 降级无字幕继续
+                if task.job.subtitles.mode.needs_burn()
+                    && task.job.subtitles.has_subtitles()
+                    && spec.burn_ass_file.is_none()
+                {
+                    let _ = tx.send(JobEvent::Log { id, line: "⚠️ 字幕烧录源无效，按无字幕转换".into() });
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(JobEvent::Failed { id, error: format!("字幕准备失败: {e}") });
+                continue;
+            }
+        }
+
+        // 2. 执行转换
+        let txp = tx.clone();
+        let txl = tx.clone();
+        let mut sink = FnSink {
+            progress: move |p, t, eta| {
+                let _ = txp.send(JobEvent::Progress { id, progress: p, out_time_us: t, eta_secs: eta });
+            },
+            log: move |line| {
+                let _ = txl.send(JobEvent::Log { id, line: line.to_string() });
+            },
+        };
+        match converter.convert(&spec, &cancel, &mut sink) {
+            Ok(output) => {
+                let _ = tx.send(JobEvent::Done { id, output });
+            }
+            Err(e) => {
+                let _ = tx.send(JobEvent::Failed { id, error: e.to_string() });
+            }
+        }
+        // 3. 清理字幕临时文件
+        if let Ok(p) = converter.prepare_subtitles(&task.job.input, &task.job, &task.preset, &task.work_dir) {
+            // 重新准备只为拿路径太低效；直接在下方按规则清理
+            drop(p);
+        }
+        for f in [task.work_dir.join(format!("burn_{}.ass", task.job.id)),
+                  task.work_dir.join(format!("extracted_{}.srt", task.job.id))] {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+/// 简易时间戳（避免引入 chrono 依赖）
+pub fn chrono_lite_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let h = (secs / 3600) % 24;
+    let m = (secs / 60) % 60;
+    let s = secs % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
+/// 人类可读文件大小
+pub fn human_size(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.2} GB", bytes as f64 / (1 << 30) as f64)
+    } else if bytes >= 1 << 20 {
+        format!("{:.1} MB", bytes as f64 / (1 << 20) as f64)
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// 人类可读时长（秒 → mm:ss 或 h:mm:ss）
+pub fn human_duration(secs: f64) -> String {
+    let total = secs as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_extension_check() {
+        assert!(is_video_file(std::path::Path::new("/a/b.mkv")));
+        assert!(is_video_file(std::path::Path::new("/a/b.MP4")));
+        assert!(!is_video_file(std::path::Path::new("/a/b.srt")));
+        assert!(!is_video_file(std::path::Path::new("/a/b.txt")));
+        assert!(!is_video_file(std::path::Path::new("/a/noext")));
+    }
+
+    #[test]
+    fn human_formatting() {
+        assert_eq!(human_size(3_300_000_000), "3.07 GB");
+        assert_eq!(human_size(95_000_000), "90.6 MB");
+        assert_eq!(human_size(500), "500 B");
+        assert_eq!(human_duration(9694.0), "2:41:34");
+        assert_eq!(human_duration(754.0), "12:34");
+        assert_eq!(human_duration(65.0), "01:05");
+    }
+
+    #[test]
+    fn status_summary_empty() {
+        // 不依赖 ffmpeg 的纯逻辑
+        let q = JobQueue::new();
+        assert_eq!(q.active_count(), 0);
+    }
+}

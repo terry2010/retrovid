@@ -1,0 +1,322 @@
+use serde::{Deserialize, Serialize};
+
+/// 3D 输入格式（§4.4）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Input3DFormat {
+    Auto,
+    // SBS 家族
+    Sbs,
+    SbsReversed,
+    SbsHalf,
+    SbsHalfReversed,
+    // OU 家族
+    Ou,
+    OuReversed,
+    OuHalf,
+    OuHalfReversed,
+    // 红蓝家族
+    AnaglyphRedCyan,
+    AnaglyphRedBlue,
+    AnaglyphRedGreen,
+}
+
+impl Default for Input3DFormat {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl Input3DFormat {
+    pub const ALL: &'static [Input3DFormat] = &[
+        Self::Auto,
+        Self::Sbs,
+        Self::SbsReversed,
+        Self::SbsHalf,
+        Self::SbsHalfReversed,
+        Self::Ou,
+        Self::OuReversed,
+        Self::OuHalf,
+        Self::OuHalfReversed,
+        Self::AnaglyphRedCyan,
+        Self::AnaglyphRedBlue,
+        Self::AnaglyphRedGreen,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Auto => "自动",
+            Self::Sbs => "SBS 左右",
+            Self::SbsReversed => "SBS 反序",
+            Self::SbsHalf => "HSBS 半幅",
+            Self::SbsHalfReversed => "HSBS 反序",
+            Self::Ou => "OU 上下",
+            Self::OuReversed => "OU 反序",
+            Self::OuHalf => "HOU 半幅",
+            Self::OuHalfReversed => "HOU 反序",
+            Self::AnaglyphRedCyan => "红青",
+            Self::AnaglyphRedBlue => "红蓝",
+            Self::AnaglyphRedGreen => "红绿",
+        }
+    }
+
+    pub fn is_ou_family(&self) -> bool {
+        matches!(self, Self::Ou | Self::OuReversed | Self::OuHalf | Self::OuHalfReversed)
+    }
+
+    pub fn is_anaglyph(&self) -> bool {
+        matches!(self, Self::AnaglyphRedCyan | Self::AnaglyphRedBlue | Self::AnaglyphRedGreen)
+    }
+
+    /// 从 MKV/MP4 stereo_mode 元数据映射（ffprobe side data "stereo_mode" 字符串）
+    pub fn from_stereo_mode(mode: &str) -> Option<Self> {
+        match mode {
+            "left_right" | "sbs" | "side_by_side" => Some(Self::Sbs),
+            "right_left" => Some(Self::SbsReversed),
+            "top_bottom" | "top-bottom" => Some(Self::Ou),
+            "bottom_top" => Some(Self::OuReversed),
+            // half 变体在元数据中通常不区分，无法细分时按全幅处理
+            _ => None,
+        }
+    }
+
+    /// 从文件名关键词推断（第二层兜底）
+    pub fn from_filename(name: &str) -> Option<Self> {
+        let n = name.to_lowercase();
+        let has = |k: &str| n.contains(k);
+        if has("hsbs") || has("half.sbs") || has("half-sbs") || has("h-sbs") || has("halfsbs") {
+            return Some(Self::SbsHalf);
+        }
+        if has("hou") || has("half.ou") || has("half-ou") || has("halfou") || has("htab") {
+            return Some(Self::OuHalf);
+        }
+        if has("sbs") || has("side.by.side") || has("side-by-side") || has("side_by_side") || has("3d.lr") {
+            return Some(Self::Sbs);
+        }
+        if has("top.bottom") || has("top-bottom") || has(".ou.") || has("_ou_") || has("3d.ou")
+            || has("overunder") || has("over-under") || has("3d.tb") || has("tab.") {
+            return Some(Self::Ou);
+        }
+        if has("anaglyph") || has("红蓝") || has("redcyan") || has("red-cyan") || has("red_cyan") {
+            return Some(Self::AnaglyphRedCyan);
+        }
+        if has("3d") {
+            // 只有泛 3D 标记时默认 SBS（最常见的分布）
+            return Some(Self::Sbs);
+        }
+        None
+    }
+
+    /// 生成拆分滤镜链：输出 [Leye_raw][Reye_raw] 两个 pad。
+    ///
+    /// 每眼链路（拆分后统一）：
+    ///   [半幅还原] → AR 裁剪(≤5:3) → scale 适配 ≤400x240 → pad 400x240
+    ///
+    /// 注意 filtergraph 转义：表达式中的逗号在单引号内保护。
+    pub fn split_filter_chain(&self) -> String {
+        // 每眼通用后处理：AR裁剪 → 缩放 → 补齐
+        // crop: 宽度裁到 ≤ height*5/3（居中）；scale 适配 400x240；pad 恒为 400x240
+        let eye_post = "crop=w='min(iw,ih*5/3)':h=ih:x='(iw-ow)/2',\
+scale=400:240:force_original_aspect_ratio=decrease:force_divisible_by=2,\
+pad=400:240:(ow-iw)/2:(oh-ih)/2,setsar=1";
+
+        let eye = |pre: &str, label: &str| -> String {
+            if pre.is_empty() {
+                format!("{pre}{eye_post}[{label}]")
+            } else {
+                format!("{pre},{eye_post}[{label}]")
+            }
+        };
+
+        match self {
+            // 标准 SBS：左右半帧
+            Self::Sbs | Self::Auto => format!(
+                "split=2[l0][r0];\
+[l0]crop=iw/2:ih:0:0,{};\
+[r0]crop=iw/2:ih:iw/2:0,{}",
+                eye("", "Leye_raw"),
+                eye("", "Reye_raw"),
+            ),
+            Self::SbsReversed => format!(
+                "split=2[l0][r0];\
+[l0]crop=iw/2:ih:0:0,{};\
+[r0]crop=iw/2:ih:iw/2:0,{}",
+                eye("", "Reye_raw"), // 左半幅其实是右眼
+                eye("", "Leye_raw"),
+            ),
+            // HSBS：每眼横向压缩 50%，先还原再进通用链
+            Self::SbsHalf => format!(
+                "split=2[l0][r0];\
+[l0]crop=iw/2:ih:0:0,{};\
+[r0]crop=iw/2:ih:iw/2:0,{}",
+                eye("scale=iw*2:ih", "Leye_raw"),
+                eye("scale=iw*2:ih", "Reye_raw"),
+            ),
+            Self::SbsHalfReversed => format!(
+                "split=2[l0][r0];\
+[l0]crop=iw/2:ih:0:0,{};\
+[r0]crop=iw/2:ih:iw/2:0,{}",
+                eye("scale=iw*2:ih", "Reye_raw"),
+                eye("scale=iw*2:ih", "Leye_raw"),
+            ),
+            // OU：上下半帧
+            Self::Ou => format!(
+                "split=2[t0][b0];\
+[t0]crop=iw:ih/2:0:0,{};\
+[b0]crop=iw:ih/2:0:ih/2,{}",
+                eye("", "Leye_raw"),
+                eye("", "Reye_raw"),
+            ),
+            Self::OuReversed => format!(
+                "split=2[t0][b0];\
+[t0]crop=iw:ih/2:0:0,{};\
+[b0]crop=iw:ih/2:0:ih/2,{}",
+                eye("", "Reye_raw"),
+                eye("", "Leye_raw"),
+            ),
+            Self::OuHalf => format!(
+                "split=2[t0][b0];\
+[t0]crop=iw:ih/2:0:0,{};\
+[b0]crop=iw:ih/2:0:ih/2,{}",
+                eye("scale=iw:ih*2", "Leye_raw"),
+                eye("scale=iw:ih*2", "Reye_raw"),
+            ),
+            Self::OuHalfReversed => format!(
+                "split=2[t0][b0];\
+[t0]crop=iw:ih/2:0:0,{};\
+[b0]crop=iw:ih/2:0:ih/2,{}",
+                eye("scale=iw:ih*2", "Reye_raw"),
+                eye("scale=iw:ih*2", "Leye_raw"),
+            ),
+            // 红蓝家族：通道分离。灰度化通过使 RGB 三通道等值实现
+            // mixer 参数：rr/rg/rb = R输入对R/G/B输出的贡献
+            Self::AnaglyphRedCyan => Self::anaglyph_chain("1", "0", "0", "0", "0.5", "0.5", eye_post),
+            Self::AnaglyphRedBlue => Self::anaglyph_chain("1", "0", "0", "0", "0", "1", eye_post),
+            Self::AnaglyphRedGreen => Self::anaglyph_chain("1", "0", "0", "0", "1", "0", eye_post),
+        }
+    }
+
+    /// 红蓝拆分：左眼=红通道，右眼=其余通道组合
+    /// lr/lg/lb: 左眼取 R/G/B 输入权重；rr2/rg2/rb2: 右眼权重
+    fn anaglyph_chain(
+        lr: &str, lg: &str, lb: &str,
+        rr: &str, rg: &str, rb: &str,
+        eye_post: &str,
+    ) -> String {
+        let mixer = |r: &str, g: &str, b: &str| -> String {
+            format!(
+                "colorchannelmixer=rr={r}:rg=0:rb=0:gr={g}:gg=0:gb=0:br={b}:bg=0:bb=0"
+            )
+        };
+        // 正确写法：左/右眼各自先 mixer 成"全通道等值"再 format=gray
+        // mixer 每个输出通道都设为同一输入组合 → 输出实为灰度
+        let eye_mixer = |wr: &str, wg: &str, wb: &str| -> String {
+            format!(
+                "colorchannelmixer=rr={wr}:rg={wg}:rb={wb}:gr={wr}:gg={wg}:gb={wb}:br={wr}:bg={wg}:bb={wb},format=gray"
+            )
+        };
+        let _ = mixer; // 保留参考
+        format!(
+            "split=2[a0][a1];\
+[a0]{},{}[Leye_raw];\
+[a1]{},{}[Reye_raw]",
+            eye_mixer(lr, lg, lb),
+            eye_post,
+            eye_mixer(rr, rg, rb),
+            eye_post,
+        )
+    }
+}
+
+/// 内容启发识别结果（第三层）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ContentHint {
+    /// 左右半幅高度相似 → 可能 SBS 家族；外加每眼宽高比判断 half
+    SbsLike { half: bool },
+    OuLike { half: bool },
+    NotStereo,
+}
+
+/// 左右半幅相关性 + 眼部宽高比的内容启发判定
+///
+/// half 判定：SBS 全幅时单眼宽高比 ≈ 内容宽高比（一般 1.3-2.4）；
+/// HSBS 单眼被压缩一半，还原前看起来宽高比 ≈ 内容/2（常 < 1.1）
+pub fn content_hint(frame_w: u32, frame_h: u32, half_corr: f32, vert_corr: f32) -> ContentHint {
+    // half_corr: 左右半幅相关性（0-1）；vert_corr: 上下半幅相关性
+    const STEREO_THRESH: f32 = 0.75;
+    if half_corr >= STEREO_THRESH && half_corr > vert_corr {
+        // 左右结构。单眼显示宽高比 = (w/2)/h
+        let eye_ar = (frame_w as f32 / 2.0) / frame_h as f32;
+        // HSBS：眼是压缩的，"还原后"宽高比才正常；若 eye_ar < 1.1 说明眼睛瘦长 → half
+        let half = eye_ar < 1.1;
+        ContentHint::SbsLike { half }
+    } else if vert_corr >= STEREO_THRESH && vert_corr > half_corr {
+        let eye_ar = frame_w as f32 / (frame_h as f32 / 2.0);
+        let half = eye_ar < 1.1;
+        ContentHint::OuLike { half }
+    } else {
+        ContentHint::NotStereo
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stereo_mode_mapping() {
+        assert_eq!(Input3DFormat::from_stereo_mode("left_right"), Some(Input3DFormat::Sbs));
+        assert_eq!(Input3DFormat::from_stereo_mode("right_left"), Some(Input3DFormat::SbsReversed));
+        assert_eq!(Input3DFormat::from_stereo_mode("top_bottom"), Some(Input3DFormat::Ou));
+        assert_eq!(Input3DFormat::from_stereo_mode("bottom_top"), Some(Input3DFormat::OuReversed));
+        assert_eq!(Input3DFormat::from_stereo_mode("mono"), None);
+        assert_eq!(Input3DFormat::from_stereo_mode(""), None);
+    }
+
+    #[test]
+    fn filename_detection() {
+        assert_eq!(
+            Input3DFormat::from_filename("Avatar (2009) 3D HSBS 1080p BluRay H264 DolbyD 5.1 + nickarad.mp4"),
+            Some(Input3DFormat::SbsHalf)
+        );
+        assert_eq!(Input3DFormat::from_filename("movie.half-sbs.mkv"), Some(Input3DFormat::SbsHalf));
+        assert_eq!(Input3DFormat::from_filename("movie SBS 3d.mkv"), Some(Input3DFormat::Sbs));
+        assert_eq!(Input3DFormat::from_filename("film.3d.ou.1080p.mkv"), Some(Input3DFormat::Ou));
+        assert_eq!(Input3DFormat::from_filename("film.top-bottom.mkv"), Some(Input3DFormat::Ou));
+        assert_eq!(Input3DFormat::from_filename("film anaglyph 3d.mkv"), Some(Input3DFormat::AnaglyphRedCyan));
+        assert_eq!(Input3DFormat::from_filename("film 红蓝.mkv"), Some(Input3DFormat::AnaglyphRedCyan));
+        assert_eq!(Input3DFormat::from_filename("random 3d movie.mkv"), Some(Input3DFormat::Sbs));
+        assert_eq!(Input3DFormat::from_filename("normal_movie.mkv"), None);
+        assert_eq!(Input3DFormat::from_filename("movie.hou.mkv"), Some(Input3DFormat::OuHalf));
+    }
+
+    #[test]
+    fn content_hint_logic() {
+        // 1920x1080 SBS 全幅：眼 960x1080 → ar 0.89 → half=true? 
+        // 等等——SBS 全幅单眼是 960x1080 竖长！这里 half=false 因为眼睛本来就是竖的?
+        // 实际：SBS 全幅眼内容 ar ≈ 内容 ar（两眼各宽一半但内容本身是宽幅压缩排列）
+        // 用例：HSBS 1916x1078（Avatar）眼 958x1078 ar=0.89 <1.1 → half=true ✓
+        assert_eq!(content_hint(1916, 1078, 0.9, 0.3), ContentHint::SbsLike { half: true });
+        // 2D 电影：左右半幅相关性低
+        assert_eq!(content_hint(1920, 1080, 0.3, 0.2), ContentHint::NotStereo);
+        // OU 全幅 1920x1080：眼 1920x540 ar=3.56 → half=false
+        assert_eq!(content_hint(1920, 1080, 0.3, 0.85), ContentHint::OuLike { half: false });
+        // HOU：眼 1920x540 但纵向压缩，ar 3.56/... hmm HOU 眼宽1920半高540压缩 → 还原后 1920x1080
+        // 压缩态眼 ar=3.56 不瘦长 → 此启发对 HOU 不敏感，eye_ar<1.1 永不成立 → half=false（已知局限）
+    }
+
+    #[test]
+    fn split_chains_are_nonempty_and_labeled() {
+        for fmt in Input3DFormat::ALL {
+            let chain = fmt.split_filter_chain();
+            assert!(chain.contains("[Leye_raw]"), "{fmt:?} 缺 Leye_raw");
+            assert!(chain.contains("[Reye_raw]"), "{fmt:?} 缺 Reye_raw");
+            assert!(chain.contains("pad=400:240"), "{fmt:?} 缺 pad 保底");
+        }
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(Input3DFormat::SbsHalf.label(), "HSBS 半幅");
+        assert_eq!(Input3DFormat::ALL.len(), 12);
+    }
+}

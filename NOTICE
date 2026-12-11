@@ -1,0 +1,45 @@
+RetroVid
+Copyright 2026 RetroVid Authors
+
+This product bundles the following third-party software:
+
+================================================================================
+FFmpeg (bundled binaries)
+================================================================================
+This distribution includes unmodified FFmpeg executables, which are licensed
+under the GNU General Public License (GPL) version 2 or later (the bundled
+builds incorporate GPL-licensed components including libx264).
+
+FFmpeg is invoked strictly as an independent external process (mere
+aggregation); it is not linked into the RetroVid binary.
+
+- FFmpeg source code:  https://ffmpeg.org/download.html
+- FFmpeg license info: https://ffmpeg.org/legal.html
+- Exact build source:  https://www.martin-riedl.de (macOS builds),
+                       https://www.gyan.dev (Windows builds),
+                       distribution-provided static builds (Linux)
+
+Per GPL requirements, the complete corresponding source code of the bundled
+FFmpeg binaries (including libx264 and other components) is available from
+the build provider above and from the upstream FFmpeg project.
+
+================================================================================
+libass (within bundled FFmpeg)
+================================================================================
+libass is licensed under the ISC license.
+https://github.com/libass/libass
+
+================================================================================
+x264 (within bundled FFmpeg)
+================================================================================
+x264 is licensed under the GNU GPL v2 or later.
+https://www.videolan.org/developers/x264.html
+
+================================================================================
+Rust dependencies
+================================================================================
+RetroVid is built with open-source Rust crates (egui, eframe, ffmpeg-sidecar,
+rodio, serde, encoding_rs, chardetng, and others), each governed by their
+respective licenses (predominantly MIT/Apache-2.0). See Cargo.toml and
+Cargo.lock for the full dependency tree; licenses are reproduced in the
+crates' source distributions available from https://crates.io.

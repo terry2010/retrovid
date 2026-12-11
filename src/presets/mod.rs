@@ -1,0 +1,312 @@
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Preset {
+    pub meta: PresetMeta,
+    pub video: VideoSpec,
+    pub audio: AudioSpec,
+    pub container: ContainerSpec,
+    pub output: OutputSpec,
+    pub subtitle: Option<SubtitleSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PresetMeta {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub requires_sbs: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct VideoSpec {
+    pub codec: String,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub crf: Option<u8>,
+    #[serde(default)]
+    pub bitrate: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(default)]
+    pub pix_fmt: Option<String>,
+    #[serde(default)]
+    pub fps: u32,
+    #[serde(default)]
+    pub width: u32,             // 输出画布宽（0=未指定，ASS PlayRes/验证用）
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub filter_complex: Option<String>,
+    #[serde(default)]
+    pub vf: Option<String>,
+    #[serde(default)]
+    pub x264_params: Option<String>,
+    #[serde(default)]
+    pub color_primaries: Option<String>,
+    #[serde(default)]
+    pub color_trc: Option<String>,
+    #[serde(default)]
+    pub colorspace: Option<String>,
+    #[serde(default)]
+    pub stereo_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AudioSpec {
+    pub codec: String,
+    pub bitrate: String,
+    pub sample_rate: u32,
+    pub channels: u8,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ContainerSpec {
+    pub format: String,
+    #[serde(default)]
+    pub movflags: Option<String>,
+    pub extension: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct OutputSpec {
+    pub subdir: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SubtitleSpec {
+    #[serde(default = "default_mode_burn")]
+    pub default_mode: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: u32,
+    #[serde(default = "default_font_name")]
+    pub font_name: String,
+    #[serde(default = "default_primary_color")]
+    pub primary_color: String,
+    #[serde(default = "default_outline_color")]
+    pub outline_color: String,
+    #[serde(default = "default_outline_width")]
+    pub outline_width: f32,
+    #[serde(default = "default_margin_v")]
+    pub margin_v: u32,
+    #[serde(default = "default_bold")]
+    pub bold: bool,
+}
+
+fn default_mode_burn() -> String { "burn".into() }
+fn default_font_size() -> u32 { 32 }
+fn default_font_name() -> String { "sans-serif".into() }
+fn default_primary_color() -> String { "&H00FFFFFF".into() }
+fn default_outline_color() -> String { "&H00000000".into() }
+fn default_outline_width() -> f32 { 2.0 }
+fn default_margin_v() -> u32 { 20 }
+fn default_bold() -> bool { true }
+
+impl Default for SubtitleSpec {
+    fn default() -> Self {
+        Self {
+            default_mode: default_mode_burn(),
+            font_size: default_font_size(),
+            font_name: default_font_name(),
+            primary_color: default_primary_color(),
+            outline_color: default_outline_color(),
+            outline_width: default_outline_width(),
+            margin_v: default_margin_v(),
+            bold: default_bold(),
+        }
+    }
+}
+
+impl Preset {
+    pub fn parse(toml_str: &str) -> anyhow::Result<Self> {
+        let p: Preset = toml::from_str(toml_str)?;
+        Ok(p)
+    }
+
+    pub fn subtitle_spec(&self) -> SubtitleSpec {
+        self.subtitle.clone().unwrap_or_default()
+    }
+}
+
+/// 内置预设，编译期嵌入
+pub mod builtin {
+    pub const P3DS_SBS: &str = include_str!("../../presets/3ds-sbs.toml");
+    pub const P3DS_2D: &str = include_str!("../../presets/3ds-2d.toml");
+    pub const PSP: &str = include_str!("../../presets/psp.toml");
+    pub const PSVITA: &str = include_str!("../../presets/psvita.toml");
+
+    pub const ALL: &[&str] = &[P3DS_SBS, P3DS_2D, PSP, PSVITA];
+}
+
+#[derive(Debug, Clone)]
+pub struct PresetRegistry {
+    presets: HashMap<String, Preset>,
+    order: Vec<String>,
+}
+
+impl PresetRegistry {
+    /// 加载内嵌预设 + 用户目录覆盖（用户同 ID 覆盖内置）
+    pub fn load() -> anyhow::Result<Self> {
+        Self::load_with_user_dir(user_preset_dir())
+    }
+
+    pub fn load_with_user_dir(user_dir: PathBuf) -> anyhow::Result<Self> {
+        let mut presets = HashMap::new();
+        let mut order = Vec::new();
+        for raw in builtin::ALL {
+            let p = Preset::parse(raw)?;
+            order.push(p.meta.id.clone());
+            presets.insert(p.meta.id.clone(), p);
+        }
+        // 用户预设：新增或覆盖
+        if user_dir.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(&user_dir)?
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+                .collect();
+            entries.sort();
+            for path in entries {
+                match std::fs::read_to_string(&path).map_err(anyhow::Error::from)
+                    .and_then(|s| Preset::parse(&s))
+                {
+                    Ok(p) => {
+                        if !presets.contains_key(&p.meta.id) {
+                            order.push(p.meta.id.clone());
+                        }
+                        presets.insert(p.meta.id.clone(), p);
+                    }
+                    Err(e) => {
+                        tracing::warn!("跳过无法解析的用户预设 {:?}: {}", path, e);
+                    }
+                }
+            }
+        }
+        Ok(Self { presets, order })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Preset> {
+        self.presets.get(id)
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &Preset> {
+        self.order.iter().filter_map(|id| self.presets.get(id))
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.order.clone()
+    }
+}
+
+/// 用户预设目录（跨平台）
+pub fn user_preset_dir() -> PathBuf {
+    config_dir().join("presets")
+}
+
+pub fn config_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("retrovid");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            return PathBuf::from(xdg).join("retrovid");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".config").join("retrovid");
+        }
+    }
+    PathBuf::from(".").join("retrovid-config")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_all_builtin_presets() {
+        for raw in builtin::ALL {
+            let p = Preset::parse(raw).expect("内置预设必须可解析");
+            assert!(!p.meta.id.is_empty());
+            assert!(!p.video.codec.is_empty());
+            assert!(!p.container.extension.is_empty());
+        }
+    }
+
+    #[test]
+    fn registry_loads_four_builtins() {
+        let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent-dir")).unwrap();
+        let ids = reg.ids();
+        assert_eq!(ids.len(), 4);
+        assert!(reg.get("3ds-sbs").is_some());
+        assert!(reg.get("3ds-2d").is_some());
+        assert!(reg.get("psp").is_some());
+        assert!(reg.get("psvita").is_some());
+    }
+
+    #[test]
+    fn user_preset_overrides_builtin() {
+        let dir = std::env::temp_dir().join(format!("retrovid-test-presets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let custom = r##"
+[meta]
+id = "psp"
+name = "PSP Custom"
+[video]
+codec = "libx264"
+crf = 18
+[audio]
+codec = "aac"
+bitrate = "96k"
+sample_rate = 48000
+channels = 2
+[container]
+format = "mp4"
+extension = "mp4"
+[output]
+subdir = "PSP/"
+"##;
+        std::fs::write(dir.join("psp.toml"), custom).unwrap();
+        let reg = PresetRegistry::load_with_user_dir(dir.clone()).unwrap();
+        let psp = reg.get("psp").unwrap();
+        assert_eq!(psp.meta.name, "PSP Custom");
+        assert_eq!(psp.video.crf, Some(18));
+        assert_eq!(reg.ids().len(), 4); // 覆盖不新增
+        // 未知用户预设追加到末尾
+        let extra = custom.replace("id = \"psp\"", "id = \"mydevice\"");
+        std::fs::write(dir.join("mydevice.toml"), extra).unwrap();
+        let reg2 = PresetRegistry::load_with_user_dir(dir.clone()).unwrap();
+        assert_eq!(reg2.ids().len(), 5);
+        assert!(reg2.get("mydevice").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_user_preset_skipped() {
+        let dir = std::env::temp_dir().join(format!("retrovid-test-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("broken.toml"), "not valid toml [[[").unwrap();
+        let reg = PresetRegistry::load_with_user_dir(dir.clone()).unwrap();
+        assert_eq!(reg.ids().len(), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subtitle_spec_defaults() {
+        let spec = SubtitleSpec::default();
+        assert_eq!(spec.font_size, 32);
+        assert!(spec.bold);
+    }
+}

@@ -1,0 +1,453 @@
+use crate::ffmpeg::command::{build_args, ConvertSpec};
+use crate::ffmpeg::probe::{self, ProbeResult};
+use crate::ffmpeg::progress::{calc_eta, calc_progress, ProgressParser};
+use crate::ffmpeg::FFmpegBins;
+use crate::input3d::{content_hint, ContentHint, Input3DFormat};
+use crate::presets::Preset;
+use crate::queue::Job;
+use crate::subtitles::ass_generate::generate_for_job;
+use crate::subtitles::SubtitleSource;
+use anyhow::{anyhow, Context};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// 转换进度回调
+pub trait ProgressSink: Send {
+    fn on_progress(&mut self, progress: f32, out_time_us: u64, eta_secs: Option<u64>);
+    fn on_log(&mut self, line: &str);
+}
+
+/// 简单闭包适配
+pub struct FnSink<F: FnMut(f32, u64, Option<u64>) + Send, L: FnMut(&str) + Send> {
+    pub progress: F,
+    pub log: L,
+}
+
+impl<F: FnMut(f32, u64, Option<u64>) + Send, L: FnMut(&str) + Send> ProgressSink for FnSink<F, L> {
+    fn on_progress(&mut self, p: f32, t: u64, eta: Option<u64>) {
+        (self.progress)(p, t, eta);
+    }
+    fn on_log(&mut self, line: &str) {
+        (self.log)(line);
+    }
+}
+
+pub struct Converter {
+    pub bins: FFmpegBins,
+}
+
+/// 字幕准备结果
+#[derive(Debug)]
+pub struct SubtitlePrep {
+    /// burn 用生成的 ASS 文件
+    pub burn_ass: Option<PathBuf>,
+    /// 需要清理的临时文件
+    pub temp_files: Vec<PathBuf>,
+    /// PGS 等图片字幕警告
+    pub warning: Option<String>,
+}
+
+impl Converter {
+    pub fn new(bins: FFmpegBins) -> Self {
+        Self { bins }
+    }
+
+    /// 探测输入文件
+    pub fn probe(&self, input: &Path) -> anyhow::Result<ProbeResult> {
+        probe::probe(&self.bins.ffprobe, input)
+    }
+
+    /// 解析 3D 格式自动识别：stereo_mode → 文件名 → 内容启发
+    pub fn detect_input3d(&self, input: &Path, probe: &ProbeResult) -> Option<Input3DFormat> {
+        // 1. stereo_mode 元数据
+        if let Some(sm) = &probe.stereo_mode {
+            if let Some(fmt) = Input3DFormat::from_stereo_mode(sm) {
+                return Some(fmt);
+            }
+        }
+        // 2. 文件名关键词
+        let name = input.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if let Some(fmt) = Input3DFormat::from_filename(&name) {
+            return Some(fmt);
+        }
+        // 3. 内容启发：抽帧分析左右/上下半幅相关性
+        if probe.width >= 640 && probe.height >= 240 {
+            if let Some(fmt) = self.detect_by_content(input, probe) {
+                return Some(fmt);
+            }
+        }
+        None
+    }
+
+    /// 内容启发识别：抽一帧，比较左/右半幅与上/下半幅的相关性
+    fn detect_by_content(&self, input: &Path, probe: &ProbeResult) -> Option<Input3DFormat> {
+        // 抽取中间时刻一帧缩小图
+        let mid = probe.duration_secs / 2.0;
+        let out = Command::new(&self.bins.ffmpeg)
+            .args([
+                "-hide_banner", "-loglevel", "error",
+                "-ss", &format!("{:.1}", mid),
+                "-i", &input.to_string_lossy(),
+                "-frames:v", "1",
+                "-vf", "scale=160:-2,format=gray",
+                "-f", "rawvideo", "-pix_fmt", "gray", "-",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() || out.stdout.len() < 1000 {
+            return None;
+        }
+        // 实际宽度 160，行高 = len/160
+        let w = 160usize;
+        let h = out.stdout.len() / w;
+        if h < 10 {
+            return None;
+        }
+        let pixels = &out.stdout[..w * h];
+        let half_corr = horizontal_half_correlation(pixels, w, h);
+        let vert_corr = vertical_half_correlation(pixels, w, h);
+        match content_hint(probe.width, probe.height, half_corr, vert_corr) {
+            ContentHint::SbsLike { half: true } => Some(Input3DFormat::SbsHalf),
+            ContentHint::SbsLike { half: false } => Some(Input3DFormat::Sbs),
+            ContentHint::OuLike { half: true } => Some(Input3DFormat::OuHalf),
+            ContentHint::OuLike { half: false } => Some(Input3DFormat::Ou),
+            ContentHint::NotStereo => None,
+        }
+    }
+
+    /// 准备字幕：抽取内嵌轨 / 生成布局 ASS。返回 (prep, 解析后的文本事件数)
+    pub fn prepare_subtitles(
+        &self,
+        input: &Path,
+        job: &Job,
+        preset: &Preset,
+        work_dir: &Path,
+    ) -> anyhow::Result<SubtitlePrep> {
+        let mut prep = SubtitlePrep { burn_ass: None, temp_files: vec![], warning: None };
+        if !job.subtitles.has_subtitles() {
+            return Ok(prep);
+        }
+        std::fs::create_dir_all(work_dir).ok();
+
+        // 获取字幕源文件（内嵌轨先抽取为 srt）
+        let source_file: Option<PathBuf> = match &job.subtitles.source {
+            SubtitleSource::None => None,
+            SubtitleSource::External(p) => Some(p.clone()),
+            SubtitleSource::Embedded { track } => {
+                // 检查图片字幕
+                if let Ok(pr) = self.probe(input) {
+                    if let Some(st) = pr.subtitle_streams.iter().find(|s| s.index == *track) {
+                        if st.is_image {
+                            prep.warning = Some(format!(
+                                "字幕轨 {} 是图片字幕（{}），不支持烧录/封装，请改用文本字幕",
+                                track, st.codec
+                            ));
+                            return Ok(prep);
+                        }
+                    }
+                }
+                let out = work_dir.join(format!("extracted_{}.srt", job.id));
+                let status = Command::new(&self.bins.ffmpeg)
+                    .args([
+                        "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", &input.to_string_lossy(),
+                        "-map", &format!("0:s:{track}"),
+                        "-f", "srt",
+                        &out.to_string_lossy(),
+                    ])
+                    .output()
+                    .context("抽取内嵌字幕轨失败")?;
+                if !status.status.success() {
+                    return Err(anyhow!(
+                        "内嵌字幕轨 {} 抽取失败: {}",
+                        track,
+                        String::from_utf8_lossy(&status.stderr).chars().take(300).collect::<String>()
+                    ));
+                }
+                prep.temp_files.push(out.clone());
+                Some(out)
+            }
+        };
+
+        // burn 模式：生成布局感知 ASS
+        if job.subtitles.mode.needs_burn() {
+            if let Some(src) = source_file {
+                let ass_path = work_dir.join(format!("burn_{}.ass", job.id));
+                generate_for_job(&src, job, preset, &ass_path)?;
+                prep.temp_files.push(ass_path.clone());
+                prep.burn_ass = Some(ass_path);
+            }
+        }
+        Ok(prep)
+    }
+
+    /// 执行一次转换。返回输出路径。
+    ///
+    /// - `cancel` 置位时 kill 进程并清理 .part
+    /// - 输出先写 `<output>.part`，完成后 rename
+    pub fn convert<S: ProgressSink>(
+        &self,
+        spec: &ConvertSpec,
+        cancel: &Arc<AtomicBool>,
+        sink: &mut S,
+    ) -> anyhow::Result<PathBuf> {
+        let part_output = part_path(&spec.output);
+        if let Some(parent) = part_output.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        let mut spec2 = spec.clone();
+        spec2.output = part_output.clone();
+        let args = build_args(&spec2);
+        sink.on_log(&format!("ffmpeg {}", args.join(" ")));
+
+        let mut child = Command::new(&self.bins.ffmpeg)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(Stdio::null())
+            .spawn()
+            .context("无法启动 ffmpeg")?;
+
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+
+        // stderr 收集线程（尾部 20 行用于错误诊断）
+        let stderr_tail = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let tail_clone = stderr_tail.clone();
+        let stderr_thread = std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                let mut tail = tail_clone.lock().unwrap();
+                if tail.len() >= 20 {
+                    tail.remove(0);
+                }
+                tail.push(line);
+            }
+        });
+
+        // 进度读取循环
+        let duration_us = probe::probe(&self.bins.ffprobe, &spec.input)
+            .map(|p| (p.duration_secs * 1e6) as u64)
+            .unwrap_or(0);
+        let effective_duration_us = if let Some(t) = spec.duration_secs {
+            let t_us = (t * 1e6) as u64;
+            if duration_us > 0 { duration_us.min(t_us) } else { t_us }
+        } else {
+            duration_us
+        };
+
+        let start_time = std::time::Instant::now();
+        let mut parser = ProgressParser::new();
+        let mut reader = BufReader::new(stdout);
+        let mut buf = [0u8; 4096];
+        let mut killed = false;
+
+        loop {
+            if cancel.load(Ordering::Relaxed) && !killed {
+                let _ = child.kill();
+                killed = true;
+            }
+            match reader.read(&mut buf) {
+                Ok(0) => break, // EOF
+                Ok(n) => {
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    if let Some(u) = parser.feed(&chunk) {
+                        let progress = calc_progress(u.out_time_us, effective_duration_us);
+                        let eta = calc_eta(u.out_time_us, effective_duration_us, start_time.elapsed().as_secs_f64());
+                        sink.on_progress(progress, u.out_time_us, eta);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        let status = child.wait().context("等待 ffmpeg 退出失败")?;
+        let _ = stderr_thread.join();
+        let tail = stderr_tail.lock().unwrap().join("\n");
+
+        if cancel.load(Ordering::Relaxed) || killed {
+            let _ = std::fs::remove_file(&part_output);
+            return Err(anyhow!("已取消"));
+        }
+        if !status.success() {
+            let _ = std::fs::remove_file(&part_output);
+            return Err(anyhow!("ffmpeg 失败 (exit {:?}):\n{}", status.code(), tail));
+        }
+        // 完成：rename .part → 正式名
+        if let Err(e) = std::fs::rename(&part_output, &spec.output) {
+            // 跨设备等情况退回复制
+            std::fs::copy(&part_output, &spec.output)
+                .and_then(|_| std::fs::remove_file(&part_output))
+                .with_context(|| format!("输出重命名失败: {e}"))?;
+        }
+        sink.on_progress(1.0, effective_duration_us, Some(0));
+        Ok(spec.output.clone())
+    }
+}
+
+/// `.part` 临时路径
+pub fn part_path(output: &Path) -> PathBuf {
+    let mut s = output.to_string_lossy().to_string();
+    s.push_str(".part");
+    PathBuf::from(s)
+}
+
+/// 输出路径冲突时追加 _1 _2 后缀
+pub fn dedupe_output_path(path: &Path) -> PathBuf {
+    if !path.exists() && !part_path(path).exists() {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    for i in 1..1000 {
+        let candidate = parent.join(format!("{stem}_{i}{ext}"));
+        if !candidate.exists() && !part_path(&candidate).exists() {
+            return candidate;
+        }
+    }
+    path.to_path_buf()
+}
+
+// —— 半幅相关性计算（内容启发用，纯函数可测）——
+
+/// 左右半幅相关性：比较左半与右半的列均值相似度（简化 Pearson）
+pub fn horizontal_half_correlation(gray: &[u8], w: usize, h: usize) -> f32 {
+    let half = w / 2;
+    if half < 4 || h < 4 {
+        return 0.0;
+    }
+    // 采样若干行，计算左右半幅对应位置像素的相似度
+    let mut sum_xy = 0f64;
+    let mut sum_x = 0f64;
+    let mut sum_y = 0f64;
+    let mut sum_x2 = 0f64;
+    let mut sum_y2 = 0f64;
+    let mut n = 0f64;
+    for y in (0..h).step_by(2) {
+        for x in 0..half {
+            let l = gray[y * w + x] as f64;
+            let r = gray[y * w + half + x] as f64;
+            sum_x += l;
+            sum_y += r;
+            sum_xy += l * r;
+            sum_x2 += l * l;
+            sum_y2 += r * r;
+            n += 1.0;
+        }
+    }
+    pearson(sum_x, sum_y, sum_xy, sum_x2, sum_y2, n)
+}
+
+/// 上下半幅相关性
+pub fn vertical_half_correlation(gray: &[u8], w: usize, h: usize) -> f32 {
+    let half_h = h / 2;
+    if half_h < 4 || w < 4 {
+        return 0.0;
+    }
+    let mut sum_xy = 0f64;
+    let mut sum_x = 0f64;
+    let mut sum_y = 0f64;
+    let mut sum_x2 = 0f64;
+    let mut sum_y2 = 0f64;
+    let mut n = 0f64;
+    for y in 0..half_h {
+        for x in (0..w).step_by(2) {
+            let t = gray[y * w + x] as f64;
+            let b = gray[(half_h + y) * w + x] as f64;
+            sum_x += t;
+            sum_y += b;
+            sum_xy += t * b;
+            sum_x2 += t * t;
+            sum_y2 += b * b;
+            n += 1.0;
+        }
+    }
+    pearson(sum_x, sum_y, sum_xy, sum_x2, sum_y2, n)
+}
+
+fn pearson(sx: f64, sy: f64, sxy: f64, sx2: f64, sy2: f64, n: f64) -> f32 {
+    if n == 0.0 {
+        return 0.0;
+    }
+    let num = sxy - sx * sy / n;
+    let den = ((sx2 - sx * sx / n) * (sy2 - sy * sy / n)).sqrt();
+    if den == 0.0 {
+        return 0.0;
+    }
+    (num / den) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_and_dedupe() {
+        assert_eq!(part_path(Path::new("/out/a.mkv")), PathBuf::from("/out/a.mkv.part"));
+        let dir = std::env::temp_dir().join(format!("rv-dedupe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.mkv");
+        assert_eq!(dedupe_output_path(&p), p);
+        std::fs::write(&p, b"x").unwrap();
+        let p2 = dedupe_output_path(&p);
+        assert_eq!(p2, dir.join("a_1.mkv"));
+        std::fs::write(&p2, b"x").unwrap();
+        assert_eq!(dedupe_output_path(&p), dir.join("a_2.mkv"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn correlation_identical_halves() {
+        // 构造左右完全相同的图像 → 相关性 1.0
+        let w = 16;
+        let h = 16;
+        let mut img = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w / 2 {
+                let v = ((x * 13 + y * 7) % 255) as u8;
+                img[y * w + x] = v;
+                img[y * w + w / 2 + x] = v;
+            }
+        }
+        let c = horizontal_half_correlation(&img, w, h);
+        assert!(c > 0.99, "完全相同半幅相关性≈1: {c}");
+    }
+
+    #[test]
+    fn correlation_different_halves() {
+        // 左右无关 → 相关性低
+        let w = 64;
+        let h = 64;
+        let mut img = vec![0u8; w * h];
+        let mut seed = 12345u64;
+        let mut rand = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u8
+        };
+        for v in img.iter_mut() {
+            *v = rand();
+        }
+        let c = horizontal_half_correlation(&img, w, h);
+        assert!(c.abs() < 0.3, "随机半幅相关性≈0: {c}");
+    }
+
+    #[test]
+    fn vertical_correlation_identical() {
+        let w = 16;
+        let h = 16;
+        let mut img = vec![0u8; w * h];
+        for y in 0..h / 2 {
+            for x in 0..w {
+                let v = ((x * 11 + y * 5) % 255) as u8;
+                img[y * w + x] = v;
+                img[(h / 2 + y) * w + x] = v;
+            }
+        }
+        let c = vertical_half_correlation(&img, w, h);
+        assert!(c > 0.99);
+    }
+}

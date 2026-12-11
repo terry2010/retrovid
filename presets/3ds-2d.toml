@@ -1,0 +1,40 @@
+[meta]
+id = "3ds-2d"
+name = "3DS (2D)"
+description = "Normal video -> 800x240 for Core Video Player"
+category = "nintendo"
+
+[video]
+codec = "libx264"
+preset = "medium"
+crf = 20
+profile = "high"
+level = "3.1"
+pix_fmt = "yuv420p"
+fps = 30
+width = 800
+height = 240
+vf = "scale=800:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=800:240:(ow-iw)/2:(oh-ih)/2"
+
+[audio]
+codec = "aac"
+bitrate = "128k"
+sample_rate = 48000
+channels = 2
+
+[container]
+format = "matroska"
+extension = "mkv"
+
+[output]
+subdir = "3DS/"
+
+[subtitle]
+default_mode = "burn"
+font_size = 38
+font_name = "sans-serif"
+primary_color = "&H00FFFFFF"
+outline_color = "&H00000000"
+outline_width = 2.0
+margin_v = 20
+bold = true

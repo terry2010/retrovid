@@ -97,9 +97,17 @@ pub fn generate_for_preview(
         return Err(anyhow!("字幕文件无有效事件: {}", src.display()));
     }
 
-    // 缩放因子：输出几何 → 源几何
+    // #1：半宽/半高格式的存储帧压扁——预览管道会拉伸恢复正常宽高比，
+    // ASS 必须按**拉伸后**几何生成，否则字幕字形随帧压扁（显乱根因）
+    let (fx, fy) = job.effective_input3d().unsquish_factors();
+    let geo_w = (src_w as f64 * fx) as u32;
+    let geo_h = (src_h as f64 * fy) as u32;
+
+    // 缩放因子：输出几何 → 源几何（垂直字号/边距用垂直比，水平视差用水平比）
     let out_h = preset.video.height.max(2) as f32;
-    let scale = (src_h as f32 / out_h).max(0.1);
+    let scale = (geo_h as f32 / out_h).max(0.1);
+    let out_w = preset.video.width.max(2) as f32;
+    let scale_x = (geo_w as f32 / out_w).max(0.1);
 
     // 预览布局跟随**输入**几何：SBS 输入=双眼边距盒，其他=flat
     use crate::input3d::Input3DFormat as I3d;
@@ -107,11 +115,11 @@ pub fn generate_for_preview(
         job.effective_input3d(),
         I3d::Sbs | I3d::SbsReversed | I3d::SbsHalf | I3d::SbsHalfReversed | I3d::Auto
     ) && src_w >= src_h; // 宽 Frame 才是 SBS（Auto 时按几何启发）
-    let depth_scaled = (job.subtitles.depth_px.unwrap_or(0) as f32 * scale) as i32;
+    let depth_scaled = (job.subtitles.depth_px.unwrap_or(0) as f32 * scale_x) as i32;
     let layout = if preset.meta.requires_sbs && input_is_sbs {
-        AssLayout::Sbs { width: src_w, height: src_h, depth_px: depth_scaled }
+        AssLayout::Sbs { width: geo_w, height: geo_h, depth_px: depth_scaled }
     } else {
-        AssLayout::Flat { width: src_w, height: src_h }
+        AssLayout::Flat { width: geo_w, height: geo_h }
     };
 
     // 字号/边距同比缩放——视觉比例与输出一致
@@ -229,10 +237,28 @@ fn strip_ass_overrides(text: &str) -> String {
 }
 
 /// 确保输出目录存在并返回输出文件路径
-pub fn output_path_for(job: &Job, preset: &Preset, output_root: &Path) -> PathBuf {
+/// 预设名描述标签（#10）：连字符分段反转点连——"3ds-sbs"→"sbs.3ds"，"psp"→"psp"
+pub fn preset_name_tag(preset_id: &str) -> String {
+    let mut parts: Vec<&str> = preset_id.split('-').collect();
+    parts.reverse();
+    parts.join(".")
+}
+
+/// 派生输出文件名（不含扩展名）：自定义优先，否则 输入stem.预设tag（#10）
+pub fn output_stem_for(job: &Job, preset: &Preset) -> String {
+    if let Some(custom) = &job.output_name {
+        if !custom.trim().is_empty() {
+            return custom.trim().to_string();
+        }
+    }
     let stem = job.input.file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "output".into());
+    format!("{}.{}", stem, preset_name_tag(&preset.meta.id))
+}
+
+pub fn output_path_for(job: &Job, preset: &Preset, output_root: &Path) -> PathBuf {
+    let stem = output_stem_for(job, preset);
     let suffix = if let Some(d) = job.demo_secs {
         format!("_demo{}s", d)
     } else {
@@ -296,11 +322,20 @@ Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
         let mut job = Job::new(1, PathBuf::from("/movies/film name.mkv"), "3ds-sbs".into());
         job.input3d = Input3DFormat::Sbs;
         let root = Path::new("/out");
+        // #10：默认派生名 = 输入stem.预设tag（3ds-sbs → sbs.3ds）
         let p = output_path_for(&job, preset, root);
-        assert_eq!(p, PathBuf::from("/out/3DS/film name.mp4"));
+        assert_eq!(p, PathBuf::from("/out/3DS/film name.sbs.3ds.mp4"));
         job.demo_secs = Some(10);
         let p2 = output_path_for(&job, preset, root);
-        assert_eq!(p2, PathBuf::from("/out/demo/film name_demo10s.mp4"));
+        assert_eq!(p2, PathBuf::from("/out/demo/film name.sbs.3ds_demo10s.mp4"));
+        // 自定义输出名覆盖派生
+        job.output_name = Some("我的电影.final".into());
+        let p3 = output_path_for(&job, preset, root);
+        assert_eq!(p3, PathBuf::from("/out/demo/我的电影.final_demo10s.mp4"));
+        // 预设 tag 规则：连字符分段反转点连
+        assert_eq!(preset_name_tag("3ds-sbs"), "sbs.3ds");
+        assert_eq!(preset_name_tag("psp"), "psp");
+        assert_eq!(preset_name_tag("3ds-2d"), "2d.3ds");
     }
 
     #[test]

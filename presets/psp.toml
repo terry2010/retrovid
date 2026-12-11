@@ -1,6 +1,6 @@
 [meta]
 id = "psp"
-name = "PlayStation Portable"
+name = "PSP (PlayStation Portable)"
 description = "MP4 + H.264 baseline, 480x272 native screen"
 category = "playstation"
 

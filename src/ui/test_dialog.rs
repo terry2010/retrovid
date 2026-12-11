@@ -69,6 +69,19 @@ pub struct TestDialogState {
     preview_ass: Option<PathBuf>,
     /// 拖动进度条中（拖动期间不重建管道）
     scrubbing: bool,
+    /// 成品播放位置基准/墙钟（#5 进度条）
+    out_pos_base: f64,
+    out_playing_since: Option<std::time::Instant>,
+    /// 成品源尺寸缓存（seek 重建管道用）
+    out_dims: (u32, u32),
+    /// 鼠标悬停在源/成品视频区域（#6 方向键跳转判定）
+    src_area_hover: bool,
+    out_area_hover: bool,
+    /// 悬停拖动进度条（源/成品）——方向键也激活
+    src_bar_hover: bool,
+    out_bar_hover: bool,
+    /// 首开自适应已完成（只贴合一次，尊重用户手动缩放）
+    fit_done: bool,
 }
 
 impl TestDialogState {
@@ -98,6 +111,14 @@ impl TestDialogState {
             sub_signature: String::new(),
             preview_ass: None,
             scrubbing: false,
+            out_pos_base: 0.0,
+            out_playing_since: None,
+            out_dims: (0, 0),
+            src_area_hover: false,
+            out_area_hover: false,
+            src_bar_hover: false,
+            out_bar_hover: false,
+            fit_done: false,
         }
     }
 
@@ -109,6 +130,24 @@ impl TestDialogState {
         // 默认纵向三段：原始视频/测试生成视频/功能按钮（用户指定）
         self.layout = PreviewLayout::Vertical;
         let _ = (job, state);
+    }
+
+    /// 测试/截图用：强制布局
+    pub fn force_layout(&mut self, layout: PreviewLayout) {
+        self.layout = layout;
+        self.layout_manual = true;
+    }
+
+    /// #4：首开自适应——源纹理就绪后一次性贴合内容高度（之后尊重用户手动缩放）
+    fn maybe_fit_on_open(&mut self, ui: &mut egui::Ui) {
+        if self.layout_manual || self.fit_done {
+            return;
+        }
+        if self.src_texture.is_some() {
+            self.fit_done = true;
+            let size = self.fit_window_size();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        }
     }
 
     /// 主渲染：把内容直接渲染进宿主 ui（独立 viewport 窗口或测试容器）。
@@ -159,6 +198,8 @@ impl TestDialogState {
 
         // 更新纹理
         self.update_textures(ui.ctx());
+        // #4：首开自适应（纹理就绪后一次性贴合）
+        self.maybe_fit_on_open(ui);
 
         let job_for_params = job.clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -176,6 +217,9 @@ impl TestDialogState {
                             PreviewLayout::Horizontal => PreviewLayout::Vertical,
                         };
                         self.layout_manual = true;
+                        // #4：布局切换→窗口自适应合适尺寸（不留底部大空白）
+                        let size = self.fit_window_size();
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                     }
                 });
             });
@@ -199,27 +243,41 @@ impl TestDialogState {
                 PreviewLayout::Vertical => {
                     self.show_source_preview(ui, state, &job_for_params);
                     ui.separator();
-                    self.show_output_preview(ui);
+                    self.show_output_preview(ui, state);
                 }
                 PreviewLayout::Horizontal => {
                     ui.columns(2, |cols| {
                         self.show_source_preview(&mut cols[0], state, &job_for_params);
-                        self.show_output_preview(&mut cols[1]);
+                        let st: &AppState = state;
+                        self.show_output_preview(&mut cols[1], st);
                     });
                 }
             }
             ui.separator();
 
+            // #6：悬停视频区时方向键 ←/→ 跳 1s（源/成品各自独立；文本编辑聚焦时不抢键）
+            self.handle_arrow_keys(ui, state, &job_for_params);
+
             // 测试区间控制
             self.show_range_controls(ui, state);
             ui.separator();
 
-            // 转换控制 + 进度
-            self.show_convert_controls(ui, state);
-            ui.separator();
+            // 转换进度/错误（有状态时才占行）
+            if self.phase == TestPhase::Converting {
+                ui.add(
+                    egui::ProgressBar::new(self.progress)
+                        .text(format!("{:.0}%  {}", self.progress * 100.0, t!(state.lang(), "Encoding…")))
+                        .animate(true),
+                );
+            }
+            if let Some(err) = &self.error.clone() {
+                if self.phase == TestPhase::Failed {
+                    ui.colored_label(egui::Color32::RED, crate::ui::queue_panel::truncate_name(err, 100));
+                }
+            }
 
-            // 底部操作
-            self.show_actions(ui);
+            // 底部操作一排：左侧成品操作，最右开始转换（#7）
+            self.show_actions(ui, state);
         });
 
         true
@@ -257,6 +315,7 @@ impl TestDialogState {
 
         let _ = self.src_player.open_with_subtitles(
             bins, &job.input, self.seek_secs, audio_track, w, h, self.preview_ass.as_deref(),
+            job.effective_input3d(),
         );
         self.src_player.set_volume(self.volume);
         self.pos_base = self.seek_secs;
@@ -305,6 +364,53 @@ impl TestDialogState {
         )
     }
 
+    /// #4：按布局+视频宽高比估算合适窗口尺寸——切换布局后窗口自动贴合内容
+    fn fit_window_size(&self) -> egui::Vec2 {
+        let src_aspect = self.src_texture.as_ref()
+            .map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32)
+            .unwrap_or(0.5);
+        let out_aspect = if self.output_file.is_some() {
+            self.out_texture.as_ref()
+                .map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32)
+                .unwrap_or(0.5)
+        } else {
+            0.0 // 未测试时成品只占小条
+        };
+        // 固定装饰行高度：标题2行+区间控制+操作排+分隔符+边距（实测 ~320）
+        let chrome = 330.0f32;
+        match self.layout {
+            PreviewLayout::Vertical => {
+                let w = 760.0f32;
+                let avail = (w - 40.0).min(640.0);
+                let h = chrome + avail * src_aspect + 30.0
+                    + if out_aspect > 0.0 { avail * out_aspect + 60.0 } else { 70.0 };
+                egui::vec2(w, h.clamp(640.0, 1100.0))
+            }
+            PreviewLayout::Horizontal => {
+                // 左右两列：列宽约一半，视频高度取两者较大
+                let w = 1100.0f32;
+                let col_w = (w - 60.0) / 2.0;
+                let out_h = if out_aspect > 0.0 { col_w * out_aspect + 60.0 } else { 70.0 };
+                let h = chrome + (col_w * src_aspect + 30.0).max(out_h) - 60.0;
+                egui::vec2(w, h.clamp(520.0, 900.0))
+            }
+        }
+    }
+
+    /// 成品当前播放位置（#5）——输出时长=duration_secs，循环回绕
+    fn out_play_pos(&self) -> f64 {
+        let mut pos = self.out_pos_base;
+        if let Some(since) = self.out_playing_since {
+            if self.out_player.is_playing() {
+                pos += since.elapsed().as_secs_f64();
+            }
+        }
+        if self.duration_secs > 0.5 {
+            pos %= self.duration_secs;
+        }
+        pos.max(0.0)
+    }
+
     /// 当前源播放位置（源时间轴秒，近似——stream_loop 循环会回绕）
     fn play_pos(&self, duration: f64) -> f64 {
         let mut pos = self.pos_base;
@@ -320,12 +426,30 @@ impl TestDialogState {
     }
 
     fn open_output_preview(&mut self, state: &AppState) {
+        self.open_output_at(state, 0.0);
+    }
+
+    /// 在指定位置打开/重开成品预览（#5 seek 支持）
+    fn open_output_at(&mut self, state: &AppState, seek: f64) {
         let Some(path) = self.output_file.clone() else { return };
         let Some(bins) = &state.bins else { return };
         let conv = Converter::new(bins.clone());
-        if let Ok(pr) = conv.probe(&path) {
-            let _ = self.out_player.open(bins, &path, 0.0, Some(0), pr.width.max(2), pr.height.max(2));
+        // 尺寸缓存优先——seek 重建不必每次 probe
+        let (w, h) = if self.out_dims.0 > 0 {
+            self.out_dims
+        } else {
+            match conv.probe(&path) {
+                Ok(pr) => {
+                    self.out_dims = (pr.width.max(2), pr.height.max(2));
+                    self.out_dims
+                }
+                Err(_) => return,
+            }
+        };
+        if self.out_player.open(bins, &path, seek, Some(0), w, h).is_ok() {
             self.out_player.set_volume(self.volume);
+            self.out_pos_base = seek;
+            self.out_playing_since = Some(std::time::Instant::now());
         }
     }
 
@@ -361,6 +485,7 @@ impl TestDialogState {
         let mut toggled = false;
         if let Some(tex) = &self.src_texture {
             let resp = ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()));
+            self.src_area_hover = resp.hovered(); // #6
             if resp.clicked() {
                 toggled = true;
             }
@@ -387,6 +512,7 @@ impl TestDialogState {
         let mut pos = self.play_pos(duration);
         let dur = duration.max(1.0);
         let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(size.x, 20.0), egui::Sense::click_and_drag());
+        self.src_bar_hover = resp.hovered(); // #6
         if ui.is_rect_visible(rect) {
             let painter = ui.painter_at(rect);
             let track_y = rect.center().y;
@@ -437,36 +563,47 @@ impl TestDialogState {
         }
 
         // 传输行：播放/跳过 + 时间 + 音量（音量移入此行 #9）
-        ui.horizontal(|ui| {
-            let playing = self.src_player.is_playing();
-            if ui.button(if playing { icons::PAUSE } else { icons::PLAY }).clicked() {
-                if playing {
-                    self.pos_base = self.play_pos(duration);
-                    self.playing_since = None;
-                    self.src_player.pause();
-                } else {
-                    self.playing_since = Some(std::time::Instant::now());
-                    self.src_player.resume();
+        // #4：行宽显式约束到视频宽度——音量确定性地右对齐视频右缘
+        // （水平布局窄列下可用宽度谎言/换行会让音量漂到中间）
+        ui.allocate_ui(egui::vec2(size.x, 26.0), |ui| {
+            ui.horizontal(|ui| {
+                let playing = self.src_player.is_playing();
+                if ui.button(if playing { icons::PAUSE } else { icons::PLAY }).clicked() {
+                    if playing {
+                        self.pos_base = self.play_pos(duration);
+                        self.playing_since = None;
+                        self.src_player.pause();
+                    } else {
+                        self.playing_since = Some(std::time::Instant::now());
+                        self.src_player.resume();
+                    }
                 }
-            }
-            if ui.button(format!("{}5s", icons::SKIP_BACK)).clicked() {
-                self.seek_relative(state, job, -5.0);
-            }
-            if ui.button(format!("{}5s", icons::SKIP_FWD)).clicked() {
-                self.seek_relative(state, job, 5.0);
-            }
-            ui.label(egui::RichText::new(format!("{}/{}", human_duration(pos), human_duration(duration))).size(metrics::FONT_SMALL).color(colors::text_dim()));
+                // 紧凑跳过钮（窄列下溢出是音量错位的元凶）——纯图标
+                if ui.small_button(icons::SKIP_BACK).on_hover_text("-5s").clicked() {
+                    self.seek_relative(state, job, -5.0);
+                }
+                if ui.small_button(icons::SKIP_FWD).on_hover_text("+5s").clicked() {
+                    self.seek_relative(state, job, 5.0);
+                }
+                ui.label(egui::RichText::new(format!("{}/{}", human_duration(pos), human_duration(duration))).size(metrics::FONT_SMALL).color(colors::text_dim()));
 
-            // 音量右对齐
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("{:.0}%", self.volume * 100.0)).size(metrics::FONT_SMALL).color(colors::text_dim()));
-                let mut vol = self.volume;
-                if ui.add_sized([90.0, 18.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
-                    self.volume = vol;
-                    self.src_player.set_volume(vol);
-                    self.out_player.set_volume(vol);
-                }
-                ui.label(egui::RichText::new(icons::AUDIO).size(metrics::FONT_BODY).color(colors::text_dim()));
+                // 音量右对齐（共享音量——源/成品同时生效）
+                // #4：窄列（水平布局/小窗）紧凑化——总宽超列宽时右对齐组会与左侧重叠，
+                // 宽度不足时省略百分比文本+缩短滑条
+                let compact = size.x < 430.0;
+                let slider_w = if compact { 48.0 } else { 70.0 };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !compact {
+                        ui.label(egui::RichText::new(format!("{:.0}%", self.volume * 100.0)).size(metrics::FONT_SMALL).color(colors::text_dim()));
+                    }
+                    let mut vol = self.volume;
+                    if ui.add_sized([slider_w, 18.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
+                        self.volume = vol;
+                        self.src_player.set_volume(vol);
+                        self.out_player.set_volume(vol);
+                    }
+                    ui.label(egui::RichText::new(icons::AUDIO).size(metrics::FONT_SMALL).color(colors::text_dim()));
+                });
             });
         });
     }
@@ -477,13 +614,38 @@ impl TestDialogState {
         self.reopen_source_preview(state, job);
     }
 
-    fn show_output_preview(&mut self, ui: &mut egui::Ui) {
+    /// #6：鼠标悬停视频区（画面或进度条）时，←/→ 跳 1s
+    fn handle_arrow_keys(&mut self, ui: &mut egui::Ui, state: &AppState, job: &Job) {
+        // 文本编辑聚焦（自定义时长 DragValue 等）时不抢键盘
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let (left, right) = ui.input(|i| {
+            (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight))
+        });
+        if !left && !right {
+            return;
+        }
+        let delta = if left { -1.0 } else { 1.0 };
+        if self.src_area_hover || self.src_bar_hover {
+            self.seek_relative(state, job, delta);
+        } else if (self.out_area_hover || self.out_bar_hover) && self.out_player.is_open() {
+            // 成品 seek：重建管道于目标位置
+            let dur = self.duration_secs.max(1.0);
+            let target = (self.out_play_pos() + delta).clamp(0.0, (dur - 0.5).max(0.0));
+            self.open_output_at(state, target);
+        }
+    }
+
+    fn show_output_preview(&mut self, ui: &mut egui::Ui, state: &AppState) {
         // 标题行+最右侧 X 关闭（#5）——有成品时可关闭恢复未测试状态
         let has_output = matches!(self.phase, TestPhase::Done) && self.output_file.is_some();
         ui.horizontal(|ui| {
-            section_title(ui, t!(self.lang, "Output"));
+            section_title(ui, t!(self.lang, "Result"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if has_output {
+                    // #3：滚动条占右缘——X 右留滚动条宽度的余量避免重叠
+                    ui.add_space(10.0);
                     if ui.add(egui::Button::new(egui::RichText::new(icons::CLOSE).size(metrics::FONT_SMALL).color(colors::text_dim())).frame(false)).clicked() {
                         self.close_output();
                     }
@@ -507,8 +669,16 @@ impl TestDialogState {
                 if let Some(tex) = &self.out_texture {
                     // 成品视频点击切换暂停/播放（#8）
                     let resp = ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()));
+                    self.out_area_hover = resp.hovered(); // #6
                     if resp.clicked() {
-                        if self.out_player.is_playing() { self.out_player.pause() } else { self.out_player.resume() }
+                        if self.out_player.is_playing() {
+                            self.out_pos_base = self.out_play_pos();
+                            self.out_playing_since = None;
+                            self.out_player.pause();
+                        } else {
+                            self.out_playing_since = Some(std::time::Instant::now());
+                            self.out_player.resume();
+                        }
                     }
                 } else {
                     ui.allocate_ui(size, |ui| {
@@ -518,12 +688,76 @@ impl TestDialogState {
                     });
                 }
                 if matches!(self.phase, TestPhase::Done) {
-                    ui.horizontal(|ui| {
-                        let playing = self.out_player.is_playing();
-                        if ui.add_enabled(self.out_player.is_open(), egui::Button::new(if playing { icons::PAUSE } else { icons::PLAY })).clicked() {
-                            if playing { self.out_player.pause() } else { self.out_player.resume() }
+                    // #5：成品进度条——与视频等宽自绘（源同款），点击/拖拽 seek
+                    let dur = self.duration_secs.max(1.0);
+                    let mut pos = self.out_play_pos();
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size.x, 20.0), egui::Sense::click_and_drag());
+                    self.out_bar_hover = resp.hovered(); // #6
+                    if ui.is_rect_visible(rect) {
+                        let painter = ui.painter_at(rect);
+                        let track_y = rect.center().y;
+                        let track_h = 4.0;
+                        let track_rect = egui::Rect::from_min_size(
+                            egui::pos2(rect.left(), track_y - track_h / 2.0),
+                            egui::vec2(rect.width(), track_h),
+                        );
+                        let frac = (pos / dur).clamp(0.0, 1.0) as f32;
+                        painter.rect_filled(track_rect, 2.0, colors::progress_track());
+                        if frac > 0.0 {
+                            let fill_rect = egui::Rect::from_min_size(track_rect.min, egui::vec2(track_rect.width() * frac, track_h));
+                            painter.rect_filled(fill_rect, 2.0, colors::accent());
                         }
-                        ui.small(trf(self.lang, "Duration", &[&human_duration(self.duration_secs)]));
+                        let hx = rect.left() + rect.width() * frac;
+                        let handle_r = if resp.hovered() || resp.dragged() { 6.0 } else { 5.0 };
+                        painter.circle_filled(egui::pos2(hx, track_y), handle_r, colors::accent());
+                        painter.circle_stroke(egui::pos2(hx, track_y), handle_r, egui::Stroke::new(1.0, colors::bg_panel()));
+                    }
+                    // 交互 seek——重建管道于目标位置
+                    if resp.clicked() || resp.drag_stopped() {
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            pos = (((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64) * dur;
+                            let seek = pos.clamp(0.0, (dur - 0.5).max(0.0));
+                            self.open_output_at(state, seek);
+                        }
+                    } else if resp.dragged() {
+                        // 拖拽中只更新显示位置（不重建管道——成本太高）
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            pos = (((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64) * dur;
+                        }
+                    }
+
+                    // 传输行：播放/暂停+时间 | 音量（#5）——宽度约束到视频右缘
+                    ui.allocate_ui(egui::vec2(size.x, 26.0), |ui| {
+                        ui.horizontal(|ui| {
+                            let playing = self.out_player.is_playing();
+                            if ui.add_enabled(self.out_player.is_open(), egui::Button::new(if playing { icons::PAUSE } else { icons::PLAY })).clicked() {
+                                if playing {
+                                    self.out_pos_base = self.out_play_pos();
+                                    self.out_playing_since = None;
+                                    self.out_player.pause();
+                                } else {
+                                    self.out_playing_since = Some(std::time::Instant::now());
+                                    self.out_player.resume();
+                                }
+                            }
+                            ui.label(egui::RichText::new(format!("{}/{}", human_duration(pos), human_duration(dur))).size(metrics::FONT_SMALL).color(colors::text_dim()));
+
+                            // 音量右对齐（共享音量状态）——窄列紧凑化同源侧
+                            let compact = size.x < 430.0;
+                            let slider_w = if compact { 48.0 } else { 70.0 };
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if !compact {
+                                    ui.label(egui::RichText::new(format!("{:.0}%", self.volume * 100.0)).size(metrics::FONT_SMALL).color(colors::text_dim()));
+                                }
+                                let mut vol = self.volume;
+                                if ui.add_sized([slider_w, 18.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
+                                    self.volume = vol;
+                                    self.src_player.set_volume(vol);
+                                    self.out_player.set_volume(vol);
+                                }
+                                ui.label(egui::RichText::new(icons::AUDIO).size(metrics::FONT_SMALL).color(colors::text_dim()));
+                            });
+                        });
                     });
                 }
             }
@@ -536,6 +770,9 @@ impl TestDialogState {
         self.out_texture = None;
         self.output_file = None;
         self.phase = TestPhase::Idle;
+        self.out_pos_base = 0.0;
+        self.out_playing_since = None;
+        self.out_dims = (0, 0);
     }
 
     fn show_range_controls(&mut self, ui: &mut egui::Ui, state: &AppState) {
@@ -557,33 +794,7 @@ impl TestDialogState {
         });
     }
 
-    fn show_convert_controls(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
-        ui.horizontal(|ui| {
-            let converting = self.phase == TestPhase::Converting;
-            if primary_button_enabled(ui, !converting, icon_text(icons::PLAY, t!(state.lang(), "Start Test Conversion"))).clicked() {
-                self.start_conversion(state);
-            }
-            if converting {
-                if ui.button(icon_text(icons::STOP, t!(state.lang(), "Cancel"))).clicked() {
-                    self.cancel.store(true, Ordering::Relaxed);
-                }
-            }
-        });
-        if self.phase == TestPhase::Converting {
-            ui.add(
-                egui::ProgressBar::new(self.progress)
-                    .text(format!("{:.0}%  {}", self.progress * 100.0, t!(state.lang(), "Encoding…")))
-                    .animate(true),
-            );
-        }
-        if let Some(err) = &self.error {
-            if self.phase == TestPhase::Failed {
-                ui.colored_label(egui::Color32::RED, crate::ui::queue_panel::truncate_name(err, 100));
-            }
-        }
-    }
-
-    fn show_actions(&mut self, ui: &mut egui::Ui) {
+    fn show_actions(&mut self, ui: &mut egui::Ui, state: &AppState) {
         ui.horizontal(|ui| {
             let done = self.phase == TestPhase::Done && self.output_file.is_some();
             if ui.add_enabled(done, egui::Button::new(icon_text(icons::SAVING, t!(self.lang, "Save test clip as…")))).clicked() {
@@ -610,6 +821,19 @@ impl TestDialogState {
                 self.out_texture = None;
                 self.progress = 0.0;
             }
+
+            // 最右：开始测试转换（#7）+转换中取消
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let converting = self.phase == TestPhase::Converting;
+                if primary_button_enabled(ui, !converting, icon_text(icons::PLAY, t!(state.lang(), "Start Test Conversion"))).clicked() {
+                    self.start_conversion(state);
+                }
+                if converting {
+                    if ui.button(icon_text(icons::STOP, t!(state.lang(), "Cancel"))).clicked() {
+                        self.cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            });
         });
     }
 

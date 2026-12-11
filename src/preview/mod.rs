@@ -54,7 +54,8 @@ impl PreviewPlayer {
         src_w: u32,
         src_h: u32,
     ) -> anyhow::Result<()> {
-        self.open_with_subtitles(bins, input, seek_secs, audio_track, src_w, src_h, None)
+        // 成品/普通文件按无压扁处理（Sbs 因子为 1.0）
+        self.open_with_subtitles(bins, input, seek_secs, audio_track, src_w, src_h, None, crate::input3d::Input3DFormat::Sbs)
     }
 
     /// 带字幕烧录的打开——`burn_ass` 为布局感知 ASS（按原始时间轴，配合 -copyts）
@@ -67,13 +68,18 @@ impl PreviewPlayer {
         src_w: u32,
         src_h: u32,
         burn_ass: Option<&Path>,
+        input3d: crate::input3d::Input3DFormat,
     ) -> anyhow::Result<()> {
         self.stop();
         self.stop_flag = Arc::new(AtomicBool::new(false));
 
-        // 视频管道（缩放宽度 640，保持比例，高度取偶）
-        let scale_w = 640u32;
-        let scale_h = ((src_h as u64 * scale_w as u64 / src_w.max(1) as u64) / 2 * 2) as u32;
+        // 视频管道（单眼目标宽 640，保持比例，高度取偶）
+        // #1：半宽/半高格式横向/纵向加倍拉伸——恢复正常宽高比（字幕字形随之正确）
+        let (fx, fy) = input3d.unsquish_factors();
+        let scale_w = ((640.0 * fx) as u32) / 2 * 2;
+        let eff_w = (src_w as f64 * fx).max(1.0);
+        let eff_h = (src_h as f64 * fy).max(1.0);
+        let scale_h = ((eff_h * scale_w as f64 / eff_w) as u32) / 2 * 2;
         match video::VideoPipe::spawn(bins, input, seek_secs, scale_w, scale_h, self.stop_flag.clone(), burn_ass) {
             Ok(vp) => self.video = Some(vp),
             Err(e) => tracing::warn!("视频预览管道失败: {e}"),

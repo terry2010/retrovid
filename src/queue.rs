@@ -52,6 +52,8 @@ pub struct Job {
     pub detected3d: Option<Input3DFormat>,
     /// 测试区间起点
     pub seek_secs: Option<f64>,
+    /// 自定义输出文件名（不含扩展名；None=按输入名+预设描述派生）（#10）
+    pub output_name: Option<String>,
     pub error: Option<String>,
 }
 
@@ -73,6 +75,7 @@ impl Job {
             input3d: Input3DFormat::Auto,
             detected3d: None,
             seek_secs: None,
+            output_name: None,
             error: None,
         }
     }

@@ -15,6 +15,7 @@ fn app_with_real_job() -> Option<AppState> {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-ui-deep-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -62,6 +63,7 @@ fn detail_subtitle_controls_render_when_burn() {
     let Some(mut app) = app_with_real_job() else { return };
     let id = app.queue.jobs[0].id;
     if let Some(j) = app.queue.get_mut(id) {
+        j.preset_id = "3ds-sbs".into(); // 测试隔离：Depth 仅 SBS 预设渲染——不依赖本机默认预设
         j.subtitles.source = SubtitleSource::External(PathBuf::from("/tmp/x.srt"));
         j.subtitles.mode = SubtitleMode::Burn;
     }
@@ -179,6 +181,7 @@ fn settings_checkbox_toggle() {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.show_settings = true;
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -199,6 +202,7 @@ fn topbar_preset_combo_interaction() {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::topbar::show(ui, app);
@@ -217,6 +221,7 @@ fn anaglyph_warning_display() {
     let Some(mut app) = app_with_real_job() else { return };
     let id = app.queue.jobs[0].id;
     if let Some(j) = app.queue.get_mut(id) {
+        j.preset_id = "3ds-sbs".into(); // 测试隔离：3D 区段仅 SBS 预设渲染
         j.input3d = Input3DFormat::AnaglyphRedCyan;
     }
     let mut harness = new_harness!(

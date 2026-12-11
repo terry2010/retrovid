@@ -144,6 +144,12 @@ fn zh(key: &'static str) -> &'static str {
         // —— 详情面板 ——
         "Details" => "详情",
         "Input" => "输入",
+        "File:" => "文件名:",
+        "Result" => "成品",
+        "Output" => "输出",
+        "Audio" => "音轨",
+        "Subtitle" => "字幕",
+        "Burn" => "烧录",
         "Size: {}   Duration: {}" => "大小: {}   时长: {}",
         "Codec: {}   Audio: {}" => "编码: {}   音频: {}",
         "3D metadata: {sm}" => "3D 元数据: {sm}",
@@ -211,7 +217,6 @@ fn zh(key: &'static str) -> &'static str {
         // —— 测试转换窗口 ——
         "Test Conversion" => "测试转换",
         "Source" => "原片",
-        "Output" => "成品",
         "Loading…" => "加载中…",
         "Not tested yet" => "尚未测试",
         "Click ▶ to play output" => "点击 ▶ 播放成品",
@@ -294,6 +299,12 @@ fn ja(key: &'static str) -> &'static str {
         // —— 详情面板 ——
         "Details" => "詳細",
         "Input" => "入力",
+        "File:" => "ファイル名:",
+        "Result" => "成果",
+        "Output" => "出力",
+        "Audio" => "音声",
+        "Subtitle" => "字幕",
+        "Burn" => "焼き付け",
         "Size: {}   Duration: {}" => "サイズ: {}   長さ: {}",
         "Codec: {}   Audio: {}" => "コーデック: {}   音声: {}",
         "3D metadata: {sm}" => "3D メタデータ: {sm}",
@@ -361,7 +372,6 @@ fn ja(key: &'static str) -> &'static str {
         // —— 测试转换窗口 ——
         "Test Conversion" => "テスト変換",
         "Source" => "元映像",
-        "Output" => "出力",
         "Loading…" => "読み込み中…",
         "Not tested yet" => "未テスト",
         "Click ▶ to play output" => "▶ で出力を再生",

@@ -370,10 +370,9 @@ pub fn text_badge(ui: &mut egui::Ui, text: &str) {
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(text)
-                    .size(metrics::FONT_SMALL - 1.0)
+                    .size(metrics::FONT_SMALL)
                     .color(colors::text_dim())
-                    .strong()
-                    .family(egui::FontFamily::Monospace),
+                    .strong(),
             );
         });
 }

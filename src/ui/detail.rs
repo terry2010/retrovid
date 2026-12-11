@@ -90,9 +90,9 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
     let is_open = expanded(ui, id, "input");
     let mut toggled = false;
     ui.horizontal(|ui| {
-        section_icon(ui, "IN");
-        // 折叠态：文件名截断一行；展开态由下方完整折行显示
-        let name = if is_open { t!(lang, "Input").to_string() } else { truncate_name(&job.file_name(), 30) };
+        section_icon(ui, t!(lang, "Input"));
+        // #9：首行始终显示文件名（展开态不再用区名顶替）——完整名在下方详情折行
+        let name = truncate_name(&job.file_name(), 30);
         // sense(click) 让行成为真实可点击节点（真实鼠标+accesskit 测试均可触达）
         let name_resp = ui.add(egui::Label::new(semibold(name, metrics::FONT_BODY).color(colors::text())).sense(egui::Sense::click()))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -155,7 +155,7 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
         .unwrap_or_else(|| cur_preset.clone());
 
     ui.horizontal(|ui| {
-        section_icon(ui, "OUT");
+        section_icon(ui, t!(lang, "Output"));
         egui::ComboBox::from_id_salt("detail_preset")
             .width(ui.available_width() - 24.0)
             .selected_text(&preset_name)
@@ -173,6 +173,42 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
 
     if let Some(preset) = state.registry.get(&cur_preset).cloned() {
         if is_open {
+            // #10：输出文件名行——点击变输入框可改（不含扩展名；空=恢复派生默认）
+            {
+                let stem = crate::subtitles::ass_generate::output_stem_for(job, &preset);
+                let edit_key = egui::Id::unique(("outname_editing", id));
+                let editing = ui.ctx().data_mut(|d| d.get_temp::<bool>(edit_key)).unwrap_or(false);
+                ui.horizontal(|ui| {
+                    dim_text(ui, t!(lang, "File:"));
+                    if editing {
+                        let text_key = egui::Id::unique(("outname_text", id));
+                        let mut text = ui.ctx().data_mut(|d| d.get_temp::<String>(text_key)).unwrap_or_else(|| stem.clone());
+                        let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 60.0));
+                        if resp.changed() {
+                            ui.ctx().data_mut(|d| d.insert_temp(text_key, text.clone()));
+                        }
+                        let commit = resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if commit {
+                            let v = text.trim().to_string();
+                            if let Some(j) = state.queue.get_mut(id) {
+                                // 空=恢复派生默认；非空=自定义
+                                j.output_name = if v.is_empty() { None } else { Some(v) };
+                            }
+                            ui.ctx().data_mut(|d| d.insert_temp(edit_key, false));
+                        }
+                        if !resp.has_focus() && !resp.lost_focus() {
+                            resp.request_focus();
+                        }
+                    } else {
+                        let label = format!("{}.{}", stem, preset.container.extension);
+                        let r = ui.add(egui::Label::new(egui::RichText::new(crate::ui::queue_panel::truncate_name(&label, 34)).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::Text);
+                        if r.clicked() {
+                            ui.ctx().data_mut(|d| d.insert_temp(edit_key, true));
+                        }
+                    }
+                });
+            }
             // 展开详情块——点击任意处收起（#2：不要收起按钮，点第一行/详情收起）
             let detail = ui.vertical(|ui| {
                 let v = &preset.video;
@@ -220,7 +256,7 @@ fn show_audio_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &cr
         .map(|a| a.label())
         .unwrap_or_else(|| trf(lang, "Default ({})", &[&p.audio_streams[0].label()]));
     ui.horizontal(|ui| {
-        section_icon(ui, "AUD");
+        section_icon(ui, t!(lang, "Audio"));
         egui::ComboBox::from_id_salt("audio_track")
             .width(ui.available_width() - 24.0)
             .selected_text(truncate_name(&cur_label, 28))
@@ -295,7 +331,7 @@ fn show_subtitle_section(
         SubtitleSource::External(p) => trf(lang, "External: {}", &[&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]),
     };
     ui.horizontal(|ui| {
-        section_icon(ui, "SUB");
+        section_icon(ui, t!(lang, "Subtitle"));
         egui::ComboBox::from_id_salt("sub_source")
             .width(ui.available_width() - 24.0)
             .selected_text(truncate_name(&source_label, 24))
@@ -345,7 +381,7 @@ fn show_subtitle_section(
 
     // 烧录模式——独立一行（#15）
     ui.horizontal(|ui| {
-        section_icon(ui, "BRN");
+        section_icon(ui, t!(lang, "Burn"));
         egui::ComboBox::from_id_salt("sub_mode")
             .width(ui.available_width() - 24.0)
             .selected_text(crate::i18n::tr(lang, job.subtitles.mode.label()))

@@ -14,6 +14,7 @@ fn app_with_real_job() -> Option<AppState> {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov4-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -341,6 +342,7 @@ fn worker_output_exists_triggers_dedupe_rename() {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = out_dir;
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
@@ -366,6 +368,7 @@ fn app_probe_cache_reuse() {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.add_files(vec![asset.clone()]);
     let first_count = app.probes.len();
     // 同文件再入队——probe 逻辑路径覆盖
@@ -378,6 +381,7 @@ fn app_status_summary_variants() {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let s1 = app.status_summary();
     assert!(!s1.is_empty());
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");

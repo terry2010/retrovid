@@ -12,6 +12,7 @@ fn app_with_real_job() -> Option<AppState> {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov6-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -174,6 +175,7 @@ fn worker_ffmpeg_failure_cleans_part_file() {
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
     app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = out_dir.clone();
     app.add_files(vec![garbage.clone()]);
     if app.queue.jobs.is_empty() { return; }

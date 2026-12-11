@@ -42,6 +42,17 @@ impl Input3DFormat {
         Self::AnaglyphRedGreen,
     ];
 
+    /// 预览拉伸因子（#1）：半宽/半高格式的存储帧是压扁的——
+    /// 预览必须先拉伸恢复正常宽高比，否则字幕字形被压扁显乱
+    /// 返回 (水平因子, 垂直因子)
+    pub fn unsquish_factors(&self) -> (f64, f64) {
+        match self {
+            Self::SbsHalf | Self::SbsHalfReversed => (2.0, 1.0),
+            Self::OuHalf | Self::OuHalfReversed => (1.0, 2.0),
+            _ => (1.0, 1.0),
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Auto => "Auto",

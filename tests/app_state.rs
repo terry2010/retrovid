@@ -58,6 +58,7 @@ fn build_task_composes_spec() {
     }
     let mut app = AppState::new();
     app.settings.auto_start = false; // 测试隔离：防持久化配置自动派发干扰
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
     let task = app.build_task(id).expect("任务构建");

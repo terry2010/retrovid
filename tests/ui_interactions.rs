@@ -218,7 +218,7 @@ fn test_dialog_opens_and_renders() {
     assert_exists!(harness, "Custom");
     assert_exists!(harness, "Start Test Conversion");
     assert_exists!(harness, "Source");
-    assert_exists!(harness, "Output");
+    assert_exists!(harness, "Result"); // 成品区标题（v0.4.2 改名——Output 让位徽章全称）
 }
 
 #[test]

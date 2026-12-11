@@ -58,3 +58,12 @@ Inter Font Family
 The application UI embeds the Inter typeface (https://rsms.me/inter/),
 licensed under the SIL Open Font License 1.1.
 https://github.com/rsms/inter/blob/master/LICENSE.txt
+
+================================================================================
+Noto Sans CJK Font (SC/JP subsets)
+================================================================================
+The application embeds subsetted versions of Noto Sans CJK SC and
+Noto Sans CJK JP (https://github.com/notofonts/noto-cjk),
+Copyright 2014-2021 Adobe Systems Incorporated, licensed under the
+SIL Open Font License 1.1 (see assets/fonts/OFL.txt).
+Subsets contain the full basic CJK ideograph block, kana, and punctuation.

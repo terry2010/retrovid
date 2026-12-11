@@ -34,6 +34,8 @@ impl eframe::App for RetroVidApp {
 
 /// 主面板组合——与 eframe 解耦，可在 kittest 中直接驱动
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<test_dialog::TestDialogState>) {
+    // 语言变化时重排 CJK 字体链（无变化时零代价）
+    apply_cjk_preference(ui.ctx(), state.lang());
     let ctx = ui.ctx().clone();
 
     // 1. 消费 worker 事件
@@ -157,8 +159,15 @@ pub fn install_cjk_fonts(ctx: &Context) {
     install_fonts(ctx)
 }
 
-/// 字体安装：Inter 正文字体（多字重）+ CJK + phosphor 图标
-pub fn install_fonts(ctx: &Context) {
+/// 内嵌开源 CJK 字体（Noto Sans CJK，SIL OFL 1.1）——fonttools 子集化：
+/// 完整基本汉字块 U+4E00-9FFF + 假名 + CJK 标点 + 全角形式，剔除罕用扩展区。
+/// SC/JP 两个地区变体都嵌入——同一码位的中日字形习惯不同（直/骨/与等），
+/// 按 UI 语言动态调整回退链顺序，保证各语言用户看到本地区标准字形。
+static NOTO_SC: &[u8] = include_bytes!("../../assets/fonts/noto-cjk-sc.otf");
+static NOTO_JP: &[u8] = include_bytes!("../../assets/fonts/noto-cjk-jp.otf");
+
+/// 构建字体定义——cjk_first 指定优先的 CJK 变体（"sc" 或 "jp"）
+fn build_fonts(cjk_first: &str) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     // Inter 正文字体——商业 UI 标准字重（Ubuntu-Light 太细是"看不清"的根因）
     let inter_regular = include_bytes!("../../assets/fonts/inter-400.ttf");
@@ -174,43 +183,58 @@ pub fn install_fonts(ctx: &Context) {
     );
     // phosphor 图标字体（作为独立 family 追加到 proportional 末尾——图标码位不冲突）
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+
+    // 内嵌 Noto CJK 双变体——地区字形按语言优先
+    fonts.font_data.insert("cjk-sc".into(), std::sync::Arc::new(egui::FontData::from_static(NOTO_SC)));
+    fonts.font_data.insert("cjk-jp".into(), std::sync::Arc::new(egui::FontData::from_static(NOTO_JP)));
+    let (first, second) = if cjk_first == "jp" { ("cjk-jp", "cjk-sc") } else { ("cjk-sc", "cjk-jp") };
+    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let chain = fonts.families.entry(fam).or_default();
+        chain.push(first.into());
+        chain.push(second.into());
+    }
+
+    // 系统字体兜底——生僻字（子集外的扩展区汉字）仍可在各平台正确渲染；
+    // 仅作为最后回退，不再依赖私有字体保证基本渲染。
     // 注意：egui 无法解析 .ttc 合集——优先真正的 .ttf/.otf
     let candidates = [
-        // macOS：Arial Unicode MS 全 CJK 覆盖的真 TTF
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        // Linux 真 TTF/OTF
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.otf",
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttf",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.otf",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-        // Windows
         "C:\\Windows\\Fonts\\simhei.ttf",
-        "C:\\Windows\\Fonts\\simsun.ttc",
-        "C:\\Windows\\Fonts\\msyh.ttc",
-        // macOS ttc 兜底（新版 egui 若支持合集则可用了）
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/STHeiti Light.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(
-                "cjk".to_string(),
+                "cjk-sys".to_string(),
                 std::sync::Arc::new(egui::FontData::from_owned(bytes)),
             );
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .push("cjk".to_string());
-            fonts
-                .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .push("cjk".to_string());
-            tracing::info!("已加载 CJK 字体: {path}");
+            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts.families.entry(fam).or_default().push("cjk-sys".to_string());
+            }
+            tracing::info!("系统 CJK 兜底字体: {path}");
             break;
         }
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// 已应用的 CJK 优先语言（避免每帧重建字体定义）
+static APPLIED_CJK_LANG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0=未设置 1=sc 2=jp
+
+/// 字体安装（启动时一次）——默认按系统/设置语言决定 CJK 优先变体
+pub fn install_fonts(ctx: &Context) {
+    let lang = crate::i18n::Lang::resolve(&crate::settings::Settings::load().language);
+    let first = if lang == crate::i18n::Lang::Ja { "jp" } else { "sc" };
+    APPLIED_CJK_LANG.store(if first == "jp" { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    ctx.set_fonts(build_fonts(first));
+}
+
+/// 语言切换后按需重建字体链——每帧调用也仅在实际变化时重设（代价为零）
+pub fn apply_cjk_preference(ctx: &Context, lang: crate::i18n::Lang) {
+    let want = if lang == crate::i18n::Lang::Ja { 2u8 } else { 1u8 };
+    if APPLIED_CJK_LANG.swap(want, std::sync::atomic::Ordering::Relaxed) != want {
+        ctx.set_fonts(build_fonts(if want == 2 { "jp" } else { "sc" }));
+    }
 }

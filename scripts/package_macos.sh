@@ -16,6 +16,10 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/bin"
 
 cp target/release/retrovid "$APP_DIR/Contents/MacOS/retrovid"
+# 开源字体许可证随包分发（OFL 合规）
+mkdir -p "$APP_DIR/Contents/Resources/licenses"
+cp assets/fonts/OFL.txt "$APP_DIR/Contents/Resources/licenses/" 2>/dev/null || true
+cp NOTICE "$APP_DIR/Contents/Resources/licenses/" 2>/dev/null || true
 # 捆绑 ffmpeg/ffprobe（开发者需先下载静态构建到 bin/）
 if [ -f bin/ffmpeg ] && [ -f bin/ffprobe ]; then
     cp bin/ffmpeg bin/ffprobe "$APP_DIR/Contents/Resources/bin/"

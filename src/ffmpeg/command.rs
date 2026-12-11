@@ -1,4 +1,4 @@
-use crate::input3d::{Input3DFormat, Output3DFormat};
+use crate::input3d::Input3DFormat;
 use crate::presets::Preset;
 use crate::subtitles::sbs_ass::{escape_filter_path, AssStyleSpec};
 use crate::subtitles::{SubtitleOptions, SubtitleSource};
@@ -315,6 +315,7 @@ fn parse_bitrate_kbps(br: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input3d::Output3DFormat;
     use crate::subtitles::SubtitleMode;
     use crate::presets::PresetRegistry;
 

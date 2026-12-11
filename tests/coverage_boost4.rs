@@ -33,7 +33,7 @@ macro_rules! new_harness {
     }};
 }
 
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 
 /// 点击第一个 ComboBox role 节点，返回是否点到
 fn click_first_combo(harness: &Harness<'_, (AppState, Option<ui::test_dialog::TestDialogState>)>) -> bool {

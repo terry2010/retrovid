@@ -20,3 +20,4 @@ Avatar*/
 *.srt
 *.png
 !.github/**/*.png
+!assets/*.png

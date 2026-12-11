@@ -114,3 +114,6 @@ if __name__ == '__main__':
     # 直接编译 icns（默认输出到仓库 assets/）
     out = sys.argv[1] if len(sys.argv) > 1 else 'assets/icon.icns'
     build_iconset('/tmp/icondesign/icon_v2.png', out)
+    # 同步产出 eframe with_icon 用 256px PNG（带 alpha squircle——运行态系统不再套蒙版）
+    final.resize((256, 256), Image.LANCZOS).save('assets/icon.png')
+    print('assets/icon.png (256, eframe with_icon 用)')

@@ -21,11 +21,16 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Dock/窗口图标（v0.4.2 修复）：eframe 无自定义图标时会用自带默认图标
+    // （黑色八角风车）并 setApplicationIconImage 覆盖 bundle icns——必须 with_icon 提供
+    let icon_data = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("内嵌图标解码");
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 780.0])
             .with_min_inner_size([940.0, 600.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(icon_data),
         ..Default::default()
     };
     eframe::run_native(
@@ -34,3 +39,4 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| Ok(Box::new(RetroVidApp::new(cc)))),
     )
 }
+

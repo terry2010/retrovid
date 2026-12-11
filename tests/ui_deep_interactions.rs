@@ -259,3 +259,89 @@ fn progress_parser_edge_cases() {
     assert!((calc_progress(1_000_000, 2_000_000) - 0.5).abs() < 0.01);
     assert!(calc_eta(0, 0, 0.0).is_none() || calc_eta(0, 0, 0.0).is_some());
 }
+
+/// 核心回归：测试弹窗非零 seek+外挂字幕——真实转换输出的像素级烧录验证
+/// （用户报告"测试转换结果视频没有内嵌硬字幕"的对应修复）
+#[test]
+fn test_dialog_conversion_burns_subtitles_at_nonzero_seek() {
+    let Some(mut app) = app_with_real_job() else { return };
+    // 外挂字幕：事件 3.0-4.0s（hsbs.mkv 时长 4s——seek+5s 会钳到 3s，平移后事件落在输出 0-1s）
+    let dir = std::env::temp_dir().join("rv_dlg_sub_test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let srt = dir.join("dlg.srt");
+    std::fs::write(&srt, "1\n00:00:03,000 --> 00:00:04,000\nBurnCheck\n\n").unwrap();
+    {
+        let job = app.queue.jobs.first_mut().unwrap();
+        job.subtitles.source = SubtitleSource::External(srt.clone());
+        job.subtitles.mode = SubtitleMode::Burn;
+    }
+    let id = app.queue.jobs[0].id;
+    let dialog = ui::test_dialog::TestDialogState::new(id);
+    let mut harness = new_harness!(
+        |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
+            dlg.ui(ui, app);
+        },
+        (app, dialog)
+    );
+    harness.set_size(egui::vec2(900.0, 1000.0));
+    harness.run_steps(3);
+    use egui_kittest::kittest::Queryable;
+    // 点 +5s 制造非零 seek（4s 片钳制到 3s）
+    {
+        let hit = harness.get_all_by_label_contains("5s").next();
+        if let Some(skip) = hit {
+            skip.click();
+        }
+    }
+    harness.run_steps(2);
+    // 开始转换
+    harness.get_all_by_label_contains("Start Test Conversion").next().expect("按钮").click();
+    for _ in 0..100 {
+        harness.step();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if harness.state().1.output_file.is_some() {
+            break;
+        }
+    }
+    let output = harness.state().1.output_file.clone();
+    assert!(output.is_some(), "转换应产出文件");
+    let out = output.unwrap();
+    assert!(out.exists());
+
+    // 像素级验证：ffmpeg 解出首帧底部应有烧录字幕的白像素
+    let bins = retrovid::ffmpeg::locate(None).expect("ffmpeg");
+    let frame = dir.join("frame0.png");
+    let status = std::process::Command::new(&bins.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i", &out.to_string_lossy(),
+               "-frames:v", "1", &frame.to_string_lossy()])
+        .output().unwrap();
+    assert!(status.status.success(), "解帧失败: {}", String::from_utf8_lossy(&status.stderr));
+    // 用 ffmpeg 提取底部区域亮度统计替代图像库——简单可靠：转 rawvideo 后数亮像素
+    let raw = dir.join("frame0.raw");
+    std::process::Command::new(&bins.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i", &out.to_string_lossy(),
+               "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", &raw.to_string_lossy()])
+        .output().unwrap();
+    let data = std::fs::read(&raw).unwrap();
+    // 从 ffprobe 知输出 800x240 单眼 400x240——取底部 30% 区域统计亮像素
+    // gray 格式每像素 1 字节，按行优先
+    // 尺寸从输出帧大小推算
+    let total = data.len();
+    if total > 0 {
+        // 宽需已知——ffprobe 获取
+        let probe = std::process::Command::new(&bins.ffprobe)
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                   "-of", "csv=p=0", &out.to_string_lossy()])
+            .output().unwrap();
+        let dims = String::from_utf8_lossy(&probe.stdout);
+        let mut it = dims.trim().split(',');
+        let w: usize = it.next().unwrap_or("0").parse().unwrap_or(0);
+        let h: usize = it.next().unwrap_or("0").parse().unwrap_or(0);
+        assert!(w > 0 && h > 0, "probe dims: {dims}");
+        let bottom_start = w * h * 7 / 10;
+        let bottom = &data[bottom_start..];
+        let bright = bottom.iter().filter(|&&b| b > 200).count();
+        let ratio = bright as f64 / bottom.len() as f64;
+        assert!(ratio > 0.005, "底部应有烧录字幕亮像素（>0.5%），实际 {:.3}%——字幕未烧入", ratio * 100.0);
+    }
+}

@@ -95,10 +95,9 @@ impl TestDialogState {
         };
     }
 
-    /// 主渲染：返回 false 表示应关闭
-    pub fn show(&mut self, ctx: &egui::Context, state: &mut AppState) -> bool {
-        let mut open = true;
-
+    /// 主渲染：把内容直接渲染进宿主 ui（独立 viewport 窗口或测试容器）。
+    /// 返回 false 表示应关闭（job 被移除）。
+    pub fn ui(&mut self, ui: &mut egui::Ui, state: &mut AppState) -> bool {
         // 消费转换事件（先收集再处理，规避借用冲突）
         let mut events = Vec::new();
         if let Some(rx) = &self.event_rx {
@@ -123,7 +122,7 @@ impl TestDialogState {
         }
 
         let Some(job) = state.queue.get(self.job_id).cloned() else {
-            return false; // job 被移除 → 关闭弹窗
+            return false; // job 被移除 → 关闭窗口
         };
 
         // 首次打开：初始化布局 + 源预览
@@ -134,70 +133,63 @@ impl TestDialogState {
         }
 
         // 更新纹理
-        self.update_textures(ctx);
+        self.update_textures(ui.ctx());
 
         let job_for_params = job.clone();
-        egui::Window::new("🧪 测试转换")
-            .id(egui::Id::unique("test_dialog"))
-            .default_size([720.0, 860.0])
-            .open(&mut open)
-            .show(ctx, |ui| {
-                // 标题参数行
-                ui.horizontal(|ui| {
-                    ui.strong(crate::ui::queue_panel::truncate_name(&job_for_params.file_name(), 24));
-                    let probe = state.probes.get(&self.job_id);
-                    if let Some(p) = probe {
-                        ui.small(human_duration(p.duration_secs));
-                    }
-                    ui.separator();
-                    let preset_name = state.registry.get(&job_for_params.preset_id)
-                        .map(|p| p.meta.name.clone()).unwrap_or(job_for_params.preset_id.clone());
-                    ui.small(format!("参数: [{preset_name}] {}", job_for_params.subtitles.mode.label()));
-                    let track_label = job_for_params.audio_track.map(|t| format!("音轨{}", t + 1)).unwrap_or("音轨1".into());
-                    ui.small(format!("🔊{track_label}"));
-                    ui.small("↑ 跟随主窗口");
-                    if ui.small_button("⇅ 布局").clicked() {
-                        self.layout = match self.layout {
-                            PreviewLayout::Vertical => PreviewLayout::Horizontal,
-                            PreviewLayout::Horizontal => PreviewLayout::Vertical,
-                        };
-                        self.layout_manual = true;
-                    }
-                });
-                ui.separator();
-
-                // 预览区：按布局排布
-                match self.layout {
-                    PreviewLayout::Vertical => {
-                        self.show_source_preview(ui, state, &job_for_params);
-                        ui.separator();
-                        self.show_output_preview(ui);
-                    }
-                    PreviewLayout::Horizontal => {
-                        ui.columns(2, |cols| {
-                            self.show_source_preview(&mut cols[0], state, &job_for_params);
-                            self.show_output_preview(&mut cols[1]);
-                        });
-                    }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            // 标题参数行
+            ui.horizontal(|ui| {
+                ui.strong(crate::ui::queue_panel::truncate_name(&job_for_params.file_name(), 24));
+                let probe = state.probes.get(&self.job_id);
+                if let Some(p) = probe {
+                    ui.small(human_duration(p.duration_secs));
                 }
                 ui.separator();
-
-                // 测试区间控制
-                self.show_range_controls(ui, state);
-                ui.separator();
-
-                // 转换控制 + 进度
-                self.show_convert_controls(ui, state);
-                ui.separator();
-
-                // 底部操作
-                self.show_actions(ui);
+                let preset_name = state.registry.get(&job_for_params.preset_id)
+                    .map(|p| p.meta.name.clone()).unwrap_or(job_for_params.preset_id.clone());
+                ui.small(format!("参数: [{preset_name}] {}", job_for_params.subtitles.mode.label()));
+                let track_label = job_for_params.audio_track.map(|t| format!("音轨{}", t + 1)).unwrap_or("音轨1".into());
+                ui.small(format!("🔊{track_label}"));
+                ui.small("↑ 跟随主窗口");
+                if ui.small_button("⇅ 布局").clicked() {
+                    self.layout = match self.layout {
+                        PreviewLayout::Vertical => PreviewLayout::Horizontal,
+                        PreviewLayout::Horizontal => PreviewLayout::Vertical,
+                    };
+                    self.layout_manual = true;
+                }
             });
+            ui.separator();
 
-        if !open {
-            self.shutdown();
-        }
-        open
+            // 预览区：按布局排布
+            match self.layout {
+                PreviewLayout::Vertical => {
+                    self.show_source_preview(ui, state, &job_for_params);
+                    ui.separator();
+                    self.show_output_preview(ui);
+                }
+                PreviewLayout::Horizontal => {
+                    ui.columns(2, |cols| {
+                        self.show_source_preview(&mut cols[0], state, &job_for_params);
+                        self.show_output_preview(&mut cols[1]);
+                    });
+                }
+            }
+            ui.separator();
+
+            // 测试区间控制
+            self.show_range_controls(ui, state);
+            ui.separator();
+
+            // 转换控制 + 进度
+            self.show_convert_controls(ui, state);
+            ui.separator();
+
+            // 底部操作
+            self.show_actions(ui);
+        });
+
+        true
     }
 
     fn open_source_preview(&mut self, state: &AppState) {

@@ -120,8 +120,7 @@ fn detail_test_dialog_opens() {
         |ui: &mut egui::Ui, (app, td): &mut (AppState, Option<ui::test_dialog::TestDialogState>)| {
             ui::detail::show(ui, app, td);
             if let Some(d) = td.as_mut() {
-                let ctx = ui.ctx().clone();
-                d.show(&ctx, app);
+                d.ui(ui, app);
             }
         },
         state_pair

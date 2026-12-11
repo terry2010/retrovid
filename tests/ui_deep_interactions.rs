@@ -105,8 +105,7 @@ fn test_dialog_real_conversion_cycle() {
     let dialog = ui::test_dialog::TestDialogState::new(id);
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
-            let ctx = ui.ctx().clone();
-            dlg.show(&ctx, app);
+            dlg.ui(ui, app);
         },
         (app, dialog)
     );

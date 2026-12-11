@@ -37,8 +37,7 @@ fn test_dialog_preview_controls() {
     let dialog = ui::test_dialog::TestDialogState::new(id);
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
-            let ctx = ui.ctx().clone();
-            dlg.show(&ctx, app);
+            dlg.ui(ui, app);
         },
         (app, dialog)
     );
@@ -67,8 +66,7 @@ fn test_dialog_duration_radios() {
     let dialog = ui::test_dialog::TestDialogState::new(id);
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
-            let ctx = ui.ctx().clone();
-            dlg.show(&ctx, app);
+            dlg.ui(ui, app);
         },
         (app, dialog)
     );
@@ -100,8 +98,7 @@ fn test_dialog_cancel_during_conversion() {
     let dialog = ui::test_dialog::TestDialogState::new(id);
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
-            let ctx = ui.ctx().clone();
-            dlg.show(&ctx, app);
+            dlg.ui(ui, app);
         },
         (app, dialog)
     );

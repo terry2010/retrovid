@@ -197,8 +197,7 @@ fn test_dialog_opens_and_renders() {
     let dialog = ui::test_dialog::TestDialogState::new(job_id);
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
-            let ctx = ui.ctx().clone();
-            dlg.show(&ctx, app);
+            dlg.ui(ui, app);
         },
         (app, dialog),
     );
@@ -218,8 +217,7 @@ fn test_dialog_layout_toggle() {
     let dialog = ui::test_dialog::TestDialogState::new(job_id);
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
-            let ctx = ui.ctx().clone();
-            dlg.show(&ctx, app);
+            dlg.ui(ui, app);
         },
         (app, dialog),
     );

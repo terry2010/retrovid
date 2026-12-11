@@ -76,11 +76,31 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
     // 6. 中央队列
     queue_panel::show(ui, state);
 
-    // 7. 测试转换弹窗（非模态）
-    if let Some(dialog) = test_dialog.as_mut() {
-        let keep_open = dialog.show(&ctx, state);
-        if !keep_open {
-            *test_dialog = None;
+    // 7. 测试转换——独立 OS 窗口（viewport），非模态：主窗口参数随时可调
+    if test_dialog.is_some() {
+        let mut close = false;
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("test_conversion_window"),
+            egui::ViewportBuilder::default()
+                .with_title("测试转换")
+                .with_inner_size([760.0, 920.0])
+                .with_min_inner_size([520.0, 640.0]),
+            |ui, _class| {
+                let vctx = ui.ctx().clone();
+                if vctx.input(|i| i.viewport().close_requested()) {
+                    close = true;
+                }
+                if let Some(dialog) = test_dialog.as_mut() {
+                    if !dialog.ui(ui, state) {
+                        close = true; // job 被移除等情况
+                    }
+                }
+                // 预览/进度活跃时持续重绘本视口
+                vctx.request_repaint_after(std::time::Duration::from_millis(66));
+            },
+        );
+        if close {
+            *test_dialog = None; // Drop 自动 shutdown 播放器/转换线程
         }
     }
 

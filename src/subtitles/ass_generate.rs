@@ -52,8 +52,8 @@ fn prepare_events(src: &Path, seek_secs: Option<f64>) -> anyhow::Result<Vec<Subt
     }
     // seek 时间轴平移：-ss 输入 seek 使输出视频时间戳从 0 起，
     // 字幕事件须同步前移，否则试转/测试弹窗里字幕永不出现
-    if let Some(seek) = seek_secs {
-        if seek > 0.0 {
+    if let Some(seek) = seek_secs
+        && seek > 0.0 {
             let shift_ms = (seek * 1000.0) as i64;
             events = events
                 .into_iter()
@@ -73,7 +73,6 @@ fn prepare_events(src: &Path, seek_secs: Option<f64>) -> anyhow::Result<Vec<Subt
                 return Err(anyhow!("seek 区间内无字幕事件"));
             }
         }
-    }
     Ok(events)
 }
 
@@ -208,11 +207,10 @@ pub fn parse_ass_dialogues(text: &str) -> anyhow::Result<Vec<SubtitleEvent>> {
             format_fields = fmt.split(',').map(|s| s.trim().to_lowercase()).collect();
             continue;
         }
-        if let Some(dialogue) = trimmed.strip_prefix("Dialogue:") {
-            if let Some(ev) = parse_dialogue_line(dialogue, &format_fields) {
+        if let Some(dialogue) = trimmed.strip_prefix("Dialogue:")
+            && let Some(ev) = parse_dialogue_line(dialogue, &format_fields) {
                 events.push(ev);
             }
-        }
     }
     Ok(events)
 }
@@ -254,7 +252,7 @@ pub fn parse_ass_time(ts: &str) -> Option<u64> {
     let h: u64 = segs[0].trim().parse().ok()?;
     let m: u64 = segs[1].trim().parse().ok()?;
     let s: u64 = segs[2].trim().parse().ok()?;
-    Some(h * 3600_000 + m * 60_000 + s * 1000 + cs * 10)
+    Some(h * 3_600_000 + m * 60_000 + s * 1_000 + cs * 10)
 }
 
 /// 剥离 ASS 覆盖标签 {\pos(100,200)} 等
@@ -281,12 +279,32 @@ pub fn preset_name_tag(preset_id: &str) -> String {
 }
 
 /// 派生输出文件名（不含扩展名）：自定义优先，否则 输入stem.预设tag（#10）
-pub fn output_stem_for(job: &Job, preset: &Preset) -> String {
-    if let Some(custom) = &job.output_name {
-        if !custom.trim().is_empty() {
-            return custom.trim().to_string();
-        }
+/// 用户自定义输出名消毒——防路径穿越+非法字符（v0.5.0 审计）
+pub fn sanitize_output_stem(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | '\0'..='\x1f' => '_',
+            other => other,
+        })
+        .collect();
+    // .. 压平（防目录逃逸——分隔符已死但有边角：".."本身）
+    while out.contains("..") {
+        out = out.replace("..", "_");
     }
+    // 前导点剥除（Unix 隐藏文件语义——用户不预期输出隐藏文件）
+    let out = out.trim_start_matches('.').to_string();
+    if out.is_empty() { "output".into() } else { out }
+}
+
+pub fn output_stem_for(job: &Job, preset: &Preset) -> String {
+    if let Some(custom) = &job.output_name
+        && !custom.trim().is_empty() {
+            // v0.5.0 审计修复：用户输入直接拼路径——`/`、`\`、`..` 成分会逃逸
+            // 输出目录（路径穿越）。macOS 用户尤其容易误输斜杠（Finder 文件名
+            // 显示语义）。消毒：分隔符/控制字符→下划线，.. 压平，前导点剥除
+            return sanitize_output_stem(custom.trim());
+        }
     let stem = job.input.file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "output".into());
@@ -326,6 +344,24 @@ Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
 "#;
 
     #[test]
+    fn sanitize_output_stem_blocks_traversal() {
+        // v0.5.0 审计回归：安全不变量——输出不含分隔符、不以前导点开头、非空
+        for evil in ["../evil", "a/b\\c", "..", "...hidden", "../../etc/passwd", "a\x00b"] {
+            let out = sanitize_output_stem(evil);
+            assert!(!out.contains('/'), "{evil:?} → {out:?} 含斜杠");
+            assert!(!out.contains('\\'), "{evil:?} → {out:?} 含反斜杠");
+            assert!(!out.starts_with('.'), "{evil:?} → {out:?} 前导点");
+            assert!(!out.contains(".."), "{evil:?} → {out:?} 残留双点");
+            assert!(!out.is_empty(), "{evil:?} → 空");
+        }
+        // 正常名不受损
+        assert_eq!(sanitize_output_stem("正常文件名"), "正常文件名");
+        assert_eq!(sanitize_output_stem("movie.2024"), "movie.2024");
+        assert_eq!(sanitize_output_stem("a b-c_d"), "a b-c_d");
+        assert_eq!(sanitize_output_stem(""), "output");
+    }
+
+    #[test]
     fn parse_ass_events() {
         let events = parse_ass_dialogues(SAMPLE_ASS).unwrap();
         assert_eq!(events.len(), 2);
@@ -340,7 +376,7 @@ Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
     #[test]
     fn ass_time_parsing() {
         assert_eq!(parse_ass_time("0:00:01.00"), Some(1000));
-        assert_eq!(parse_ass_time("1:23:45.67"), Some(5025_670));
+        assert_eq!(parse_ass_time("1:23:45.67"), Some(5_025_670));
         assert_eq!(parse_ass_time("bad"), None);
     }
 

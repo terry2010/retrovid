@@ -44,6 +44,14 @@ pub fn is_video_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// probe 工作线程 → UI 事件（v0.5.0 审计修复——probe/3D识别原本在 UI 线程
+/// 同步执行：ffprobe 30-80ms+抽帧识别 100-300ms/文件，批量拖入冻结 UI 数秒）
+#[derive(Debug)]
+pub struct ProbeEvent {
+    pub id: u64,
+    pub result: Result<(ProbeResult, Option<crate::input3d::Input3DFormat>), String>,
+}
+
 /// 应用状态机——全部逻辑在此，UI 仅渲染+转发（§13.0 架构约束）
 pub struct AppState {
     pub queue: JobQueue,
@@ -66,6 +74,14 @@ pub struct AppState {
     task_tx: Sender<ConversionTask>,
     event_rx: Receiver<JobEvent>,
     cancel_flag: Arc<AtomicBool>,
+    probe_tx: Sender<(u64, PathBuf)>,
+    probe_rx: Receiver<ProbeEvent>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppState {
@@ -102,6 +118,29 @@ impl AppState {
             });
         }
 
+        // probe 工作线程（v0.5.0——UI 线程零阻塞；顺序消费，磁盘本来也并行不了多少）
+        let (probe_tx, probe_work_rx) = mpsc::channel::<(u64, PathBuf)>();
+        let (probe_result_tx, probe_rx) = mpsc::channel::<ProbeEvent>();
+        if let Some(b) = &bins {
+            let bins = b.clone();
+            std::thread::spawn(move || {
+                let converter = Converter::new(bins);
+                while let Ok((id, path)) = probe_work_rx.recv() {
+                    let result = converter
+                        .probe(&path)
+                        .map(|pr| {
+                            let detected = converter.detect_input3d(&path, &pr);
+                            (pr, detected)
+                        })
+                        .map_err(|e| e.to_string());
+                    // 接收端（UI）销毁即退出
+                    if probe_result_tx.send(ProbeEvent { id, result }).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
         Self {
             queue: JobQueue::new(),
             registry,
@@ -119,6 +158,8 @@ impl AppState {
             task_tx,
             event_rx,
             cancel_flag,
+            probe_tx,
+            probe_rx,
         }
     }
 
@@ -185,15 +226,14 @@ impl AppState {
                 // 单个：选中或最新（允许覆盖替换）
                 self.selected.or_else(|| self.queue.jobs.last().map(|j| j.id))
             });
-        if let Some(id) = target {
-            if let Some(job) = self.queue.get_mut(id) {
+        if let Some(id) = target
+            && let Some(job) = self.queue.get_mut(id) {
                 job.subtitles.source = crate::subtitles::SubtitleSource::External(sub.clone());
                 let lang = self.lang();
                 let name = sub.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 self.log(crate::i18n::trf(lang, "Subtitle attached: {}", &[&name]));
                 return;
             }
-        }
         // 4. 无目标——入 pending 队列
         self.pending_subtitles.push_back(sub);
     }
@@ -209,30 +249,14 @@ impl AppState {
             }
             let id = self.queue.add(path.clone(), &default_preset);
             added += 1;
-            // probe + 3D 识别
-            if let Some(bins) = &self.bins {
-                let converter = Converter::new(bins.clone());
-                match converter.probe(&path) {
-                    Ok(pr) => {
-                        let duration_us = (pr.duration_secs * 1e6) as u64;
-                        if let Some(job) = self.queue.get_mut(id) {
-                            job.duration_us = duration_us;
-                            // Auto 模式执行三层识别
-                            if matches!(job.input3d, crate::input3d::Input3DFormat::Auto) {
-                                job.detected3d = converter.detect_input3d(&path, &pr);
-                            }
-                        }
-                        self.probes.insert(id, pr);
-                    }
-                    Err(e) => {
-                        self.log(crate::i18n::trf(self.lang(), "Probe failed {}: {}", &[&path.display().to_string(), &e.to_string()]));
-                        if let Some(job) = self.queue.get_mut(id) {
-                            job.status = JobStatus::Failed;
-                            job.error = Some(format!("ffprobe 失败: {e}"));
-                        }
-                    }
+            // v0.5.0：probe+3D 识别异步化——ffprobe+抽帧识别每文件 100-400ms，
+            // 同步执行批量拖入冻结 UI。入队即返，结果经 handle_probe_events 回填
+            if self.bins.is_some()
+                && self.probe_tx.send((id, path.clone())).is_err() {
+                    // probe 线程不可用（极端：ffmpeg 缺失）——保持未 probe 态，
+                    // start_job 的同步兜底会再试
+                    tracing::warn!("probe 线程不可用");
                 }
-            }
             self.log(crate::i18n::trf(self.lang(), "Added: {}", &[&path.display().to_string()]));
         }
         if added > 0 && self.selected.is_none() {
@@ -246,16 +270,29 @@ impl AppState {
     pub fn build_task(&self, job_id: u64) -> Option<ConversionTask> {
         let job = self.queue.get(job_id)?.clone();
         let mut preset = self.registry.get(&job.preset_id)?.clone();
+        // v0.5.0：异步 probe 竞态兜底——用户可能在 probe 完成前点转换
+        // （probe 通常 <400ms，但慢盘/大文件不保证）。缺失时同步补探一次，
+        // 保证零尺寸预设/61% 试转起点的输入数据完整
+        let fallback_probe;
+        let probe_ref = match self.probes.get(&job_id) {
+            Some(pr) => Some(pr),
+            None => {
+                fallback_probe = self.bins.as_ref()
+                    .and_then(|b| Converter::new(b.clone()).probe(&job.input).ok());
+                fallback_probe.as_ref()
+            }
+        };
         // 3d-convert 类预设 width/height=0=跟随源尺寸——单点解析：probe 尺寸回填，
         // 下游（命令构建/ASS 布局/预览比例）全部自动正确
-        if preset.video.width == 0 || preset.video.height == 0 {
-            if let Some(pr) = self.probes.get(&job_id) {
+        if (preset.video.width == 0 || preset.video.height == 0)
+            && let Some(pr) = probe_ref {
                 if preset.video.width == 0 { preset.video.width = pr.width.max(2); }
                 if preset.video.height == 0 { preset.video.height = pr.height.max(2); }
             }
-        }
         let output = dedupe_output_path(&output_path_for(&job, &preset, &self.settings.output_dir));
-        let work_dir = std::env::temp_dir().join("retrovid-subs");
+        // v0.5.0 审计修复：pid 隔离——两个 RetroVid 实例 job id 都从 1 起，
+        // 共享目录会互相覆盖 burn_1.ass（字幕串台/烧录损坏）
+        let work_dir = std::env::temp_dir().join(format!("retrovid-subs-{}", std::process::id()));
         let spec = ConvertSpec {
             input: job.input.clone(),
             output: output.clone(),
@@ -268,7 +305,7 @@ impl AppState {
             // 完整转换不受影响的条件：job.seek_secs 目前仅测试弹窗显式定位才为 Some
             seek_secs: job.seek_secs.or_else(|| {
                 job.demo_secs.and_then(|demo| {
-                    self.probes.get(&job_id).map(|pr| {
+                    probe_ref.map(|pr| {
                         let max_start = (pr.duration_secs - demo as f64 - 1.0).max(0.0);
                         (pr.duration_secs * 0.61).clamp(0.0, max_start)
                     })
@@ -292,11 +329,10 @@ impl AppState {
             .collect();
         let mut dispatched = 0;
         for id in queued_ids {
-            if let Some(task) = self.build_task(id) {
-                if self.task_tx.send(task).is_ok() {
+            if let Some(task) = self.build_task(id)
+                && self.task_tx.send(task).is_ok() {
                     dispatched += 1;
                 }
-            }
         }
         if dispatched > 0 {
             self.log(crate::i18n::trf(self.lang(), "Dispatched {} task(s)", &[&dispatched]));
@@ -313,8 +349,8 @@ impl AppState {
             job.progress = 0.0;
             job.error = None;
         }
-        if let Some(task) = self.build_task(id) {
-            if self.task_tx.send(task).is_ok() {
+        if let Some(task) = self.build_task(id)
+            && self.task_tx.send(task).is_ok() {
                 let lang = self.lang();
                 let kind = if let Some(s) = demo_secs {
                     crate::i18n::trf(lang, "test {}s", &[&s])
@@ -324,7 +360,6 @@ impl AppState {
                 let name = self.queue.get(id).map(|j| j.file_name()).unwrap_or_default();
                 self.log(crate::i18n::trf(lang, "Dispatched {}: {}", &[&kind, &name]));
             }
-        }
     }
 
     pub fn cancel_running(&mut self) {
@@ -332,9 +367,42 @@ impl AppState {
         self.log(crate::i18n::tr(self.lang(), "Cancel requested").to_string());
     }
 
+    /// 排水 probe 结果（v0.5.0 异步 probe 回填）。返回是否有变更
+    pub fn handle_probe_events(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(ev) = self.probe_rx.try_recv() {
+            changed = true;
+            match ev.result {
+                Ok((pr, detected)) => {
+                    let duration_us = (pr.duration_secs * 1e6) as u64;
+                    if let Some(job) = self.queue.get_mut(ev.id) {
+                        job.duration_us = duration_us;
+                        if matches!(job.input3d, crate::input3d::Input3DFormat::Auto) {
+                            job.detected3d = detected;
+                        }
+                    }
+                    self.probes.insert(ev.id, pr);
+                }
+                Err(e) => {
+                    // 任务可能已被移除——静默丢弃即可。先取输入路径再改状态，
+                    // 避免 queue.get_mut 与 self.log 的借用冲突
+                    let input_name = self.queue.get(ev.id).map(|j| j.input.display().to_string());
+                    if let Some(job) = self.queue.get_mut(ev.id) {
+                        job.status = JobStatus::Failed;
+                        job.error = Some(format!("ffprobe 失败: {e}"));
+                    }
+                    if let Some(name) = input_name {
+                        self.log(crate::i18n::trf(self.lang(), "Probe failed {}: {}", &[&name, &e]));
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// 处理 worker 事件，更新队列状态。返回是否有变更
     pub fn handle_events(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.handle_probe_events();
         while let Ok(ev) = self.event_rx.try_recv() {
             changed = true;
             match ev {
@@ -476,11 +544,12 @@ fn worker_loop(
                 let _ = tx.send(JobEvent::Failed { id, error: e.to_string() });
             }
         }
-        // 3. 清理字幕临时文件
-        if let Ok(p) = converter.prepare_subtitles(&task.job.input, &task.job, &task.preset, &task.work_dir) {
-            // 重新准备只为拿路径太低效；直接在下方按规则清理
-            drop(p);
-        }
+        // v0.5.0 审计修复：取消标志消费后复位——原实现标志残留导致队列后续
+        // 任务全部级联取消（点一次 Cancel 整批死）。"取消"语义=仅当前任务；
+        // 想全停可再点——每次按键精确杀一个
+        cancel.store(false, Ordering::Relaxed);
+        // 3. 清理字幕临时文件（v0.5.0 审计：删掉了"重新 prepare 只为 drop"的
+        // 荒谬块——它对大文件会白白再做一遍内嵌轨抽取+ASS 生成）
         for f in [task.work_dir.join(format!("burn_{}.ass", task.job.id)),
                   task.work_dir.join(format!("mux_{}.ass", task.job.id)),
                   task.work_dir.join(format!("extracted_{}.srt", task.job.id))] {

@@ -11,18 +11,27 @@ fn app_with_real_job() -> Option<AppState> {
     if !asset.exists() {
         return None;
     }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov3-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
+    // v0.5.0 异步 probe——等回填再返回，否则下游 probes.get_mut 全落空
+    if let Some(job) = app.queue.jobs.first() {
+        let id = job.id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.probes.contains_key(&id) && std::time::Instant::now() < deadline {
+            app.handle_events();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     Some(app)
 }
 
 macro_rules! new_harness {
     ($closure:expr, $state:expr) => {{
-        let mut h = Harness::builder()
+        let h = Harness::builder()
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui_state($closure, $state);
@@ -238,7 +247,7 @@ fn binary_version_smoke() {
 
 #[test]
 fn topbar_output_dir_button_renders() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(
@@ -255,7 +264,7 @@ fn topbar_output_dir_button_renders() {
 
 #[test]
 fn settings_close_button() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.show_settings = true;
@@ -315,7 +324,7 @@ fn queue_panel_renders_failed_state() {
 
 #[test]
 fn queue_panel_empty_state() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(
@@ -394,7 +403,7 @@ fn detail_embedded_subtitle_source() {
 
 #[test]
 fn detail_no_video_shows_hint() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(

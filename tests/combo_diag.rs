@@ -7,7 +7,7 @@ use retrovid::ui;
 use std::path::PathBuf;
 
 fn mk_app() -> AppState {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into();
     let mut job = Job::new(1, PathBuf::from("/tmp/demo.hsbs.mkv"), "3ds-sbs".into());

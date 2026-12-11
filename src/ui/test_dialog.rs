@@ -276,11 +276,10 @@ impl TestDialogState {
                         .animate(true),
                 );
             }
-            if let Some(err) = &self.error.clone() {
-                if self.phase == TestPhase::Failed {
+            if let Some(err) = &self.error.clone()
+                && self.phase == TestPhase::Failed {
                     ui.colored_label(egui::Color32::RED, crate::ui::queue_panel::truncate_name(err, 100));
                 }
-            }
 
             // 底部操作一排：左侧成品操作，最右开始转换（#7）
             self.show_actions(ui, state);
@@ -304,10 +303,10 @@ impl TestDialogState {
         // 预览字幕：有字幕源即烧（mux 模式也近似预览最终效果）；
         // -copyts 保留原始时间轴 → ASS 用未平移的原始事件（job.seek_secs 置 None）
         self.preview_ass = None;
-        if job.subtitles.has_subtitles() {
-            if let Some(preset) = state.registry.get(&job.preset_id).cloned() {
-                if let Some(src_file) = self.ensure_subtitle_source_file(state, job) {
-                    let ass = std::env::temp_dir().join("retrovid_test").join(format!("preview_burn_{}.ass", self.job_id));
+        if job.subtitles.has_subtitles()
+            && let Some(preset) = state.registry.get(&job.preset_id).cloned()
+                && let Some(src_file) = self.ensure_subtitle_source_file(state, job) {
+                    let ass = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id())).join(format!("preview_burn_{}.ass", self.job_id));
                     let mut j = job.clone();
                     j.seek_secs = None; // 预览必须原始时间轴
                     // #6：预览 ASS 按源视频几何生成（输出几何的 ASS 在源帧上 aspect 失真——满屏大字/换行失控）
@@ -315,8 +314,6 @@ impl TestDialogState {
                         self.preview_ass = Some(ass);
                     }
                 }
-            }
-        }
         self.sub_signature = Self::sub_signature(job);
 
         let _ = self.src_player.open_with_subtitles(
@@ -343,7 +340,7 @@ impl TestDialogState {
             SubtitleSource::External(p) => Some(p.clone()),
             SubtitleSource::Embedded { track } => {
                 let bins = state.bins.as_ref()?;
-                let out = std::env::temp_dir().join("retrovid_test").join(format!("preview_ext_{}_{}.srt", self.job_id, track));
+                let out = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id())).join(format!("preview_ext_{}_{}.srt", self.job_id, track));
                 if out.exists() {
                     return Some(out);
                 }
@@ -412,11 +409,10 @@ impl TestDialogState {
     /// 成品当前播放位置（#5）——输出时长=duration_secs，循环回绕
     fn out_play_pos(&self) -> f64 {
         let mut pos = self.out_pos_base;
-        if let Some(since) = self.out_playing_since {
-            if self.out_player.is_playing() {
+        if let Some(since) = self.out_playing_since
+            && self.out_player.is_playing() {
                 pos += since.elapsed().as_secs_f64();
             }
-        }
         if self.duration_secs > 0.5 {
             pos %= self.duration_secs;
         }
@@ -426,11 +422,10 @@ impl TestDialogState {
     /// 当前源播放位置（源时间轴秒，近似——stream_loop 循环会回绕）
     fn play_pos(&self, duration: f64) -> f64 {
         let mut pos = self.pos_base;
-        if let Some(since) = self.playing_since {
-            if self.src_player.is_playing() {
+        if let Some(since) = self.playing_since
+            && self.src_player.is_playing() {
                 pos += since.elapsed().as_secs_f64();
             }
-        }
         if duration > 1.0 {
             pos %= duration;
         }
@@ -551,8 +546,8 @@ impl TestDialogState {
         if resp.drag_started() {
             self.scrubbing = true;
         }
-        if resp.clicked() || resp.dragged() {
-            if let Some(p) = resp.interact_pointer_pos() {
+        if (resp.clicked() || resp.dragged())
+            && let Some(p) = resp.interact_pointer_pos() {
                 pos = (((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64) * dur;
                 self.pos_base = pos;
                 self.playing_since = if self.src_player.is_playing() { Some(std::time::Instant::now()) } else { None };
@@ -560,7 +555,6 @@ impl TestDialogState {
                 self.seek_secs = pos.clamp(0.0, (duration - 1.0).max(0.0));
                 resp.mark_changed();
             }
-        }
         if resp.drag_stopped() {
             self.scrubbing = false;
             if let Some(p) = resp.interact_pointer_pos() {
@@ -831,8 +825,8 @@ impl TestDialogState {
     fn show_actions(&mut self, ui: &mut egui::Ui, state: &AppState) {
         ui.horizontal(|ui| {
             let done = self.phase == TestPhase::Done && self.output_file.is_some();
-            if ui.add_enabled(done, egui::Button::new(icon_text(icons::SAVING, t!(self.lang, "Save test clip as…")))).clicked() {
-                if let Some(src) = &self.output_file {
+            if ui.add_enabled(done, egui::Button::new(icon_text(icons::SAVING, t!(self.lang, "Save test clip as…")))).clicked()
+                && let Some(src) = &self.output_file {
                     let default_name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or("test.mkv".into());
                     if let Some(dest) = rfd::FileDialog::new().set_file_name(&default_name).save_file() {
                         match std::fs::copy(src, &dest) {
@@ -841,14 +835,11 @@ impl TestDialogState {
                         }
                     }
                 }
-            }
-            if ui.add_enabled(done, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(self.lang, "Show output")))).clicked() {
-                if let Some(src) = &self.output_file {
-                    if let Some(parent) = src.parent() {
+            if ui.add_enabled(done, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(self.lang, "Show output")))).clicked()
+                && let Some(src) = &self.output_file
+                    && let Some(parent) = src.parent() {
                         let _ = std::process::Command::new("open").arg(parent).spawn();
                     }
-                }
-            }
             if ui.add_enabled(done, egui::Button::new(icon_text(icons::RETEST, t!(self.lang, "Re-test")))).clicked() {
                 self.phase = TestPhase::Idle;
                 self.out_player.stop();
@@ -862,11 +853,10 @@ impl TestDialogState {
                 if primary_button_enabled(ui, !converting, icon_text(icons::PLAY, t!(state.lang(), "Start Test Conversion"))).clicked() {
                     self.start_conversion(state);
                 }
-                if converting {
-                    if ui.button(icon_text(icons::STOP, t!(state.lang(), "Cancel"))).clicked() {
+                if converting
+                    && ui.button(icon_text(icons::STOP, t!(state.lang(), "Cancel"))).clicked() {
                         self.cancel.store(true, Ordering::Relaxed);
                     }
-                }
             });
         });
     }
@@ -899,19 +889,18 @@ impl TestDialogState {
         if let Some(prev) = &self.output_file {
             let _ = std::fs::remove_file(prev);
         }
-        let out_dir = std::env::temp_dir().join("retrovid_test");
+        let out_dir = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&out_dir);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let output = out_dir.join(format!("preview_{}_{}_{}.{}", preset.meta.id, self.job_id, nanos, preset.container.extension));
 
         // 3d-convert 类零尺寸预设：解析为源 probe 尺寸（与 build_task 同款单点逻辑）
         let mut preset = preset.clone();
-        if preset.video.width == 0 || preset.video.height == 0 {
-            if let Some(pr) = state.probes.get(&self.job_id) {
+        if (preset.video.width == 0 || preset.video.height == 0)
+            && let Some(pr) = state.probes.get(&self.job_id) {
                 if preset.video.width == 0 { preset.video.width = pr.width.max(2); }
                 if preset.video.height == 0 { preset.video.height = pr.height.max(2); }
             }
-        }
         let spec = ConvertSpec {
             input: job.input.clone(),
             output: output.clone(),
@@ -930,7 +919,7 @@ impl TestDialogState {
         let (tx, rx) = mpsc::channel::<TestEvent>();
         self.event_rx = Some(rx);
         let cancel = self.cancel.clone();
-        let work_dir = std::env::temp_dir().join("retrovid_test");
+        let work_dir = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id()));
         let lang_copy = self.lang;
 
         std::thread::spawn(move || {

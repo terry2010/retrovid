@@ -8,7 +8,9 @@ use std::path::PathBuf;
 
 /// 字幕源
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum SubtitleSource {
+    #[default]
     None,
     /// 内嵌字幕轨（0 = 第一条字幕轨）
     Embedded { track: u32 },
@@ -16,16 +18,13 @@ pub enum SubtitleSource {
     External(PathBuf),
 }
 
-impl Default for SubtitleSource {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 /// 字幕输出模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum SubtitleMode {
     /// 烧录进画面
+    #[default]
     Burn,
     /// 只封装字幕轨
     Mux,
@@ -33,11 +32,6 @@ pub enum SubtitleMode {
     BurnAndMux,
 }
 
-impl Default for SubtitleMode {
-    fn default() -> Self {
-        Self::Burn
-    }
-}
 
 impl SubtitleMode {
     pub const ALL: &'static [SubtitleMode] = &[Self::Burn, Self::Mux, Self::BurnAndMux];

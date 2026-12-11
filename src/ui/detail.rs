@@ -8,7 +8,6 @@ use crate::t;
 use crate::ui::queue_panel::truncate_name;
 use crate::ui::test_dialog::TestDialogState;
 use crate::ui::theme::{colors, dim_text, icon_text, icons, info_text, metrics, primary_button_enabled, semibold};
-use std::path::PathBuf;
 
 /// 展开态读写助手——按 job+section 存 egui 临时记忆
 fn expanded(ui: &egui::Ui, job_id: u64, section: &str) -> bool {
@@ -162,11 +161,10 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
             .show_ui(ui, |ui| {
                 for pid in state.registry.ids() {
                     let name = state.registry.get(&pid).map(|p| crate::i18n::localized_preset_name(lang, &p.meta.name)).unwrap_or(pid.clone());
-                    if ui.selectable_label(cur_preset == pid, &name).clicked() {
-                        if let Some(j) = state.queue.get_mut(id) {
+                    if ui.selectable_label(cur_preset == pid, &name).clicked()
+                        && let Some(j) = state.queue.get_mut(id) {
                             j.preset_id = pid;
                         }
-                    }
                 }
             });
     });
@@ -210,7 +208,12 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
                         let r = ui.add(egui::Label::new(egui::RichText::new(crate::ui::queue_panel::truncate_name(&label, 34)).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click()))
                             .on_hover_cursor(egui::CursorIcon::Text);
                         if r.clicked() {
-                            ui.ctx().data_mut(|d| d.insert_temp(edit_key, true));
+                            // v0.5.0 审计修复：进入编辑态时清掉上次会话的残留文本——
+                            // 否则重新打开显示的是陈旧输入而非当前文件名
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(edit_key, true);
+                                d.remove::<String>(egui::Id::unique(("outname_text", id)));
+                            });
                         }
                     }
                 });
@@ -267,17 +270,15 @@ fn show_audio_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &cr
             .width(ui.available_width() - 24.0)
             .selected_text(truncate_name(&cur_label, 28))
             .show_ui(ui, |ui| {
-                if ui.selectable_label(cur_track.is_none(), t!(lang, "Default (first track)")).clicked() {
-                    if let Some(j) = state.queue.get_mut(id) {
+                if ui.selectable_label(cur_track.is_none(), t!(lang, "Default (first track)")).clicked()
+                    && let Some(j) = state.queue.get_mut(id) {
                         j.audio_track = None;
                     }
-                }
                 for a in &p.audio_streams {
-                    if ui.selectable_label(cur_track == Some(a.index), a.label()).clicked() {
-                        if let Some(j) = state.queue.get_mut(id) {
+                    if ui.selectable_label(cur_track == Some(a.index), a.label()).clicked()
+                        && let Some(j) = state.queue.get_mut(id) {
                             j.audio_track = Some(a.index);
                         }
-                    }
                 }
             });
     });
@@ -313,11 +314,10 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
             .show_ui(ui, |ui| {
                 for fmt in Input3DFormat::ALL {
                     let label = if *fmt == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, fmt.label()).to_string() };
-                    if ui.selectable_label(cur3d == *fmt, label).clicked() {
-                        if let Some(j) = state.queue.get_mut(id) {
+                    if ui.selectable_label(cur3d == *fmt, label).clicked()
+                        && let Some(j) = state.queue.get_mut(id) {
                             j.input3d = *fmt;
                         }
-                    }
                 }
             });
         dim_text(ui, "→");
@@ -328,11 +328,10 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
             .show_ui(ui, |ui| {
                 for fmt in Output3DFormat::ALL {
                     let label = if *fmt == Output3DFormat::Auto { out_auto_label.clone() } else { crate::i18n::tr(lang, fmt.label()).to_string() };
-                    if ui.selectable_label(out_cur == *fmt, label).clicked() {
-                        if let Some(j) = state.queue.get_mut(id) {
+                    if ui.selectable_label(out_cur == *fmt, label).clicked()
+                        && let Some(j) = state.queue.get_mut(id) {
                             j.output3d = *fmt;
                         }
-                    }
                 }
             });
     });
@@ -368,38 +367,35 @@ fn show_subtitle_section(
             .width(ui.available_width() - 24.0)
             .selected_text(truncate_name(&source_label, 24))
             .show_ui(ui, |ui| {
-                if ui.selectable_label(matches!(job.subtitles.source, SubtitleSource::None), t!(lang, "None")).clicked() {
-                    if let Some(j) = state.queue.get_mut(id) {
+                if ui.selectable_label(matches!(job.subtitles.source, SubtitleSource::None), t!(lang, "None")).clicked()
+                    && let Some(j) = state.queue.get_mut(id) {
                         j.subtitles.source = SubtitleSource::None;
                     }
-                }
                 if let Some(p) = probe {
                     for st in &p.subtitle_streams {
                         let label = if st.is_image { format!("{}{}", st.label(), t!(lang, "image ⚠")) } else { st.label() };
                         let selected = matches!(&job.subtitles.source, SubtitleSource::Embedded { track } if *track == st.index);
-                        if ui.selectable_label(selected, trf(lang, "Embedded: {label}", &[&label])).clicked() {
-                            if let Some(j) = state.queue.get_mut(id) {
+                        if ui.selectable_label(selected, trf(lang, "Embedded: {label}", &[&label])).clicked()
+                            && let Some(j) = state.queue.get_mut(id) {
                                 j.subtitles.source = SubtitleSource::Embedded { track: st.index };
                             }
-                        }
                     }
                 }
                 // #3：字幕池——本次会话拖入/选择过的外挂字幕全部列出可选用
                 for pool_file in &state.external_subtitles {
                     let name = pool_file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     let selected = matches!(&job.subtitles.source, SubtitleSource::External(p) if p == pool_file);
-                    if ui.selectable_label(selected, trf(lang, "External: {}", &[&name])).clicked() {
-                        if let Some(j) = state.queue.get_mut(id) {
+                    if ui.selectable_label(selected, trf(lang, "External: {}", &[&name])).clicked()
+                        && let Some(j) = state.queue.get_mut(id) {
                             j.subtitles.source = SubtitleSource::External(pool_file.clone());
                         }
-                    }
                 }
-                if ui.selectable_label(false, t!(lang, "External file…")).clicked() {
-                    if let Some(f) = rfd::FileDialog::new()
+                if ui.selectable_label(false, t!(lang, "External file…")).clicked()
+                    && let Some(f) = rfd::FileDialog::new()
                         .add_filter(t!(lang, "Subtitles"), &["srt", "ass", "ssa"])
                         .pick_file()
                     {
-                        let pb = PathBuf::from(f);
+                        let pb = f;
                         if !state.external_subtitles.contains(&pb) {
                             state.external_subtitles.push(pb.clone());
                         }
@@ -407,7 +403,6 @@ fn show_subtitle_section(
                             j.subtitles.source = SubtitleSource::External(pb);
                         }
                     }
-                }
             });
     });
 
@@ -419,25 +414,21 @@ fn show_subtitle_section(
             .selected_text(crate::i18n::tr(lang, job.subtitles.mode.label()))
             .show_ui(ui, |ui| {
                 for mode in SubtitleMode::ALL {
-                    if ui.selectable_label(job.subtitles.mode == *mode, crate::i18n::tr(lang, mode.label())).clicked() {
-                        if let Some(j) = state.queue.get_mut(id) {
+                    if ui.selectable_label(job.subtitles.mode == *mode, crate::i18n::tr(lang, mode.label())).clicked()
+                        && let Some(j) = state.queue.get_mut(id) {
                             j.subtitles.mode = *mode;
                         }
-                    }
                 }
             });
     });
 
     // PGS 警告
-    if let SubtitleSource::Embedded { track } = &job.subtitles.source {
-        if let Some(p) = probe {
-            if let Some(st) = p.subtitle_streams.iter().find(|s| s.index == *track) {
-                if st.is_image {
+    if let SubtitleSource::Embedded { track } = &job.subtitles.source
+        && let Some(p) = probe
+            && let Some(st) = p.subtitle_streams.iter().find(|s| s.index == *track)
+                && st.is_image {
                     ui.label(egui::RichText::new(t!(lang, "PGS/VobSub image subtitles unsupported — use text subtitles")).size(metrics::FONT_SMALL).color(colors::warning()));
                 }
-            }
-        }
-    }
 
     // 样式（烧录或封装——v0.4.9 #3：软字幕轨也注入样式，不再是烧录专属）
     if (job.subtitles.mode.needs_burn() || job.subtitles.mode.needs_mux()) && !matches!(job.subtitles.source, SubtitleSource::None) {
@@ -449,18 +440,16 @@ fn show_subtitle_section(
             let preset_default = state.registry.get(&job.preset_id)
                 .map(|p| p.subtitle_spec().font_size).unwrap_or(32);
             let mut val = if size == 0 { preset_default } else { size };
-            if ui.add(egui::DragValue::new(&mut val).range(8..=120).max_decimals(0)).changed() {
-                if let Some(j) = state.queue.get_mut(id) {
+            if ui.add(egui::DragValue::new(&mut val).range(8..=120).max_decimals(0)).changed()
+                && let Some(j) = state.queue.get_mut(id) {
                     j.subtitles.font_size = Some(val);
                 }
-            }
             dim_text(ui, t!(lang, "Outline:"));
             let mut ow = job.subtitles.outline_width.unwrap_or(2.0);
-            if ui.add(egui::DragValue::new(&mut ow).range(0.0..=5.0).speed(0.1).max_decimals(1)).changed() {
-                if let Some(j) = state.queue.get_mut(id) {
+            if ui.add(egui::DragValue::new(&mut ow).range(0.0..=5.0).speed(0.1).max_decimals(1)).changed()
+                && let Some(j) = state.queue.get_mut(id) {
                     j.subtitles.outline_width = Some(ow);
                 }
-            }
         });
 
         // ——— 深度独立行（仅 SBS 预设+烧录相关——mux 软轨无双眼复制概念） ———
@@ -472,11 +461,10 @@ fn show_subtitle_section(
                 // 3DS 融合极限实测：眼宽 400px 下视差超 ~10px(2.5%) 多数人无法融合=重影。
                 // 硬上限 ±20 防不可用眼保健操；舒适区 ±8 内（光标悬浮提示）
                 if ui.add(egui::DragValue::new(&mut depth).range(-20..=20).max_decimals(0))
-                    .on_hover_text(t!(lang, "+ pop-out / - sink-in; comfort ±8, beyond ~10 most eyes can't fuse (double vision)")).changed() {
-                    if let Some(j) = state.queue.get_mut(id) {
+                    .on_hover_text(t!(lang, "+ pop-out / - sink-in; comfort ±8, beyond ~10 most eyes can't fuse (double vision)")).changed()
+                    && let Some(j) = state.queue.get_mut(id) {
                         j.subtitles.depth_px = Some(depth);
                     }
-                }
                 dim_text(ui, t!(lang, "Recommended 0~+4 (gentle pop-out, easy on eyes)"));
             });
         }
@@ -494,29 +482,25 @@ fn show_subtitle_section(
             ui.spacing_mut().item_spacing.x = 4.0;
             dim_text(ui, t!(lang, "Text color:"));
             let mut pc = ass_to_color32(&cur_primary);
-            if ui.color_edit_button_srgba(&mut pc).changed() {
-                if let Some(j) = state.queue.get_mut(id) {
+            if ui.color_edit_button_srgba(&mut pc).changed()
+                && let Some(j) = state.queue.get_mut(id) {
                     j.subtitles.primary_color = Some(color32_to_ass(pc));
                 }
-            }
             // hex 直输（egui 选择器无 hex 输入——用户实报要手输颜色值）
-            if let Some(newc) = hex_color_input(ui, egui::Id::unique(("hexp", id)), &cur_primary) {
-                if let Some(j) = state.queue.get_mut(id) {
+            if let Some(newc) = hex_color_input(ui, egui::Id::unique(("hexp", id)), &cur_primary)
+                && let Some(j) = state.queue.get_mut(id) {
                     j.subtitles.primary_color = Some(newc);
                 }
-            }
             dim_text(ui, t!(lang, "Outline color:"));
             let mut oc = ass_to_color32(&cur_outline);
-            if ui.color_edit_button_srgba(&mut oc).changed() {
-                if let Some(j) = state.queue.get_mut(id) {
+            if ui.color_edit_button_srgba(&mut oc).changed()
+                && let Some(j) = state.queue.get_mut(id) {
                     j.subtitles.outline_color = Some(color32_to_ass(oc));
                 }
-            }
-            if let Some(newc) = hex_color_input(ui, egui::Id::unique(("hexo", id)), &cur_outline) {
-                if let Some(j) = state.queue.get_mut(id) {
+            if let Some(newc) = hex_color_input(ui, egui::Id::unique(("hexo", id)), &cur_outline)
+                && let Some(j) = state.queue.get_mut(id) {
                     j.subtitles.outline_color = Some(newc);
                 }
-            }
         });
 
         // ——— 样式管理器行：下拉（内置+自定义+末项新建）+ 自定义激活时的编辑图标 ———
@@ -537,7 +521,7 @@ fn show_subtitle_section(
                 .selected_text(active_name.clone().unwrap_or_else(|| t!(lang, "Select…").to_string()))
                 .show_ui(ui, |ui| {
                     for st in &builtins {
-                        if ui.selectable_label(false, &st.name).clicked() {
+                        if ui.selectable_label(active_name.as_deref() == Some(st.name.as_str()), &st.name).clicked() {
                             if let Some(j) = state.queue.get_mut(id) {
                                 j.subtitles.primary_color = Some(st.primary_color.clone());
                                 j.subtitles.outline_color = Some(st.outline_color.clone());
@@ -546,7 +530,7 @@ fn show_subtitle_section(
                         }
                     }
                     for st in &customs {
-                        if ui.selectable_label(false, &st.name).clicked() {
+                        if ui.selectable_label(active_name.as_deref() == Some(st.name.as_str()), &st.name).clicked() {
                             if let Some(j) = state.queue.get_mut(id) {
                                 j.subtitles.primary_color = Some(st.primary_color.clone());
                                 j.subtitles.outline_color = Some(st.outline_color.clone());
@@ -567,9 +551,9 @@ fn show_subtitle_section(
                     }
                 });
             // 自定义样式激活时显示编辑图标（内置无编辑路径=不可改）
-            if active_is_custom {
-                if ui.small_button(t!(lang, "✎ Edit")).clicked() {
-                    if let Some(st) = state.settings.custom_subtitle_styles.iter().find(|s| Some(&s.name) == active_name.as_ref()) {
+            if active_is_custom
+                && ui.small_button(t!(lang, "✎ Edit")).clicked()
+                    && let Some(st) = state.settings.custom_subtitle_styles.iter().find(|s| Some(&s.name) == active_name.as_ref()) {
                         let st = st.clone();
                         ui.ctx().data_mut(|d| {
                             d.insert_temp(editor_key, true);
@@ -579,8 +563,6 @@ fn show_subtitle_section(
                             d.insert_temp(egui::Id::unique(("style_editor_outline", id)), st.outline_color.clone());
                         });
                     }
-                }
-            }
         });
 
         // ——— 编辑器区（新建/修改共用；修改态有删除） ———
@@ -653,8 +635,8 @@ fn show_subtitle_section(
                     }
                 }
                 // 删除：仅编辑已有样式时（#5——可修改和删除自己的配置）
-                if !target.is_empty() {
-                    if ui.small_button(t!(lang, "Delete")).clicked() {
+                if !target.is_empty()
+                    && ui.small_button(t!(lang, "Delete")).clicked() {
                         state.settings.custom_subtitle_styles.retain(|s| s.name != target);
                         let _ = state.settings.save();
                         // 先读后写——嵌套 data_mut 有重入死锁风险
@@ -666,7 +648,6 @@ fn show_subtitle_section(
                             d.insert_temp(editor_key, false);
                         });
                     }
-                }
                 if ui.small_button(t!(lang, "Cancel")).clicked() {
                     ui.ctx().data_mut(|d| d.insert_temp(editor_key, false));
                 }

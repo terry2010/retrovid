@@ -31,7 +31,7 @@ fn cancel_mid_conversion_deterministic() {
     let Some(asset) = long_asset() else { return };
     let out_dir = std::env::temp_dir().join(format!("rv-cancel-{}", std::process::id()));
     std::fs::create_dir_all(&out_dir).unwrap();
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.output_dir = out_dir.clone();
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
@@ -71,7 +71,7 @@ fn ffmpeg_failure_with_valid_input() {
     // 有效输入 + 无法完成的输出路径 → ffmpeg 必然非零退出——确定性覆盖失败分支
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     // 输出到不存在的深层路径，且父目录是文件——创建必然失败
     let blocker = std::env::temp_dir().join(format!("rv-blocker-{}", std::process::id()));
     std::fs::write(&blocker, b"i am a file").unwrap();
@@ -98,7 +98,7 @@ fn conversion_eta_progress_events() {
     let Some(asset) = long_asset() else { return; };
     let out_dir = std::env::temp_dir().join(format!("rv-eta-{}", std::process::id()));
     std::fs::create_dir_all(&out_dir).unwrap();
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.output_dir = out_dir;
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;

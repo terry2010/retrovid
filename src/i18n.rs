@@ -111,11 +111,10 @@ pub fn trf(lang: Lang, key: &'static str, args: &[&dyn std::fmt::Display]) -> St
     let mut out = template.to_string();
     for a in args {
         // 消费下一个占位符——支持 {} 与带格式 spec 的 {:.2} 等（spec 由调用方预先格式化）
-        if let Some(start) = out.find('{') {
-            if let Some(end) = out[start..].find('}') {
+        if let Some(start) = out.find('{')
+            && let Some(end) = out[start..].find('}') {
                 out.replace_range(start..start + end + 1, &a.to_string());
             }
-        }
     }
     out
 }
@@ -124,7 +123,7 @@ pub fn trf(lang: Lang, key: &'static str, args: &[&dyn std::fmt::Display]) -> St
 #[macro_export]
 macro_rules! t {
     ($lang:expr, $key:literal) => {
-        crate::i18n::tr($lang, $key)
+        $crate::i18n::tr($lang, $key)
     };
 }
 

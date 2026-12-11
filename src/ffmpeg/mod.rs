@@ -3,7 +3,7 @@ pub mod probe;
 pub mod progress;
 
 use anyhow::{anyhow, Context};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// ffmpeg/ffprobe 二进制定位：捆绑 → PATH → ffmpeg-sidecar 缓存
@@ -48,7 +48,17 @@ impl std::fmt::Display for BinSource {
     }
 }
 
-fn is_executable(p: &PathBuf) -> bool {
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.is_file()
+        && std::fs::metadata(p)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(p: &Path) -> bool {
     p.is_file()
 }
 
@@ -101,13 +111,13 @@ fn bundled_dir() -> Option<PathBuf> {
 
 pub fn locate(custom_path: Option<&str>) -> anyhow::Result<FFmpegBins> {
     // 0. 自定义路径
-    if let Some(cp) = custom_path {
-        if !cp.is_empty() {
+    if let Some(cp) = custom_path
+        && !cp.is_empty() {
             let ffmpeg = PathBuf::from(cp);
             if is_executable(&ffmpeg) {
                 let ffprobe = ffmpeg.parent()
                     .map(|d| d.join(exe_name("ffprobe")))
-                    .filter(is_executable)
+                    .filter(|p| is_executable(p))
                     .or_else(|| find_in_path("ffprobe"))
                     .unwrap_or_else(|| PathBuf::from(exe_name("ffprobe")));
                 let has_libass = detect_libass(&ffmpeg);
@@ -115,7 +125,6 @@ pub fn locate(custom_path: Option<&str>) -> anyhow::Result<FFmpegBins> {
             }
             tracing::warn!("自定义 ffmpeg 路径无效: {}", cp);
         }
-    }
     // 1. 捆绑
     if let Some(dir) = bundled_dir() {
         let ffmpeg = dir.join(exe_name("ffmpeg"));

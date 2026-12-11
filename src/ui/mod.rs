@@ -19,7 +19,7 @@ impl RetroVidApp {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         install_cjk_fonts(&_cc.egui_ctx);
         let state = AppState::new();
-        theme::install_theme(&_cc.egui_ctx, theme::ThemeMode::from_str(&state.settings.theme));
+        theme::install_theme(&_cc.egui_ctx, theme::ThemeMode::parse(&state.settings.theme));
         Self {
             state,
             test_dialog: None,
@@ -109,11 +109,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
                     .fill(crate::ui::theme::colors::bg_panel())
                     .inner_margin(egui::Margin::same(crate::ui::theme::metrics::SPACE_MD as i8))
                     .show(ui, |ui| {
-                        if let Some(dialog) = test_dialog.as_mut() {
-                            if !dialog.ui(ui, state) {
+                        if let Some(dialog) = test_dialog.as_mut()
+                            && !dialog.ui(ui, state) {
                                 close = true; // job 被移除等情况
                             }
-                        }
                     });
                 // 预览/进度活跃时持续重绘本视口
                 vctx.request_repaint_after(std::time::Duration::from_millis(66));

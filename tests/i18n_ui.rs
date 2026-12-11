@@ -6,7 +6,7 @@ use retrovid::ui;
 use std::path::PathBuf;
 
 fn app_with_job(lang: &str) -> AppState {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = lang.into();
     let id = app.queue.add(PathBuf::from("/tmp/demo.mkv"), "3ds-sbs");
     app.probes.insert(id, retrovid::ffmpeg::probe::ProbeResult {

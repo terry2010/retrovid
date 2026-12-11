@@ -10,11 +10,20 @@ fn app_with_real_job() -> Option<AppState> {
     if !asset.exists() {
         return None;
     }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov5-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
+    // v0.5.0 异步 probe——等回填再返回，否则下游 probes.get_mut 全落空
+    if let Some(job) = app.queue.jobs.first() {
+        let id = job.id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.probes.contains_key(&id) && std::time::Instant::now() < deadline {
+            app.handle_events();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     Some(app)
 }
 
@@ -36,7 +45,7 @@ use egui_kittest::kittest::Queryable;
 
 #[test]
 fn topbar_preset_combo_selects() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -66,7 +75,7 @@ fn topbar_preset_combo_selects() {
 
 #[test]
 fn topbar_long_output_dir_truncates() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.output_dir = PathBuf::from("/very/long/path/that/exceeds/thirtytwo/chars/definitely/output");
     let mut harness = new_harness!(
@@ -82,7 +91,7 @@ fn topbar_long_output_dir_truncates() {
 
 #[test]
 fn topbar_settings_button_opens() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -105,7 +114,7 @@ fn topbar_settings_button_opens() {
 
 #[test]
 fn settings_ffmpeg_mode_custom_shows_path_field() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.show_settings = true;
     app.settings.ffmpeg_mode = "custom".into();
@@ -121,7 +130,7 @@ fn settings_ffmpeg_mode_custom_shows_path_field() {
 
 #[test]
 fn settings_ffmpeg_mode_combo_select() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = new_harness!(
@@ -150,7 +159,7 @@ fn settings_ffmpeg_mode_combo_select() {
 
 #[test]
 fn settings_bins_error_display() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.show_settings = true;
     app.bins_error = Some("Test错误: ffmpeg 未找到".into());
@@ -251,7 +260,7 @@ fn ffmpeg_bins_display_sources() {
 
 #[test]
 fn app_add_nonexistent_file_graceful() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.add_files(vec![PathBuf::from("/nonexistent/video-xyz.mkv")]);
     // 探测失败路径覆盖——job 存在但无 probe 或标记失败
@@ -263,7 +272,7 @@ fn worker_embedded_subtitle_extraction_failure() {
     // 内嵌Subtitles轨不存在时抽取失败——走错误分支
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/standard.mkv");
     if !asset.exists() { return; }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("rv-embfail-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -311,7 +320,7 @@ fn detail_stereo_mode_display() {
 
 #[test]
 fn detail_no_probe_fallback() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.add_files(vec![PathBuf::from("/nonexistent/xyz.mkv")]);
     if app.queue.jobs.is_empty() { return; }

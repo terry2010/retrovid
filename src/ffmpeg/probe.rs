@@ -145,11 +145,10 @@ pub fn parse_probe_json(json: &str) -> anyhow::Result<ProbeResult> {
                         for sd in sides {
                             let is_stereo = sd.side_data_type.as_deref()
                                 .is_some_and(|t| t.to_lowercase().contains("stereo"));
-                            if is_stereo {
-                                if let Some(m) = sd.stereo_mode.clone().or(sd.type_field.clone()) {
+                            if is_stereo
+                                && let Some(m) = sd.stereo_mode.clone().or(sd.type_field.clone()) {
                                     result.stereo_mode = Some(m);
                                 }
-                            }
                         }
                     }
                 }

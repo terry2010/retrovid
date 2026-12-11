@@ -12,12 +12,21 @@ fn app_with_real_job() -> Option<AppState> {
     if !asset.exists() {
         return None;
     }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-ui-deep-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
+    // v0.5.0 异步 probe——等回填再返回，否则下游 probes.get_mut 全落空
+    if let Some(job) = app.queue.jobs.first() {
+        let id = job.id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.probes.contains_key(&id) && std::time::Instant::now() < deadline {
+            app.handle_events();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     Some(app)
 }
 
@@ -97,7 +106,7 @@ fn detail_buttons_trigger_conversion() {
     use egui_kittest::kittest::Queryable;
     harness.get_all_by_label_contains("Test 10s").next().expect("按钮存在").click();
     harness.run_steps(2);
-    let status = harness.state().queue.get(id).unwrap().status.clone();
+    let status = harness.state().queue.get(id).unwrap().status;
     assert!(matches!(status, JobStatus::Queued | JobStatus::Running), "试转派发: {status:?}");
 }
 
@@ -177,7 +186,7 @@ fn queue_remove_and_clear_buttons() {
 
 #[test]
 fn settings_checkbox_toggle() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.show_settings = true;
@@ -196,7 +205,7 @@ fn settings_checkbox_toggle() {
 
 #[test]
 fn topbar_preset_combo_interaction() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let mut harness = new_harness!(

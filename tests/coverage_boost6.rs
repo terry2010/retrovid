@@ -2,19 +2,27 @@
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::ui;
-use std::path::PathBuf;
 
 fn app_with_real_job() -> Option<AppState> {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() {
         return None;
     }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov6-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
+    // v0.5.0 异步 probe——等回填再返回，否则下游 probes.get_mut 全落空
+    if let Some(job) = app.queue.jobs.first() {
+        let id = job.id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.probes.contains_key(&id) && std::time::Instant::now() < deadline {
+            app.handle_events();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     Some(app)
 }
 
@@ -171,7 +179,7 @@ fn worker_ffmpeg_failure_cleans_part_file() {
     let out_dir = dir.join("out");
     std::fs::create_dir_all(&out_dir).unwrap();
 
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = out_dir.clone();
@@ -202,13 +210,6 @@ fn locate_custom_without_ffprobe_pair() {
     let bins = retrovid::ffmpeg::locate(None).unwrap();
     let lone = dir.join("ffmpeg");
     std::fs::copy(&bins.ffmpeg, &lone).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&lone).unwrap().permissions();
-        perms.set_readonly(false);
-        std::fs::set_permissions(&lone, perms).unwrap();
-    }
     let result = retrovid::ffmpeg::locate(Some(lone.to_str().unwrap()));
     assert!(result.is_ok(), "孤立自定义 ffmpeg 仍可定位（ffprobe 走 PATH fallback）");
 }

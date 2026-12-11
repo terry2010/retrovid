@@ -13,17 +13,6 @@ pub enum JobStatus {
 }
 
 impl JobStatus {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Queued => "排队中",
-            Self::Running => "转换中",
-            Self::Paused => "已暂停",
-            Self::Done => "已完成",
-            Self::Failed => "失败",
-            Self::Cancelled => "已取消",
-        }
-    }
-
     pub fn is_active(&self) -> bool {
         matches!(self, Self::Queued | Self::Running)
     }
@@ -235,11 +224,4 @@ mod tests {
         assert_eq!(job.effective_input3d(), Input3DFormat::Ou);
     }
 
-    #[test]
-    fn job_labels() {
-        assert_eq!(JobStatus::Running.label(), "转换中");
-        let job = Job::new(1, PathBuf::from("/path/to/电影 file.mkv"), "psp".into());
-        assert_eq!(job.file_name(), "电影 file.mkv");
-        assert!(!job.is_demo());
-    }
 }

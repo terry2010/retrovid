@@ -59,6 +59,7 @@ impl PreviewPlayer {
     }
 
     /// 带字幕烧录的打开——`burn_ass` 为布局感知 ASS（按原始时间轴，配合 -copyts）
+    #[allow(clippy::too_many_arguments)] // 媒体管线装配参数成组出现，结构体重构收益低于可读性损失
     pub fn open_with_subtitles(
         &mut self,
         bins: &FFmpegBins,

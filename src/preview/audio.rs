@@ -209,8 +209,10 @@ impl AudioPipe {
         if let Some(p) = self.player.take() {
             p.stop();
         }
+        // v0.5.0 审计修复：同 video——kill 后必须 wait 收割，否则僵尸累积
         if let Ok(mut c) = self.child.lock() {
             let _ = c.kill();
+            let _ = c.wait();
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();

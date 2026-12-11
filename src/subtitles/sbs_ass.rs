@@ -114,8 +114,9 @@ fn dialogue_margins(layout: AssLayout, margin_v: u32) -> Vec<(i32, i32, i32)> {
 
 /// ASS 文本转义：花括号等特殊字符
 fn escape_ass_text(text: &str) -> String {
-    // ASS 中 {} 是覆盖标签定界符；字幕文本中的字面花括号需替换
-    text.replace('{', "（").replace('}', "）")
+    // ASS 中 {} 是覆盖标签定界符——字面花括号须替换否则被 libass 吞作标签。
+    // 用全角花括号（U+FF5B/FF5D）——视觉与原字符几乎一致，保真度最高的通行做法
+    text.replace('{', "｛").replace('}', "｝")
 }
 
 /// libass force_style 字符串（注入用户样式覆盖）

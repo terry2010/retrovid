@@ -16,7 +16,7 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    pub fn from_str(s: &str) -> Self {
+    pub fn parse(s: &str) -> Self {
         match s {
             "light" => Self::Light,
             _ => Self::Dark,

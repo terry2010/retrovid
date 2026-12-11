@@ -168,6 +168,23 @@ fn make_spec(preset_id: &str, input: &Path, output: &Path, input3d: Input3DForma
 fn run_ffmpeg(spec: &ConvertSpec) -> bool {
     let args = build_args(spec);
     let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    // v0.5.0：复制生产 cwd 语义——burn 滤镜引用裸文件名（worker.rs 注释），
+    // 须以 ASS 所在目录为工作目录 spawn，否则滤镜找不到文件
+    if spec.burn_ass_file.is_some()
+        && let Some(dir) = spec.burn_ass_file.as_ref().unwrap().parent() {
+            let out = Command::new(&bins().ffmpeg)
+                .args(&arg_refs)
+                .current_dir(dir)
+                .output()
+                .expect("spawn ffmpeg");
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                for line in stderr.lines().rev().take(6) {
+                    eprintln!("  {line}");
+                }
+            }
+            return out.status.success();
+        }
     ff(&arg_refs)
 }
 
@@ -537,6 +554,36 @@ fn e2e_gbk_subtitle_transcoding() {
     generate_for_job(&dir.join("ext_gbk.srt"), &job, &preset, &ass_path).expect("GBK ASS 生成成功");
     let text = std::fs::read_to_string(&ass_path).unwrap();
     assert!(text.contains("中文字幕编码"), "GBK 必须正确转码为 UTF-8 中文: {}", &text[..text.len().min(800)]);
+}
+
+#[test]
+fn e2e_burn_in_hostile_path() {
+    // v0.5.0 审计修复回归：work 目录含撇号/逗号/空格时烧录必须成功——
+    // filtergraph 转义在 ffmpeg lexer 层无解，裸文件名+cwd 是唯一可靠路径
+    ensure_assets();
+    let nasty = std::env::temp_dir().join(format!("rv hostile 'test, dir {}", std::process::id()));
+    std::fs::create_dir_all(&nasty).unwrap();
+    let ass = nasty.join("burn_99.ass");
+    let events = vec![retrovid::subtitles::srt::SubtitleEvent {
+        start_ms: 0, end_ms: 3500, lines: vec!["恶劣路径测试".into()],
+    }];
+    let ass_text = retrovid::subtitles::sbs_ass::generate_ass(
+        &events,
+        retrovid::subtitles::sbs_ass::AssLayout::Flat { width: 480, height: 272 },
+        &retrovid::subtitles::sbs_ass::AssStyleSpec::default(),
+    );
+    std::fs::write(&ass, ass_text).unwrap();
+    let output = nasty.join("out.mp4");
+    let input = assets_dir().join("hsbs.mkv");
+    let mut spec = make_spec("psp", &input, &output, retrovid::input3d::Input3DFormat::Flat2D);
+    spec.subtitles.mode = retrovid::subtitles::SubtitleMode::Burn;
+    spec.subtitles.source = retrovid::subtitles::SubtitleSource::External(nasty.join("ext's, file.srt"));
+    spec.burn_ass_file = Some(ass);
+    assert!(run_ffmpeg(&spec), "恶劣路径烧录必须成功");
+    assert!(output.exists(), "输出文件必须生成");
+    let meta = probe_out(&output);
+    assert!(meta.width > 0, "输出必须可探测且有视频流");
+    let _ = std::fs::remove_dir_all(&nasty);
 }
 
 #[test]

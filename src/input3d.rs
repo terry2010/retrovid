@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 
 /// 3D 输入格式（§4.4）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum Input3DFormat {
+    #[default]
     Auto,
     /// 普通平面视频（非 3D——显式纠正错误检测）
     Flat2D,
@@ -25,11 +27,6 @@ pub enum Input3DFormat {
     InterleaveCols,
 }
 
-impl Default for Input3DFormat {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
 
 impl Input3DFormat {
     pub const ALL: &'static [Input3DFormat] = &[
@@ -397,8 +394,10 @@ mod tests {
 
 /// 3D 输出格式（#4——用户可覆盖，Auto=按预设推导）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default)]
 pub enum Output3DFormat {
     /// 预设默认：requires_sbs→Sbs，否则→Mono2D
+    #[default]
     Auto,
     /// 全宽左右并列（3DS topos 标准）
     Sbs,
@@ -420,11 +419,6 @@ pub enum Output3DFormat {
     InterleaveRows,
 }
 
-impl Default for Output3DFormat {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
 
 impl Output3DFormat {
     pub const ALL: &'static [Output3DFormat] = &[

@@ -11,12 +11,21 @@ fn app_with_real_job() -> Option<AppState> {
     if !asset.exists() {
         return None;
     }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov4-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
+    // v0.5.0 异步 probe——等回填再返回，否则下游 probes.get_mut 全落空
+    if let Some(job) = app.queue.jobs.first() {
+        let id = job.id;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.probes.contains_key(&id) && std::time::Instant::now() < deadline {
+            app.handle_events();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
     Some(app)
 }
 
@@ -36,7 +45,8 @@ use egui_kittest::kittest::Queryable;
 
 /// 点击第一个 ComboBox role 节点，返回是否点到
 fn click_first_combo(harness: &Harness<'_, (AppState, Option<ui::test_dialog::TestDialogState>)>) -> bool {
-    let hit = {
+    
+    {
         let nodes: Vec<_> = harness.query_all_by_role(egui::accesskit::Role::ComboBox).collect();
         if let Some(n) = nodes.first() {
             n.click();
@@ -44,8 +54,7 @@ fn click_first_combo(harness: &Harness<'_, (AppState, Option<ui::test_dialog::Te
         } else {
             false
         }
-    };
-    hit
+    }
 }
 
 #[test]
@@ -338,7 +347,7 @@ fn worker_output_exists_triggers_dedupe_rename() {
     std::fs::write(&existing, b"fake").unwrap();
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.settings.output_dir = out_dir;
@@ -363,7 +372,7 @@ fn worker_output_exists_triggers_dedupe_rename() {
 fn app_probe_cache_reuse() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.add_files(vec![asset.clone()]);
@@ -375,7 +384,7 @@ fn app_probe_cache_reuse() {
 
 #[test]
 fn app_status_summary_variants() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let s1 = app.status_summary();

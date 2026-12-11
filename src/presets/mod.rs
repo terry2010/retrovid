@@ -220,6 +220,11 @@ pub fn user_preset_dir() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
+    // v0.5.0 审计：显式覆盖优先——测试隔离必须，否则 harness 测试会读写
+    // 真实用户配置 ~/.config/retrovid（污染自定义样式/语言设置）
+    if let Some(ov) = std::env::var_os("RETROVID_CONFIG_DIR") {
+        return PathBuf::from(ov);
+    }
     #[cfg(target_os = "windows")]
     {
         if let Some(appdata) = std::env::var_os("APPDATA") {

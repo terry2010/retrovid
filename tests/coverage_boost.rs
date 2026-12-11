@@ -23,8 +23,10 @@ fn settings_ffmpeg_modes() {
 
 #[test]
 fn settings_custom_path_persist() {
-    let mut s = Settings::default();
-    s.ffmpeg_custom_path = "/opt/custom/ffmpeg".into();
+    let s = Settings {
+        ffmpeg_custom_path: "/opt/custom/ffmpeg".into(),
+        ..Default::default()
+    };
     let toml_str = toml::to_string(&s).unwrap();
     let parsed: Settings = toml::from_str(&toml_str).unwrap();
     assert_eq!(parsed.ffmpeg_custom_path, "/opt/custom/ffmpeg");
@@ -115,7 +117,7 @@ fn ffmpeg_bins_clone_and_debug() {
 
 #[test]
 fn app_clear_finished_logic() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     let id1 = app.queue.add(PathBuf::from("/a.mkv"), "3ds-sbs");
     let id2 = app.queue.add(PathBuf::from("/b.mkv"), "psp");
     if let Some(j) = app.queue.get_mut(id1) {
@@ -131,7 +133,7 @@ fn app_clear_finished_logic() {
 
 #[test]
 fn app_remove_running_rejected() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     let id = app.queue.add(PathBuf::from("/a.mkv"), "3ds-sbs");
     if let Some(j) = app.queue.get_mut(id) {
         j.status = JobStatus::Running;
@@ -144,7 +146,7 @@ fn app_remove_running_rejected() {
 
 #[test]
 fn app_log_ring_buffer() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     for i in 0..600 {
         app.log(format!("消息{i}"));
     }

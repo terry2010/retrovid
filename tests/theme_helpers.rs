@@ -1,6 +1,5 @@
 //! theme 设计系统辅助函数的渲染覆盖——每个 helper 都在 harness 里真实渲染
 use egui_kittest::Harness;
-use retrovid::app::AppState;
 use retrovid::ui;
 use retrovid::ui::theme::*;
 
@@ -62,9 +61,11 @@ fn theme_colors_and_metrics_constants() {
     let _ = colors::text_dim();
     let _ = metrics::FONT_MICRO;
     let _ = metrics::ROUNDING_CARD;
-    assert!(metrics::FONT_HEADING > metrics::FONT_BODY);
-    assert!(metrics::FONT_BODY > metrics::FONT_SMALL);
-    assert!(metrics::FONT_SMALL > metrics::FONT_MICRO);
+    const {
+        assert!(metrics::FONT_HEADING > metrics::FONT_BODY);
+        assert!(metrics::FONT_BODY > metrics::FONT_SMALL);
+        assert!(metrics::FONT_SMALL > metrics::FONT_MICRO);
+    }
 }
 
 #[test]

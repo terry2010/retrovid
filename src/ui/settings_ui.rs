@@ -31,7 +31,7 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
             // —— 主题 ——
             section_label(ui, t!(lang, "Theme:"));
             {
-                let mut cur = ThemeMode::from_str(&state.settings.theme);
+                let mut cur = ThemeMode::parse(&state.settings.theme);
                 let opts = [
                     (ThemeMode::Dark, crate::i18n::tr(lang, "Dark")),
                     (ThemeMode::Light, crate::i18n::tr(lang, "Light")),
@@ -86,12 +86,11 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
             ui.horizontal(|ui| {
                 dim_text(ui, t!(lang, "Output directory:"));
                 ui.monospace(egui::RichText::new(state.settings.output_dir.to_string_lossy().to_string()).size(metrics::FONT_SMALL));
-                if ui.button("…").clicked() {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                if ui.button("…").clicked()
+                    && let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         state.settings.output_dir = dir;
                         let _ = state.settings.save();
                     }
-                }
             });
             ui.add_space(metrics::SPACE_SM);
             ui.separator();

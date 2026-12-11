@@ -50,7 +50,7 @@ fn sample_probe() -> ProbeResult {
 }
 
 fn app_with_job() -> AppState {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     let id = app.queue.add(PathBuf::from("/tmp/TestVideos.mkv"), "3ds-sbs");
     if let Some(j) = app.queue.get_mut(id) {
@@ -68,7 +68,7 @@ fn fonts<State>(h: &mut Harness<'_, State>) {
 
 #[test]
 fn topbar_renders_and_settings_toggle() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -91,7 +91,7 @@ fn topbar_renders_and_settings_toggle() {
 
 #[test]
 fn queue_empty_state() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -238,7 +238,7 @@ fn test_dialog_layout_toggle() {
 
 #[test]
 fn settings_window_render() {
-    let mut app = AppState::new();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(

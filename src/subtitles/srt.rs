@@ -19,9 +19,9 @@ impl SubtitleEvent {
 pub fn parse_srt(input: &str) -> Result<Vec<SubtitleEvent>> {
     let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
     let mut events = Vec::new();
-    let mut blocks = normalized.split("\n\n");
+    let blocks = normalized.split("\n\n");
 
-    while let Some(block) = blocks.next() {
+    for block in blocks {
         let block = block.trim();
         if block.is_empty() {
             continue;
@@ -37,7 +37,7 @@ pub fn parse_srt(input: &str) -> Result<Vec<SubtitleEvent>> {
         let Some((start, end)) = parse_time_line(time_line) else {
             continue; // 跳过无法解析的块
         };
-        let text_lines: Vec<String> = lines.map(|l| strip_tags(l)).collect();
+        let text_lines: Vec<String> = lines.map(strip_tags).collect();
         if !text_lines.is_empty() {
             events.push(SubtitleEvent { start_ms: start, end_ms: end, lines: text_lines });
         }
@@ -52,7 +52,7 @@ fn parse_time_line(line: &str) -> Option<(u64, u64)> {
     let (start, end) = line.split_once("-->")?;
     let start = parse_timestamp(start.trim())?;
     // end 可能带位置参数 "00:00:02,000 X1:10 X2:20"
-    let end_part = end.trim().split_whitespace().next()?;
+    let end_part = end.split_whitespace().next()?;
     let end = parse_timestamp(end_part)?;
     Some((start, end))
 }
@@ -70,7 +70,7 @@ pub fn parse_timestamp(ts: &str) -> Option<u64> {
     let h: u64 = hms_parts[0].parse().ok()?;
     let m: u64 = hms_parts[1].parse().ok()?;
     let s: u64 = hms_parts[2].parse().ok()?;
-    Some(h * 3600_000 + m * 60_000 + s * 1000 + ms)
+    Some(h * 3_600_000 + m * 60_000 + s * 1_000 + ms)
 }
 
 /// 毫秒 → ASS 时间格式 "H:MM:SS.cc"（厘秒）

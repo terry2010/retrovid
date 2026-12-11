@@ -39,12 +39,11 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
     ];
 
     // -ss 必须在 -i 前（输入寻址，快速）
-    if let Some(ss) = spec.seek_secs {
-        if ss > 0.0 {
+    if let Some(ss) = spec.seek_secs
+        && ss > 0.0 {
             args.push("-ss".into());
             args.push(format!("{:.3}", ss));
         }
-    }
     args.push("-i".into());
     args.push(spec.input.to_string_lossy().to_string());
 
@@ -78,8 +77,14 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
     // —— 视频映射（#4：输入格式×输出格式矩阵）——
     let subs_suffix = if burn_active {
         // 样式已烘焙进生成的 ASS，无需 force_style（规避 filtergraph 转义地狱）
-        let path = escape_filter_path(&spec.burn_ass_file.as_ref().unwrap().to_string_lossy());
-        format!(",subtitles='{}'", path)
+        // v0.5.0 审计修复：filtergraph 引号内撇号必然终结引号（ffmpeg  lexer 层
+        // 无解——实证 V1~V10 矩阵全灭），含撇号/逗号的路径永远无法可靠转义。
+        // 解法：只传裸文件名（burn_<u64>.ass 字符集 [a-z0-9_.] 天然安全），
+        // spawn 时 current_dir 设为 ASS 所在目录——路径根本不进入 filtergraph
+        let ass = spec.burn_ass_file.as_ref().unwrap();
+        let bare = ass.file_name().map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| escape_filter_path(&ass.to_string_lossy()));
+        format!(",subtitles='{}'", escape_filter_path(&bare))
     } else {
         String::new()
     };
@@ -149,8 +154,10 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
         args.push("0:v:0".into());
         let mut vf = v.vf.clone().unwrap_or_default();
         if burn_active {
-            let path = escape_filter_path(&spec.burn_ass_file.as_ref().unwrap().to_string_lossy());
-            let sub_filter = format!("subtitles='{}'", path);
+            let ass = spec.burn_ass_file.as_ref().unwrap();
+            let bare = ass.file_name().map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| escape_filter_path(&ass.to_string_lossy()));
+            let sub_filter = format!("subtitles='{}'", escape_filter_path(&bare));
             vf = if vf.is_empty() { sub_filter } else { format!("{vf},{sub_filter}") };
         }
         if !vf.is_empty() {
@@ -215,18 +222,16 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
         args.push("-b:v".into());
         args.push(br.clone());
     }
-    if let Some(profile) = &v.profile {
-        if v.codec == "libx264" || v.codec == "libx265" {
+    if let Some(profile) = &v.profile
+        && (v.codec == "libx264" || v.codec == "libx265") {
             args.push("-profile:v".into());
             args.push(profile.clone());
         }
-    }
-    if let Some(level) = &v.level {
-        if v.codec == "libx264" || v.codec == "libx265" {
+    if let Some(level) = &v.level
+        && (v.codec == "libx264" || v.codec == "libx265") {
             args.push("-level".into());
             args.push(level.clone());
         }
-    }
     if let Some(pix) = &v.pix_fmt {
         args.push("-pix_fmt".into());
         args.push(pix.clone());
@@ -247,12 +252,11 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
         args.push("-colorspace".into());
         args.push(cs.clone());
     }
-    if let Some(xp) = &v.x264_params {
-        if v.codec == "libx264" {
+    if let Some(xp) = &v.x264_params
+        && v.codec == "libx264" {
             args.push("-x264-params".into());
             args.push(xp.clone());
         }
-    }
 
     // —— 音频编码参数 ——
     let a = &spec.preset.audio;
@@ -291,19 +295,29 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
 
     // —— 字幕轨编码（mux 模式）——
     if mux_embedded_track.is_some() || mux_external {
+        // v0.4.9 修正：编解码跟随**实际输入**——mux_ass_file 存在时输入恒为
+        // 生成的 ASS（无论原始源是 srt 还是内嵌）。旧逻辑按源扩展名选 srt 会把
+        // 样式化 ASS 转码回 srt——用户样式静默剥光，特性白做
+        let input_is_ass = spec.mux_ass_file.is_some();
         let sub_codec = match spec.preset.container.format.as_str() {
-            "mp4" => "mov_text",
-            "matroska" | "mkv" => match &spec.subtitles.source {
-                // MKV 保留原格式：ass 源用 ass，srt 源用 srt
-                SubtitleSource::External(p) => {
-                    match p.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).as_deref() {
-                        Some("ass") | Some("ssa") => "ass",
-                        _ => "srt",
+            "mp4" => "mov_text", // 容器天花板：mov_text 无样式承载力（已知限制）
+            "matroska" | "mkv" => {
+                if input_is_ass {
+                    "ass"
+                } else {
+                    match &spec.subtitles.source {
+                        // 无生成 ASS 的兜底路径（生成失败回退原始源）：保留原格式
+                        SubtitleSource::External(p) => {
+                            match p.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()).as_deref() {
+                                Some("ass") | Some("ssa") => "ass",
+                                _ => "srt",
+                            }
+                        }
+                        SubtitleSource::Embedded { .. } => "ass",
+                        SubtitleSource::None => "srt",
                     }
                 }
-                SubtitleSource::Embedded { .. } => "ass", // 内嵌统一转 ass 保留样式
-                SubtitleSource::None => "srt",
-            },
+            }
             _ => "srt",
         };
         args.push("-c:s".into());
@@ -533,11 +547,24 @@ mod tests {
         spec.burn_ass_file = Some(PathBuf::from("/tmp/gen.ass"));
         let args = build_args(&spec);
         let joined = args.join(" ");
-        assert!(joined.contains("subtitles='/tmp/gen.ass'"), "burn 滤镜注入: {joined}");
+        assert!(joined.contains("subtitles='gen.ass'"), "burn 滤镜注入（裸文件名——cwd 语义）: {joined}");
         // 样式烘焙进 ASS 文件，无 force_style（规避转义地狱）
         assert!(!joined.contains("force_style"), "样式已烘焙进 ASS，不用 force_style");
         // burn 模式排除内嵌字幕轨
         assert!(joined.contains("-map -0:s"));
+    }
+
+    #[test]
+    fn burn_filter_uses_bare_filename() {
+        // v0.5.0 审计修复：filtergraph 撇号转义无解（ffmpeg lexer 层），
+        // 滤镜只许引用裸文件名——任何目录成分泄漏都是回归
+        let mut spec = spec_for("3ds-2d");
+        spec.subtitles.source = SubtitleSource::External(PathBuf::from("/x.srt"));
+        spec.burn_ass_file = Some(PathBuf::from("/tmp/user's nasty dir, with comma/burn_7.ass"));
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("subtitles='burn_7.ass'"), "必须裸文件名: {joined}");
+        assert!(!joined.contains("nasty"), "目录成分不得进入 filtergraph: {joined}");
     }
 
     #[test]
@@ -580,6 +607,21 @@ mod tests {
     }
 
     #[test]
+    fn mux_ass_file_forces_ass_codec() {
+        // v0.4.9 审计修复：样式化 ASS 生成后，即使原始源是 srt，
+        // MKV 编解码也必须 ass——否则 ffmpeg 转码回 srt 剥光用户样式
+        let mut spec = spec_for("psvita");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.subtitles.mode = SubtitleMode::Mux;
+        spec.subtitles.source = SubtitleSource::External(PathBuf::from("/subs/ext.srt"));
+        spec.mux_ass_file = Some(PathBuf::from("/tmp/mux_style.ass"));
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("-c:s ass"), "生成 ASS 必须 ass 编解码保样式: {joined}");
+        assert!(!joined.contains("-c:s srt"), "不得回退 srt: {joined}");
+    }
+
+    #[test]
     fn mp4_mux_uses_mov_text() {
         let mut spec = spec_for("psp");
         spec.input3d = Input3DFormat::Sbs;
@@ -603,7 +645,7 @@ mod tests {
         spec.burn_ass_file = Some(PathBuf::from("/tmp/g.ass"));
         let args = build_args(&spec);
         let joined = args.join(" ");
-        assert!(joined.contains("subtitles='/tmp/g.ass'"), "烧录滤镜");
+        assert!(joined.contains("subtitles='g.ass'"), "烧录滤镜（裸文件名）");
         assert!(joined.contains("-map 0:s:1"), "同时封装轨");
     }
 

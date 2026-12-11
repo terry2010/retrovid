@@ -15,14 +15,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     semibold(icon_text(icons::QUEUE, t!(lang, "Conversion Queue")), metrics::FONT_HEADING),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(icon_text(icons::PLUS, t!(lang, "Add Files"))).clicked() {
-                        if let Some(files) = rfd::FileDialog::new()
+                    if ui.button(icon_text(icons::PLUS, t!(lang, "Add Files"))).clicked()
+                        && let Some(files) = rfd::FileDialog::new()
                             .add_filter(t!(lang, "Videos"), &["mp4", "mkv", "avi", "mov", "wmv", "flv", "ts", "m2ts", "webm", "mpg", "mpeg", "m4v"])
                             .pick_files()
                         {
                             state.add_files(files);
                         }
-                    }
                 });
             });
             ui.add_space(metrics::SPACE_SM);
@@ -136,11 +135,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                         .show_ui(ui, |ui| {
                                             for pid in ids {
                                                 let name = state.registry.get(&pid).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(pid.clone());
-                                                if ui.selectable_label(cur == pid, &name).clicked() {
-                                                    if let Some(j) = state.queue.get_mut(id) {
+                                                if ui.selectable_label(cur == pid, &name).clicked()
+                                                    && let Some(j) = state.queue.get_mut(id) {
                                                         j.preset_id = pid;
                                                     }
-                                                }
                                             }
                                         });
                                 } else {
@@ -163,11 +161,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         } else if job.status == JobStatus::Done {
                             Some(ui.label(egui::RichText::new(t!(lang, "Completed")).size(metrics::FONT_SMALL).color(colors::success())))
                         } else if job.status == JobStatus::Failed {
-                            if let Some(err) = &job.error {
-                                Some(ui.label(egui::RichText::new(truncate_name(err, 90)).size(metrics::FONT_SMALL).color(colors::danger())))
-                            } else {
-                                None
-                            }
+                            job.error.as_ref().map(|err| ui.label(egui::RichText::new(truncate_name(err, 90)).size(metrics::FONT_SMALL).color(colors::danger())))
                         } else {
                             None
                         };
@@ -180,11 +174,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         passive
                     });
 
-                    if let Some(passive) = resp.inner {
-                        if passive.interact(egui::Sense::click()).clicked() {
+                    if let Some(passive) = resp.inner
+                        && passive.interact(egui::Sense::click()).clicked() {
                             clicked_job = Some(id);
                         }
-                    }
                     ui.add_space(metrics::SPACE_SM);
                 }
             });

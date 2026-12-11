@@ -43,15 +43,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     let short = if out.len() > 32 { format!("…{}", &out[out.len() - 32..]) } else { out };
                     ui.monospace(egui::RichText::new(short).size(metrics::FONT_SMALL))
                         .on_hover_text(state.settings.output_dir.to_string_lossy().to_string());
-                    if ui.button(icon_text(icons::FOLDER_OPEN, "")).on_hover_text(t!(lang, "Choose output directory")).clicked() {
-                        if let Some(dir) = rfd::FileDialog::new()
+                    if ui.button(icon_text(icons::FOLDER_OPEN, "")).on_hover_text(t!(lang, "Choose output directory")).clicked()
+                        && let Some(dir) = rfd::FileDialog::new()
                             .set_directory(&state.settings.output_dir)
                             .pick_folder()
                         {
                             state.settings.output_dir = dir;
                             let _ = state.settings.save();
                         }
-                    }
 
                     // 设置（钉在最右——v0.4.3 语言切换移入设置弹窗）
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

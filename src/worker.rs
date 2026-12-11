@@ -64,22 +64,20 @@ impl Converter {
     /// 解析 3D 格式自动识别：stereo_mode → 文件名 → 内容启发
     pub fn detect_input3d(&self, input: &Path, probe: &ProbeResult) -> Option<Input3DFormat> {
         // 1. stereo_mode 元数据
-        if let Some(sm) = &probe.stereo_mode {
-            if let Some(fmt) = Input3DFormat::from_stereo_mode(sm) {
+        if let Some(sm) = &probe.stereo_mode
+            && let Some(fmt) = Input3DFormat::from_stereo_mode(sm) {
                 return Some(fmt);
             }
-        }
         // 2. 文件名关键词
         let name = input.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         if let Some(fmt) = Input3DFormat::from_filename(&name) {
             return Some(fmt);
         }
         // 3. 内容启发：抽帧分析左右/上下半幅相关性
-        if probe.width >= 640 && probe.height >= 240 {
-            if let Some(fmt) = self.detect_by_content(input, probe) {
+        if probe.width >= 640 && probe.height >= 240
+            && let Some(fmt) = self.detect_by_content(input, probe) {
                 return Some(fmt);
             }
-        }
         None
     }
 
@@ -139,17 +137,15 @@ impl Converter {
             SubtitleSource::External(p) => Some(p.clone()),
             SubtitleSource::Embedded { track } => {
                 // 检查图片字幕
-                if let Ok(pr) = self.probe(input) {
-                    if let Some(st) = pr.subtitle_streams.iter().find(|s| s.index == *track) {
-                        if st.is_image {
+                if let Ok(pr) = self.probe(input)
+                    && let Some(st) = pr.subtitle_streams.iter().find(|s| s.index == *track)
+                        && st.is_image {
                             prep.warning = Some(format!(
                                 "字幕轨 {} 是图片字幕（{}），不支持烧录/封装，请改用文本字幕",
                                 track, st.codec
                             ));
                             return Ok(prep);
                         }
-                    }
-                }
                 let out = work_dir.join(format!("extracted_{}.srt", job.id));
                 let status = Command::new(&self.bins.ffmpeg)
                     .args([
@@ -174,26 +170,23 @@ impl Converter {
         };
 
         // burn 模式：生成布局感知 ASS
-        if job.subtitles.mode.needs_burn() {
-            if let Some(src) = &source_file {
+        if job.subtitles.mode.needs_burn()
+            && let Some(src) = &source_file {
                 let ass_path = work_dir.join(format!("burn_{}.ass", job.id));
-                generate_for_job(&src, job, preset, &ass_path)?;
+                generate_for_job(src, job, preset, &ass_path)?;
                 prep.temp_files.push(ass_path.clone());
                 prep.burn_ass = Some(ass_path);
             }
-        }
         // mux 模式：生成样式化 flat ASS 软轨（v0.4.9 #3——软字幕也要有样式）
-        if job.subtitles.mode.needs_mux() {
-            if let Some(src) = &source_file {
+        if job.subtitles.mode.needs_mux()
+            && let Some(src) = &source_file {
                 let ass_path = work_dir.join(format!("mux_{}.ass", job.id));
-                if let Ok(n) = crate::subtitles::ass_generate::generate_for_mux(&src, job, preset, &ass_path) {
-                    if n > 0 {
+                if let Ok(n) = crate::subtitles::ass_generate::generate_for_mux(src, job, preset, &ass_path)
+                    && n > 0 {
                         prep.temp_files.push(ass_path.clone());
                         prep.mux_ass = Some(ass_path);
                     }
-                }
             }
-        }
         Ok(prep)
     }
 
@@ -216,13 +209,18 @@ impl Converter {
         let args = build_args(&spec2);
         sink.on_log(&format!("ffmpeg {}", args.join(" ")));
 
-        let mut child = Command::new(&self.bins.ffmpeg)
-            .args(&args)
+        let mut cmd = Command::new(&self.bins.ffmpeg);
+        cmd.args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .stdin(Stdio::null())
-            .spawn()
-            .context("无法启动 ffmpeg")?;
+            .stdin(Stdio::null());
+        // burn 滤镜只引用裸文件名（filtergraph 转义无解——见 command.rs），
+        // cwd 设为 ASS 所在目录使相对引用生效；输入/输出皆绝对路径不受影响
+        if spec.burn_ass_file.is_some()
+            && let Some(dir) = spec.burn_ass_file.as_ref().unwrap().parent() {
+                cmd.current_dir(dir);
+            }
+        let mut child = cmd.spawn().context("无法启动 ffmpeg")?;
 
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -287,6 +285,16 @@ impl Converter {
         }
         if !status.success() {
             let _ = std::fs::remove_file(&part_output);
+            // v0.5.0 审计改进：burn 模式遇上无 libass 的 ffmpeg（如 homebrew 构建），
+            // 原生错误是谜语"No such filter: 'subtitles'"——翻译成人话
+            if spec.burn_ass_file.is_some() && tail.contains("No such filter") && tail.contains("subtitles") {
+                return Err(anyhow!(
+                    "当前 ffmpeg 缺少 libass（subtitles 滤镜不存在），无法烧录字幕。\
+                    请改用内置 ffmpeg（设置→ffmpeg→auto/bundled），或换装含 libass 的构建。\
+                    原始错误: {}",
+                    tail.lines().last().unwrap_or("")
+                ));
+            }
             return Err(anyhow!("ffmpeg 失败 (exit {:?}):\n{}", status.code(), tail));
         }
         // 完成：rename .part → 正式名

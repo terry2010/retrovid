@@ -65,6 +65,15 @@ impl Settings {
         match std::fs::read_to_string(path) {
             Ok(content) => toml::from_str(&content).unwrap_or_else(|e| {
                 tracing::warn!("settings.toml 解析失败，用默认: {e}");
+                // v0.5.0 审计修复：损坏文件备份而非静默吞掉——
+                // custom_subtitle_styles 是用户数据，toml 语法错可能只是手滑，
+                // .bak 给了用户恢复/修复的机会
+                let bak = path.with_extension("toml.bak");
+                if let Err(re) = std::fs::rename(path, &bak) {
+                    tracing::warn!("损坏配置备份失败: {re}");
+                } else {
+                    tracing::warn!("损坏配置已备份到 {}", bak.display());
+                }
                 Self::default()
             }),
             Err(_) => Self::default(),
@@ -80,7 +89,11 @@ impl Settings {
             std::fs::create_dir_all(parent)?;
         }
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(path, content)?;
+        // v0.5.0 审计修复：原子写入——崩溃/断电于写中途会留下截断文件，
+        // 下次启动静默丢失全部自定义样式。tmp+rename 在 POSIX 是原子操作
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, content)?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 }
@@ -99,11 +112,13 @@ mod tests {
     fn roundtrip_preserves_values() {
         let dir = tmpdir("rt");
         let p = dir.join("s.toml");
-        let mut s = Settings::default();
-        s.default_preset = "psp".into();
-        s.ffmpeg_mode = "custom".into();
-        s.ffmpeg_custom_path = "/opt/x/ffmpeg".into();
-        s.output_dir = PathBuf::from("/tmp/outx");
+        let s = Settings {
+            default_preset: "psp".into(),
+            ffmpeg_mode: "custom".into(),
+            ffmpeg_custom_path: "/opt/x/ffmpeg".into(),
+            output_dir: PathBuf::from("/tmp/outx"),
+            ..Default::default()
+        };
         s.save_to(&p).unwrap();
         let loaded = Settings::load_from(&p);
         assert_eq!(loaded.default_preset, "psp");

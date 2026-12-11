@@ -37,14 +37,22 @@ impl VideoPipe {
     ) -> anyhow::Result<Self> {
         // -copyts：输入 seek 后帧仍携带原始时间轴 PTS——subtitles 滤镜按原始时间轴匹配事件，
         // 预览拖动/seek 无需重新生成 ASS（转换输出必须从 0 起所以走另一条 shift 路径）
+        // v0.5.0 审计修复：同转换管线——filtergraph 撇号转义无解，裸文件名+cwd 规避
         let vf = match burn_ass {
             Some(ass) => {
-                let esc = crate::subtitles::sbs_ass::escape_filter_path(&ass.to_string_lossy());
+                let bare = ass.file_name().map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| crate::subtitles::sbs_ass::escape_filter_path(&ass.to_string_lossy()));
+                let esc = crate::subtitles::sbs_ass::escape_filter_path(&bare);
                 format!("scale={out_w}:{out_h},subtitles='{esc}'")
             }
             None => format!("scale={out_w}:{out_h}"),
         };
-        let mut child = Command::new(&bins.ffmpeg)
+        let mut cmd = Command::new(&bins.ffmpeg);
+        if let Some(ass) = burn_ass
+            && let Some(dir) = ass.parent() {
+                cmd.current_dir(dir);
+            }
+        let mut child = cmd
             .args([
                 "-hide_banner", "-loglevel", "error",
                 "-ss", &format!("{:.3}", seek_secs),
@@ -177,8 +185,11 @@ impl VideoPipe {
 
     pub fn shutdown(mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // v0.5.0 审计修复：kill 只发信号不收割——无 wait 子进程变僵尸，
+        // 每次预览/seek 累积一个僵尸 ffmpeg（重度使用数十个）
         if let Ok(mut c) = self.child.lock() {
             let _ = c.kill();
+            let _ = c.wait();
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();

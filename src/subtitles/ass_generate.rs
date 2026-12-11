@@ -243,10 +243,10 @@ Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
         job.input3d = Input3DFormat::Sbs;
         let root = Path::new("/out");
         let p = output_path_for(&job, preset, root);
-        assert_eq!(p, PathBuf::from("/out/3DS/film name.mkv"));
+        assert_eq!(p, PathBuf::from("/out/3DS/film name.mp4"));
         job.demo_secs = Some(10);
         let p2 = output_path_for(&job, preset, root);
-        assert_eq!(p2, PathBuf::from("/out/demo/film name_demo10s.mkv"));
+        assert_eq!(p2, PathBuf::from("/out/demo/film name_demo10s.mp4"));
     }
 
     #[test]

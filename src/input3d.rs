@@ -44,18 +44,18 @@ impl Input3DFormat {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Auto => "自动",
-            Self::Sbs => "SBS 左右",
-            Self::SbsReversed => "SBS 反序",
-            Self::SbsHalf => "HSBS 半幅",
-            Self::SbsHalfReversed => "HSBS 反序",
-            Self::Ou => "OU 上下",
-            Self::OuReversed => "OU 反序",
-            Self::OuHalf => "HOU 半幅",
-            Self::OuHalfReversed => "HOU 反序",
-            Self::AnaglyphRedCyan => "红青",
-            Self::AnaglyphRedBlue => "红蓝",
-            Self::AnaglyphRedGreen => "红绿",
+            Self::Auto => "Auto",
+            Self::Sbs => "SBS",
+            Self::SbsReversed => "SBS Reversed",
+            Self::SbsHalf => "HSBS",
+            Self::SbsHalfReversed => "HSBS Reversed",
+            Self::Ou => "OU",
+            Self::OuReversed => "OU Reversed",
+            Self::OuHalf => "HOU",
+            Self::OuHalfReversed => "HOU Reversed",
+            Self::AnaglyphRedCyan => "Red-Cyan",
+            Self::AnaglyphRedBlue => "Red-Blue",
+            Self::AnaglyphRedGreen => "Red-Green",
         }
     }
 
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(Input3DFormat::SbsHalf.label(), "HSBS 半幅");
+        assert_eq!(Input3DFormat::SbsHalf.label(), "HSBS");
         assert_eq!(Input3DFormat::ALL.len(), 12);
     }
 }

@@ -40,10 +40,10 @@ pub enum BinSource {
 impl std::fmt::Display for BinSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Bundled => write!(f, "捆绑"),
-            Self::SystemPath => write!(f, "系统 PATH"),
-            Self::Sidecar => write!(f, "sidecar 缓存"),
-            Self::Custom => write!(f, "自定义"),
+            Self::Bundled => write!(f, "bundled"),
+            Self::SystemPath => write!(f, "system PATH"),
+            Self::Sidecar => write!(f, "sidecar cache"),
+            Self::Custom => write!(f, "custom"),
         }
     }
 }

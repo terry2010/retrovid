@@ -30,6 +30,13 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
 /// 支持的字幕扩展名
 pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa"];
 
+pub fn is_subtitle_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "srt" | "ass" | "ssa"))
+        .unwrap_or(false)
+}
+
 pub fn is_video_file(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -49,6 +56,8 @@ pub struct AppState {
     pub running_job: Option<u64>,
     pub logs: VecDeque<String>,
     pub show_settings: bool,
+    /// 队列空时拖入的字幕——等首个视频入队后挂载
+    pub pending_subtitle: Option<PathBuf>,
     pub show_test_dialog: Option<u64>, // 测试弹窗打开的 job id
 
     task_tx: Sender<ConversionTask>,
@@ -101,6 +110,7 @@ impl AppState {
             running_job: None,
             logs: VecDeque::new(),
             show_settings: false,
+            pending_subtitle: None,
             show_test_dialog: None,
             task_tx,
             event_rx,
@@ -116,13 +126,43 @@ impl AppState {
         }
     }
 
+    /// 拖拽入站分流：字幕文件（.srt/.ass/.ssa）挂到选中（或最近）任务的外挂字幕源，
+    /// 视频文件正常入队。返回是否产生了任何效果。
+    pub fn add_files_with_subtitle_routing(&mut self, paths: Vec<PathBuf>) {
+        let (subs, videos): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| is_subtitle_file(p));
+        // 字幕：挂到当前选中任务（无选中则挂最新入队的）
+        for sub in subs {
+            let target = self.selected.or_else(|| self.queue.jobs.last().map(|j| j.id));
+            if let Some(id) = target {
+                if let Some(job) = self.queue.get_mut(id) {
+                    job.subtitles.source = crate::subtitles::SubtitleSource::External(sub.clone());
+                    let lang = self.lang();
+                    let name = sub.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    self.log(crate::i18n::trf(lang, "Subtitle attached: {}", &[&name]));
+                }
+            } else {
+                // 队列空——记下待挂载（首个视频入队后生效）
+                self.pending_subtitle = Some(sub);
+            }
+        }
+        let added = self.add_files(videos);
+        // 有待挂载字幕且本次有入队 → 挂到第一个新任务
+        if added > 0 {
+            if let Some(sub) = self.pending_subtitle.take() {
+                if let Some(job) = self.queue.jobs.last_mut() {
+                    job.subtitles.source = crate::subtitles::SubtitleSource::External(sub);
+                }
+            }
+        }
+    }
+
     /// 添加文件入队：probe + 3D 自动识别。返回成功添加数
     pub fn add_files(&mut self, paths: Vec<PathBuf>) -> usize {
         let mut added = 0;
         let default_preset = self.settings.default_preset.clone();
         for path in paths {
             if !is_video_file(&path) {
-                self.log(format!("跳过非视频文件: {}", path.display()));
+                self.log(crate::i18n::trf(self.lang(), "Skipped non-video: {}", &[&path.display().to_string()]));
                 continue;
             }
             let id = self.queue.add(path.clone(), &default_preset);
@@ -143,7 +183,7 @@ impl AppState {
                         self.probes.insert(id, pr);
                     }
                     Err(e) => {
-                        self.log(format!("探测失败 {}: {}", path.display(), e));
+                        self.log(crate::i18n::trf(self.lang(), "Probe failed {}: {}", &[&path.display().to_string(), &e.to_string()]));
                         if let Some(job) = self.queue.get_mut(id) {
                             job.status = JobStatus::Failed;
                             job.error = Some(format!("ffprobe 失败: {e}"));
@@ -151,7 +191,7 @@ impl AppState {
                     }
                 }
             }
-            self.log(format!("已添加: {}", path.display()));
+            self.log(crate::i18n::trf(self.lang(), "Added: {}", &[&path.display().to_string()]));
         }
         if added > 0 && self.selected.is_none() {
             // 自动选中第一个
@@ -200,7 +240,7 @@ impl AppState {
             }
         }
         if dispatched > 0 {
-            self.log(format!("已派发 {dispatched} 个任务"));
+            self.log(crate::i18n::trf(self.lang(), "Dispatched {} task(s)", &[&dispatched]));
         }
     }
 
@@ -216,17 +256,21 @@ impl AppState {
         }
         if let Some(task) = self.build_task(id) {
             if self.task_tx.send(task).is_ok() {
-                self.log(format!("已派发{}: {}",
-                    if demo_secs.is_some() { format!("试转{}s", demo_secs.unwrap()) } else { "完整转换".into() },
-                    self.queue.get(id).map(|j| j.file_name()).unwrap_or_default()
-                ));
+                let lang = self.lang();
+                let kind = if let Some(s) = demo_secs {
+                    crate::i18n::trf(lang, "test {}s", &[&s])
+                } else {
+                    crate::i18n::tr(lang, "full conversion").into()
+                };
+                let name = self.queue.get(id).map(|j| j.file_name()).unwrap_or_default();
+                self.log(crate::i18n::trf(lang, "Dispatched {}: {}", &[&kind, &name]));
             }
         }
     }
 
     pub fn cancel_running(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
-        self.log("已请求取消");
+        self.log(crate::i18n::tr(self.lang(), "Cancel requested").to_string());
     }
 
     /// 处理 worker 事件，更新队列状态。返回是否有变更
@@ -255,18 +299,18 @@ impl AppState {
                     if self.running_job == Some(id) {
                         self.running_job = None;
                     }
-                    self.log(format!("✅ 完成: {}", output.display()));
+                    self.log(crate::i18n::trf(self.lang(), "Done: {}", &[&output.display().to_string()]));
                 }
                 JobEvent::Failed { id, error } => {
                     if let Some(job) = self.queue.get_mut(id) {
                         // 取消导致的失败标记为 Cancelled
-                        job.status = if error.contains("已取消") { JobStatus::Cancelled } else { JobStatus::Failed };
+                        job.status = if error.contains("conversion cancelled") { JobStatus::Cancelled } else { JobStatus::Failed };
                         job.error = Some(error.clone());
                     }
                     if self.running_job == Some(id) {
                         self.running_job = None;
                     }
-                    self.log(format!("❌ 失败: {error}"));
+                    self.log(crate::i18n::trf(self.lang(), "Failed: {error}", &[&error]));
                 }
                 JobEvent::Log { id, line } => {
                     let name = self.queue.get(id).map(|j| j.file_name()).unwrap_or_default();
@@ -299,17 +343,23 @@ impl AppState {
     }
 
     /// 状态栏摘要
+    /// 当前界面语言（settings.language 解析，auto 走系统检测）
+    pub fn lang(&self) -> crate::i18n::Lang {
+        crate::i18n::Lang::resolve(&self.settings.language)
+    }
+
     pub fn status_summary(&self) -> String {
         let total = self.queue.jobs.len();
         let active = self.queue.active_count();
         let done = self.queue.finished_count();
+        let lang = self.lang();
         if total == 0 {
-            "就绪 — 拖入视频文件开始".into()
+            crate::i18n::tr(lang, "Ready — drag video files to start").into()
         } else if let Some(id) = self.running_job {
             let name = self.queue.get(id).map(|j| j.file_name()).unwrap_or_default();
-            format!("转换中: {name} · 共 {total} 任务 · 完成 {done}")
+            crate::i18n::trf(lang, "Converting: {name} · {} task(s) · {} done", &[&name, &total, &done])
         } else {
-            format!("共 {total} 任务 · 待转 {active} · 完成 {done}")
+            crate::i18n::trf(lang, "{} task(s) · {} queued · {} done", &[&total, &active, &done])
         }
     }
 }

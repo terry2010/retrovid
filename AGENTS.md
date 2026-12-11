@@ -29,6 +29,17 @@ open target/release/RetroVid.app # 实机验证打包品
 - **预览管线**：视频管道 sync_channel 背压保同步，send 必须 stop-aware 否则 shutdown 死锁。
 - **settings 测试**：用 `load_from/save_to` 路径参数化版本——不要改 HOME env（并行测试竞争）。
 
+## 三语规则（硬性要求）
+
+**所有提交到 git 的文档、所有发布（release notes/资产说明）必须英·中·日三语齐备。**
+
+- English 是第一语言：UI 字符串的 canonical key、代码内机器稳定哨兵、错误诊断均为英文
+- README 三文件：`README.md`（英·主）/ `README.zh-CN.md` / `README.ja.md`，结构平行、顶部分叉链接
+- UI 翻译在 `src/i18n.rs`：gettext 风格英文 key → `tr(lang, key)` 查表，缺译回退英文；`{}` 占位符三语顺序一致，格式化用 `trf()`
+- 新增 UI 字符串=必须同 PR 补齐 zh/ja 翻译，否则测试门禁不放行
+- 枚举/机器标签（Input3DFormat/SubtitleMode/BinSource）的 canonical 是英文，显示层经 `tr()` 翻译——不要直接改枚举 label 的中文
+- 测试固定 `settings.language = "en"` 保证跨机器确定性
+
 ## 永远不要
 
 - 提交 `docs/`、`bin/`、`*.mp4/*.mkv`、Avatar 测试目录（.gitignore 已配）

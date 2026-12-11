@@ -1,0 +1,436 @@
+//! 三语支持：English（主/回退）· 中文 · 日本語
+//!
+//! 设计：gettext 风格——英文原文即 key，`tr(lang, "English text")` 查表。
+//! 缺译回退英文，编译期 match 零依赖。含 `{}` 的模板串三语保持占位符顺序一致。
+//! 图标（phosphor）与文字分离——UI 组合 `icon + tr(...)`，不在译文中嵌 emoji。
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    En,
+    Zh,
+    Ja,
+}
+
+impl Lang {
+    pub const ALL: [Lang; 3] = [Lang::En, Lang::Zh, Lang::Ja];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Zh => "zh",
+            Lang::Ja => "ja",
+        }
+    }
+
+    /// 语言原生名称（切换器里显示）
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Zh => "中文",
+            Lang::Ja => "日本語",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Lang> {
+        match s {
+            "en" => Some(Lang::En),
+            "zh" => Some(Lang::Zh),
+            "ja" => Some(Lang::Ja),
+            _ => None,
+        }
+    }
+
+    /// 从系统 locale 环境猜测（LANG/LC_ALL: zh_CN.UTF-8 / ja_JP / en_US...）
+    pub fn detect_system() -> Lang {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(v) = std::env::var(var) {
+                let v = v.to_lowercase();
+                if v.starts_with("zh") {
+                    return Lang::Zh;
+                }
+                if v.starts_with("ja") {
+                    return Lang::Ja;
+                }
+                if v.starts_with("en") {
+                    return Lang::En;
+                }
+            }
+        }
+        Lang::En
+    }
+
+    /// 按设置串解析："auto" 走系统检测
+    pub fn resolve(setting: &str) -> Lang {
+        if setting == "auto" {
+            Self::detect_system()
+        } else {
+            Self::from_code(setting).unwrap_or(Lang::En)
+        }
+    }
+}
+
+/// 主查表函数
+pub fn tr(lang: Lang, key: &'static str) -> &'static str {
+    match lang {
+        Lang::En => key,
+        Lang::Zh => zh(key),
+        Lang::Ja => ja(key),
+    }
+}
+
+
+
+/// ffmpeg 来源枚举的本地化显示
+pub fn tr_binsource(lang: Lang, source: crate::ffmpeg::BinSource) -> &'static str {
+    match source {
+        crate::ffmpeg::BinSource::Bundled => tr(lang, "bundled"),
+        crate::ffmpeg::BinSource::SystemPath => tr(lang, "system PATH"),
+        crate::ffmpeg::BinSource::Sidecar => tr(lang, "sidecar cache"),
+        crate::ffmpeg::BinSource::Custom => tr(lang, "custom"),
+    }
+}
+
+/// 模板格式化：按序替换 `{}` 占位符（三语模板占位符顺序一致）
+pub fn trf(lang: Lang, key: &'static str, args: &[&dyn std::fmt::Display]) -> String {
+    let template = tr(lang, key);
+    let mut out = template.to_string();
+    for a in args {
+        if let Some(pos) = out.find("{}") {
+            out.replace_range(pos..pos + 2, &a.to_string());
+        }
+    }
+    out
+}
+
+/// 便捷宏
+#[macro_export]
+macro_rules! t {
+    ($lang:expr, $key:literal) => {
+        crate::i18n::tr($lang, $key)
+    };
+}
+
+// ———————————————————————————— 中文 ————————————————————————————
+fn zh(key: &'static str) -> &'static str {
+    match key {
+        // —— 顶栏/状态栏 ——
+        "RetroVid" => "RetroVid",
+        "Default preset:" => "默认预设:",
+        "Output:" => "输出:",
+        "Settings" => "设置",
+        "Choose output directory" => "选择输出目录",
+        "ffmpeg not found!" => "ffmpeg 未找到！",
+        "ffmpeg unavailable" => "ffmpeg 不可用",
+        // —— 队列面板 ——
+        "Conversion Queue" => "转换队列",
+        "Drop video files here" => "拖入视频文件到此处",
+        "or click Add Files — supports MKV / MP4 / AVI and .srt/.ass subtitles" => "或点击「添加文件」——支持 MKV / MP4 / AVI 及 .srt/.ass 字幕",
+        "Add Files" => "添加文件",
+        "Drag video files here\nor click \"Add Files\" above" => "拖入视频文件到此处\n或点击右上角「添加文件」",
+        "Start Conversion" => "开始转换",
+        "Cancel" => "取消",
+        "Clear Finished" => "清除已完成",
+        "{} task(s) · {} done" => "共 {} 个任务 · 完成 {}",
+        "Completed" => "已完成",
+        "Videos" => "视频",
+        // —— 详情面板 ——
+        "Details" => "详情",
+        "Input" => "输入",
+        "Size: {}   Duration: {}" => "大小: {}   时长: {}",
+        "Frame: {}×{}  {:.2}fps" => "画面: {}×{}  {:.2}fps",
+        "Codec: {}   Audio: {}" => "编码: {}   音频: {}",
+        "3D metadata: {sm}" => "3D 元数据: {sm}",
+        "Probe info unavailable" => "探测信息不可用",
+        "Output Preset" => "输出预设",
+        "Container: {}   Codec: {}" => "容器: {}   编码: {}",
+        "Frame: {}×{}  {}fps" => "画面: {}×{}  {}fps",
+        "Quality: {}   Audio: {} {}" => "质量: {}   音频: {} {}",
+        "Est. size: ~{}" => "预估大小: ~{}",
+        "Audio Track" => "音轨",
+        "Default (first track)" => "默认首轨",
+        "Default ({})" => "默认（{}）",
+        "3D Source Format" => "3D 源格式",
+        "Auto" => "自动",
+        "Auto (→{})" => "自动（→{}）",
+        "Anaglyph-to-SBS outputs grayscale" => "⚠ 红蓝转 SBS 输出为灰度",
+        "Subtitles" => "字幕",
+        "None" => "无",
+        "Embedded: {label}" => "内置: {label}",
+        "Embedded track {track}" => "内置轨{track}",
+        "External file…" => "外挂文件…",
+        "External: {}" => "外挂: {}",
+        "PGS/VobSub image subtitles unsupported — use text subtitles" => "⚠ 图片字幕（PGS/VobSub）不支持，请改用文本字幕",
+        "Font size:" => "字号:",
+        "3D depth:" => "3D深度:",
+        "Outline:" => "描边:",
+        "Full Conversion" => "完整转换",
+        "Test 10s" => "试转10s",
+        "Test 30s" => "试转30s",
+        "Test Conversion (preview window)" => "测试转换（弹窗预览）",
+        "Open output folder" => "打开输出目录",
+        "Remove from queue" => "从队列移除",
+        "Converting…" => "转换中…",
+        // —— 设置 ——
+        "Language:" => "语言:",
+        "Path:" => "路径:",
+        "Current: {} ({})" => "当前: {}（{}）",
+        "Conversion" => "转换",
+        "Auto-start conversion when files are added" => "文件入队后自动开始转换",
+        "Output directory:" => "输出目录:",
+        "Custom presets" => "自定义预设",
+        "User preset dir (same ID overrides built-in):" => "用户预设目录（与内置同 ID 可覆盖）:",
+        "Save & Close" => "保存并关闭",
+        "auto" => "自动",
+        "bundled" => "捆绑",
+        "system PATH" => "系统 PATH",
+        "sidecar cache" => "sidecar 缓存",
+        "system" => "系统",
+        "custom" => "自定义",
+        "Source:" => "来源:",
+        // —— 测试转换窗口 ——
+        "Test Conversion" => "测试转换",
+        "Source" => "原片",
+        "Output" => "成品",
+        "Loading…" => "加载中…",
+        "Not tested yet" => "尚未测试",
+        "Click ▶ to play output" => "点击 ▶ 播放成品",
+        "Params: [{preset_name}] {}" => "参数: [{preset_name}] {}",
+        "follows main window" => "↑ 跟随主窗口",
+        "Layout" => "布局",
+        "track{N}" => "音轨{N}",
+        "track1" => "音轨1",
+        "Test Range" => "测试区间",
+        "Start {}" => "开始 {}",
+        "Duration" => "时长 {}",
+        "Start Test Conversion" => "开始测试转换",
+        "Encoding…" => "编码中…",
+        "Save test clip as…" => "测试样片另存为…",
+        "Show output" => "显示输出",
+        "Re-test" => "重新测试",
+        "Save failed: {e}" => "另存失败: {e}",
+        "Subtitle prep failed: {e}" => "字幕准备失败: {e}",
+        "Open" => "打开",
+        "Custom" => "自定义",
+        // —— 状态/通用 ——
+        "ETA {}" => "  剩余 {}",
+        // —— 枚举标签 ——
+        "SBS Reversed" => "SBS 反序",
+        "HSBS Reversed" => "HSBS 反序",
+        "OU Reversed" => "OU 反序",
+        "HOU Reversed" => "HOU 反序",
+        "Red-Cyan" => "红青",
+        "Red-Blue" => "红蓝",
+        "Red-Green" => "红绿",
+        "Burn-in" => "烧录",
+        "Mux" => "封装",
+        "Burn-in+Mux" => "烧录+封装",
+        // —— 日志与状态栏 ——
+        "Ready — drag video files to start" => "就绪 — 拖入视频文件开始",
+        "Converting: {name} · {} task(s) · {} done" => "转换中: {name} · 共 {} 任务 · 完成 {}",
+        "{} task(s) · {} queued · {} done" => "共 {} 任务 · 待转 {} · 完成 {}",
+        "Added: {}" => "已添加: {}",
+        "Subtitle attached: {}" => "字幕已挂载: {}",
+        "Skipped non-video: {}" => "跳过非视频文件: {}",
+        "Probe failed {}: {}" => "探测失败 {}: {}",
+        "Dispatched {} task(s)" => "已派发 {} 个任务",
+        "Dispatched {}: {}" => "已派发{}: {}",
+        "test {}s" => "试转{}s",
+        "full conversion" => "完整转换",
+        "Cancel requested" => "已请求取消",
+        "Done: {}" => "✅ 完成: {}",
+        "Failed: {error}" => "❌ 失败: {error}",
+        "Cancelled" => "已取消",
+        "Invalid burn-in subtitle source — converting without subtitles" => "⚠ 字幕烧录源无效，按无字幕转换",
+
+        "image ⚠" => " ⚠图片",
+        _ => key,
+    }
+}
+
+// ———————————————————————————— 日本語 ————————————————————————————
+fn ja(key: &'static str) -> &'static str {
+    match key {
+        // —— 顶栏/状态栏 ——
+        "RetroVid" => "RetroVid",
+        "Default preset:" => "デフォルトプリセット:",
+        "Output:" => "出力:",
+        "Settings" => "設定",
+        "Choose output directory" => "出力フォルダを選択",
+        "ffmpeg not found!" => "ffmpeg が見つかりません！",
+        "ffmpeg unavailable" => "ffmpeg 利用不可",
+        // —— 队列面板 ——
+        "Conversion Queue" => "変換キュー",
+        "Drop video files here" => "動画ファイルをここにドロップ",
+        "or click Add Files — supports MKV / MP4 / AVI and .srt/.ass subtitles" => "または「ファイルを追加」——MKV / MP4 / AVI と .srt/.ass 字幕に対応",
+        "Add Files" => "ファイルを追加",
+        "Drag video files here\nor click \"Add Files\" above" => "動画ファイルをここにドラッグ\nまたは右上の「ファイルを追加」をクリック",
+        "Start Conversion" => "変換開始",
+        "Cancel" => "キャンセル",
+        "Clear Finished" => "完了をクリア",
+        "{} task(s) · {} done" => "全 {} 件 · 完了 {}",
+        "Completed" => "完了",
+        "Videos" => "動画",
+        // —— 详情面板 ——
+        "Details" => "詳細",
+        "Input" => "入力",
+        "Size: {}   Duration: {}" => "サイズ: {}   長さ: {}",
+        "Frame: {}×{}  {:.2}fps" => "映像: {}×{}  {:.2}fps",
+        "Codec: {}   Audio: {}" => "コーデック: {}   音声: {}",
+        "3D metadata: {sm}" => "3D メタデータ: {sm}",
+        "Probe info unavailable" => "解析情報なし",
+        "Output Preset" => "出力プリセット",
+        "Container: {}   Codec: {}" => "コンテナ: {}   コーデック: {}",
+        "Frame: {}×{}  {}fps" => "映像: {}×{}  {}fps",
+        "Quality: {}   Audio: {} {}" => "品質: {}   音声: {} {}",
+        "Est. size: ~{}" => "推定サイズ: ~{}",
+        "Audio Track" => "音声トラック",
+        "Default (first track)" => "デフォルト（最初のトラック）",
+        "Default ({})" => "デフォルト（{}）",
+        "3D Source Format" => "3D ソース形式",
+        "Auto" => "自動",
+        "Auto (→{})" => "自動（→{}）",
+        "Anaglyph-to-SBS outputs grayscale" => "⚠ アナグリフ→SBS はグレースケール出力",
+        "Subtitles" => "字幕",
+        "None" => "なし",
+        "Embedded: {label}" => "内蔵: {label}",
+        "Embedded track {track}" => "内蔵トラック{track}",
+        "External file…" => "外部ファイル…",
+        "External: {}" => "外部: {}",
+        "PGS/VobSub image subtitles unsupported — use text subtitles" => "⚠ 画像字幕（PGS/VobSub）非対応——テキスト字幕を使用してください",
+        "Font size:" => "フォントサイズ:",
+        "3D depth:" => "3D深度:",
+        "Outline:" => "縁取り:",
+        "Full Conversion" => "完全変換",
+        "Test 10s" => "10秒テスト",
+        "Test 30s" => "30秒テスト",
+        "Test Conversion (preview window)" => "テスト変換（プレビューウィンドウ）",
+        "Open output folder" => "出力フォルダを開く",
+        "Remove from queue" => "キューから削除",
+        "Converting…" => "変換中…",
+        // —— 设置 ——
+        "Language:" => "言語:",
+        "Path:" => "パス:",
+        "Current: {} ({})" => "現在: {}（{}）",
+        "Conversion" => "変換",
+        "Auto-start conversion when files are added" => "ファイル追加時に自動で変換開始",
+        "Output directory:" => "出力フォルダ:",
+        "Custom presets" => "カスタムプリセット",
+        "User preset dir (same ID overrides built-in):" => "ユーザープリセットフォルダ（同IDで内蔵を上書き）:",
+        "Save & Close" => "保存して閉じる",
+        "auto" => "自動",
+        "bundled" => "同梱",
+        "system PATH" => "システム PATH",
+        "sidecar cache" => "sidecar キャッシュ",
+        "system" => "システム",
+        "custom" => "カスタム",
+        "Source:" => "ソース:",
+        // —— 测试转换窗口 ——
+        "Test Conversion" => "テスト変換",
+        "Source" => "元映像",
+        "Output" => "出力",
+        "Loading…" => "読み込み中…",
+        "Not tested yet" => "未テスト",
+        "Click ▶ to play output" => "▶ で出力を再生",
+        "Params: [{preset_name}] {}" => "パラメータ: [{preset_name}] {}",
+        "follows main window" => "↑ メインウィンドウに追随",
+        "Layout" => "レイアウト",
+        "track{N}" => "トラック{N}",
+        "track1" => "トラック1",
+        "Test Range" => "テスト区間",
+        "Start {}" => "開始 {}",
+        "Duration" => "長さ {}",
+        "Start Test Conversion" => "テスト変換を開始",
+        "Encoding…" => "エンコード中…",
+        "Save test clip as…" => "テストクリップを保存…",
+        "Show output" => "出力を表示",
+        "Re-test" => "再テスト",
+        "Save failed: {e}" => "保存失敗: {e}",
+        "Subtitle prep failed: {e}" => "字幕準備失敗: {e}",
+        "Open" => "開く",
+        "Custom" => "カスタム",
+        // —— 状态/通用 ——
+        "ETA {}" => "  残り {}",
+        // —— 枚举标签 ——
+        "SBS Reversed" => "SBS 逆順",
+        "HSBS Reversed" => "HSBS 逆順",
+        "OU Reversed" => "OU 逆順",
+        "HOU Reversed" => "HOU 逆順",
+        "Red-Cyan" => "赤シアン",
+        "Red-Blue" => "赤青",
+        "Red-Green" => "赤緑",
+        "Burn-in" => "焼き付け",
+        "Mux" => "多重化",
+        "Burn-in+Mux" => "焼き付け+多重化",
+        // —— 日志与状态栏 ——
+        "Ready — drag video files to start" => "準備完了 — 動画ファイルをドラッグしてください",
+        "Converting: {name} · {} task(s) · {} done" => "変換中: {name} · 全 {} 件 · 完了 {}",
+        "{} task(s) · {} queued · {} done" => "全 {} 件 · 待機 {} · 完了 {}",
+        "Added: {}" => "追加: {}",
+        "Subtitle attached: {}" => "字幕を関連付け: {}",
+        "Skipped non-video: {}" => "非動画をスキップ: {}",
+        "Probe failed {}: {}" => "解析失敗 {}: {}",
+        "Dispatched {} task(s)" => "{} 件をディスパッチ",
+        "Dispatched {}: {}" => "ディスパッチ{}: {}",
+        "test {}s" => "テスト{}s",
+        "full conversion" => "完全変換",
+        "Cancel requested" => "キャンセル要求済み",
+        "Done: {}" => "✅ 完了: {}",
+        "Failed: {error}" => "❌ 失敗: {error}",
+        "Cancelled" => "キャンセル済み",
+        "Invalid burn-in subtitle source — converting without subtitles" => "⚠ 字幕焼き付けソース無効——字幕なしで変換",
+
+        "image ⚠" => " ⚠画像",
+        _ => key,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_is_identity() {
+        assert_eq!(tr(Lang::En, "Settings"), "Settings");
+        assert_eq!(tr(Lang::En, "Cancel"), "Cancel");
+    }
+
+    #[test]
+    fn zh_ja_translations_exist() {
+        assert_eq!(tr(Lang::Zh, "Settings"), "设置");
+        assert_eq!(tr(Lang::Ja, "Settings"), "設定");
+        assert_eq!(tr(Lang::Zh, "Start Conversion"), "开始转换");
+        assert_eq!(tr(Lang::Ja, "Start Conversion"), "変換開始");
+    }
+
+    #[test]
+    fn unknown_key_falls_back() {
+        assert_eq!(tr(Lang::Zh, "Some Untranslated Thing"), "Some Untranslated Thing");
+        assert_eq!(tr(Lang::Ja, "xyz"), "xyz");
+    }
+
+    #[test]
+    fn format_templates_have_placeholders() {
+        for lang in [Lang::Zh, Lang::Ja] {
+            let s = tr(lang, "{} task(s) · {} done");
+            assert!(s.contains("{}"), "{lang:?} 模板缺占位符");
+        }
+    }
+
+    #[test]
+    fn lang_resolve() {
+        assert_eq!(Lang::resolve("en"), Lang::En);
+        assert_eq!(Lang::resolve("zh"), Lang::Zh);
+        assert_eq!(Lang::resolve("ja"), Lang::Ja);
+        assert_eq!(Lang::resolve("bogus"), Lang::En);
+        // auto 走系统——不断言具体值，只要不 panic
+        let _ = Lang::resolve("auto");
+    }
+
+    #[test]
+    fn detect_system_parses_env() {
+        // 环境依赖——只验证不 panic 且返回合法值
+        let l = Lang::detect_system();
+        assert!(Lang::ALL.contains(&l));
+    }
+}

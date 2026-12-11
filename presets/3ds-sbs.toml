@@ -28,8 +28,9 @@ sample_rate = 48000
 channels = 2
 
 [container]
-format = "matroska"
-extension = "mkv"
+format = "mp4"
+extension = "mp4"
+movflags = "faststart"
 
 [output]
 subdir = "3DS/"

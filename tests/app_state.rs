@@ -39,8 +39,12 @@ fn add_files_skips_non_video() {
 
 #[test]
 fn status_summary_text() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "zh".into();
     assert!(app.status_summary().contains("就绪"));
+    // 英文模式
+    app.settings.language = "en".into();
+    assert!(app.status_summary().contains("Ready"));
 }
 
 #[test]
@@ -55,7 +59,7 @@ fn build_task_composes_spec() {
     let task = app.build_task(id).expect("任务构建");
     assert_eq!(task.job_id, id);
     assert_eq!(task.spec.preset.meta.id, "3ds-sbs");
-    assert!(task.spec.output.to_string_lossy().ends_with(".mkv"), "输出为 mkv: {}", task.spec.output.display());
+    assert!(task.spec.output.to_string_lossy().ends_with(".mp4"), "输出为 mp4: {}", task.spec.output.display());
 }
 
 #[test]
@@ -77,4 +81,45 @@ fn utility_functions() {
     assert!(is_video_file(std::path::Path::new("/a.mkv")));
     assert_eq!(human_size(0), "0 B");
     assert_eq!(human_duration(0.0), "00:00");
+}
+
+#[test]
+fn subtitle_drop_routes_to_selected_job() {
+    // 修复验证：拖入字幕文件 → 挂到选中视频的外挂字幕源
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
+    // 无视频时拖字幕 → pending
+    app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/test.srt")]);
+    assert!(app.pending_subtitle.is_some(), "空队列字幕应 pending");
+    // 入队视频 → pending 字幕自动挂载
+    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
+    if video.exists() {
+        app.add_files_with_subtitle_routing(vec![video]);
+        let job = app.queue.jobs.last().expect("有任务");
+        assert!(matches!(job.subtitles.source, retrovid::subtitles::SubtitleSource::External(_)), "字幕应挂载到第一个入队视频");
+    }
+}
+
+#[test]
+fn subtitle_drop_with_existing_queue() {
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
+    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
+    if !video.exists() { return; }
+    app.add_files(vec![video]);
+    let id = app.queue.jobs[0].id;
+    app.selected = Some(id);
+    // 有选中任务时拖字幕 → 直接挂载
+    app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/movie.zh.srt")]);
+    let job = app.queue.get(id).expect("任务在");
+    match &job.subtitles.source {
+        retrovid::subtitles::SubtitleSource::External(p) => {
+            assert!(p.to_string_lossy().contains("movie.zh.srt"), "外挂路径正确");
+        }
+        other => panic!("应为外挂字幕: {other:?}"),
+    }
+    // 视频不被误判为字幕
+    assert!(retrovid::app::is_subtitle_file(std::path::Path::new("a.srt")));
+    assert!(retrovid::app::is_subtitle_file(std::path::Path::new("b.ASS")));
+    assert!(!retrovid::app::is_subtitle_file(std::path::Path::new("c.mkv")));
 }

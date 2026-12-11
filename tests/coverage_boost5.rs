@@ -11,6 +11,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov5-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -35,7 +36,8 @@ use egui_kittest::kittest::Queryable;
 
 #[test]
 fn topbar_preset_combo_selects() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::topbar::show(ui, app);
@@ -57,7 +59,7 @@ fn topbar_preset_combo_selects() {
         };
         if clicked {
             harness.run_steps(2);
-            assert_eq!(harness.state().settings.default_preset, "psp", "默认预设切换");
+            assert_eq!(harness.state().settings.default_preset, "psp", "Default preset切换");
         }
     }
 }
@@ -65,6 +67,7 @@ fn topbar_preset_combo_selects() {
 #[test]
 fn topbar_long_output_dir_truncates() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = PathBuf::from("/very/long/path/that/exceeds/thirtytwo/chars/definitely/output");
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -79,7 +82,8 @@ fn topbar_long_output_dir_truncates() {
 
 #[test]
 fn topbar_settings_button_opens() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::topbar::show(ui, app);
@@ -93,7 +97,7 @@ fn topbar_settings_button_opens() {
     };
     if clicked {
         harness.run_steps(2);
-        assert!(harness.state().show_settings, "设置按钮打开面板");
+        assert!(harness.state().show_settings, "Settings按钮打开面板");
     }
 }
 
@@ -102,27 +106,27 @@ fn topbar_settings_button_opens() {
 #[test]
 fn settings_ffmpeg_mode_custom_shows_path_field() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.show_settings = true;
     app.settings.ffmpeg_mode = "custom".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
-            let ctx = ui.ctx().clone();
-            ui::settings_ui::show(&ctx, app);
+            ui::settings_ui::ui_content(ui, app);
         },
         app
     );
     harness.run_steps(2);
-    assert!(harness.query_all_by_label_contains("路径:").count() > 0, "自定义路径字段显示");
+    assert!(harness.query_all_by_label_contains("Path:").count() > 0, "自定义路径字段显示");
 }
 
 #[test]
 fn settings_ffmpeg_mode_combo_select() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
-            let ctx = ui.ctx().clone();
-            ui::settings_ui::show(&ctx, app);
+            ui::settings_ui::ui_content(ui, app);
         },
         app
     );
@@ -134,7 +138,7 @@ fn settings_ffmpeg_mode_combo_select() {
     if hit {
         harness.run_steps(2);
         let clicked = {
-            let mut nodes = harness.query_all_by_label_contains("捆绑");
+            let mut nodes = harness.query_all_by_label_contains("bundled");
             nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
         };
         if clicked {
@@ -147,17 +151,17 @@ fn settings_ffmpeg_mode_combo_select() {
 #[test]
 fn settings_bins_error_display() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.show_settings = true;
-    app.bins_error = Some("测试错误: ffmpeg 未找到".into());
+    app.bins_error = Some("Test错误: ffmpeg 未找到".into());
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
-            let ctx = ui.ctx().clone();
-            ui::settings_ui::show(&ctx, app);
+            ui::settings_ui::ui_content(ui, app);
         },
         app
     );
     harness.run_steps(2);
-    assert!(harness.query_all_by_label_contains("测试错误").count() > 0, "错误显示");
+    assert!(harness.query_all_by_label_contains("Test错误").count() > 0, "错误显示");
 }
 
 // ——— test_dialog 交互 ———
@@ -174,9 +178,9 @@ fn test_dialog_layout_toggle() {
         (app, dialog)
     );
     harness.run_steps(3);
-    // 布局切换按钮
+    // Layout切换按钮
     let clicked = {
-        let mut nodes = harness.query_all_by_label_contains("布局");
+        let mut nodes = harness.query_all_by_label_contains("Layout");
         nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
     };
     if clicked {
@@ -205,7 +209,7 @@ fn test_dialog_close_button() {
     );
     harness.run_steps(3);
     // 渲染即覆盖——窗口标题/区间标签
-    assert!(harness.query_all_by_label_contains("测试").count() > 0);
+    assert!(harness.query_all_by_label_contains("Test").count() > 0);
 }
 
 // ——— ffmpeg/mod.rs 分支（假可执行文件） ———
@@ -249,6 +253,7 @@ fn app_auto_start_triggers_on_add() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.auto_start = true;
     app.settings.output_dir = std::env::temp_dir().join("rv-autostart-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -263,8 +268,8 @@ fn app_auto_start_triggers_on_add() {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    assert!(dispatched, "auto_start 自动派发");
-    // 清理：取消
+    assert!(dispatched, "auto_start Auto派发");
+    // 清理：Cancel
     app.cancel_running();
     for _ in 0..30 {
         app.handle_events();
@@ -275,6 +280,7 @@ fn app_auto_start_triggers_on_add() {
 #[test]
 fn app_add_nonexistent_file_graceful() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.add_files(vec![PathBuf::from("/nonexistent/video-xyz.mkv")]);
     // 探测失败路径覆盖——job 存在但无 probe 或标记失败
     assert!(!app.queue.jobs.is_empty());
@@ -282,10 +288,11 @@ fn app_add_nonexistent_file_graceful() {
 
 #[test]
 fn worker_embedded_subtitle_extraction_failure() {
-    // 内嵌字幕轨不存在时抽取失败——走错误分支
+    // 内嵌Subtitles轨不存在时抽取失败——走错误分支
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/standard.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("rv-embfail-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -321,12 +328,13 @@ fn detail_stereo_mode_display() {
         app
     );
     harness.run_steps(2);
-    assert!(harness.query_all_by_label_contains("3D 元数据").count() > 0, "stereo 元数据显示");
+    assert!(harness.query_all_by_label_contains("3D metadata").count() > 0, "stereo 元数据显示");
 }
 
 #[test]
 fn detail_no_probe_fallback() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.add_files(vec![PathBuf::from("/nonexistent/xyz.mkv")]);
     if app.queue.jobs.is_empty() { return; }
     let mut harness = new_harness!(
@@ -337,6 +345,6 @@ fn detail_no_probe_fallback() {
         app
     );
     harness.run_steps(2);
-    assert!(harness.query_all_by_label_contains("探测信息不可用").count() > 0 || harness.query_all_by_label_contains("详情").count() > 0,
+    assert!(harness.query_all_by_label_contains("Probe info unavailable").count() > 0 || harness.query_all_by_label_contains("Details").count() > 0,
         "无 probe 回退渲染");
 }

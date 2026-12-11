@@ -270,7 +270,7 @@ impl Converter {
 
         if cancel.load(Ordering::Relaxed) || killed {
             let _ = std::fs::remove_file(&part_output);
-            return Err(anyhow!("已取消"));
+            return Err(anyhow!("conversion cancelled"));
         }
         if !status.success() {
             let _ = std::fs::remove_file(&part_output);

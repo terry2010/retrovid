@@ -242,7 +242,7 @@ fn measure_volume(path: &Path) -> Option<f64> {
 fn e2e_2d_basic_conversion() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("2d").join("out.mkv");
+    let out = out_dir("2d").join("out.mp4");
     let spec = make_spec("3ds-2d", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec), "2D 转换必须成功");
     let pr = probe_out(&out);
@@ -259,7 +259,7 @@ fn e2e_2d_basic_conversion() {
 fn e2e_sbs_output_dimensions() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("sbs").join("out.mkv");
+    let out = out_dir("sbs").join("out.mp4");
     let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec), "SBS 转换必须成功");
     let pr = probe_out(&out);
@@ -270,7 +270,7 @@ fn e2e_sbs_output_dimensions() {
 fn e2e_hsbs_aspect_restored() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("hsbs").join("out.mkv");
+    let out = out_dir("hsbs").join("out.mp4");
     let spec = make_spec("3ds-sbs", &dir.join("hsbs.mkv"), &out, Input3DFormat::SbsHalf);
     assert!(run_ffmpeg(&spec), "HSBS 转换必须成功");
     let pr = probe_out(&out);
@@ -290,7 +290,7 @@ fn e2e_hsbs_aspect_restored() {
 fn e2e_eye_separation_no_cross() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("eyesep").join("out.mkv");
+    let out = out_dir("eyesep").join("out.mp4");
     let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec));
     // 左眼区（0-400）应是 testsrc2，右眼区（400-800）应是 smptebars
@@ -312,7 +312,7 @@ fn e2e_eye_separation_no_cross() {
 fn e2e_ou_conversion() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("ou").join("out.mkv");
+    let out = out_dir("ou").join("out.mp4");
     let spec = make_spec("3ds-sbs", &dir.join("ou.mkv"), &out, Input3DFormat::Ou);
     assert!(run_ffmpeg(&spec), "OU 转换必须成功");
     let pr = probe_out(&out);
@@ -323,7 +323,7 @@ fn e2e_ou_conversion() {
 fn e2e_anaglyph_produces_output() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("ana").join("out.mkv");
+    let out = out_dir("ana").join("out.mp4");
     let spec = make_spec("3ds-sbs", &dir.join("anaglyph.mkv"), &out, Input3DFormat::AnaglyphRedCyan);
     assert!(run_ffmpeg(&spec), "红蓝转换必须成功");
     let pr = probe_out(&out);
@@ -334,7 +334,7 @@ fn e2e_anaglyph_produces_output() {
 fn e2e_narrow_content_padded_to_800() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("narrow").join("out.mkv");
+    let out = out_dir("narrow").join("out.mp4");
     // narrow43 是 4:3 双拼（1280x480），按 SBS 处理
     let spec = make_spec("3ds-sbs", &dir.join("narrow43.mkv"), &out, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec), "窄幅转换必须成功");
@@ -347,12 +347,12 @@ fn e2e_audio_track_selection() {
     ensure_assets();
     let dir = assets_dir();
     // 选轨 0（轻声）
-    let out0 = out_dir("a0").join("out.mkv");
+    let out0 = out_dir("a0").join("out.mp4");
     let mut spec = make_spec("3ds-2d", &dir.join("multi_audio.mkv"), &out0, Input3DFormat::Sbs);
     spec.audio_track = Some(0);
     assert!(run_ffmpeg(&spec));
     // 选轨 1（重声）
-    let out1 = out_dir("a1").join("out.mkv");
+    let out1 = out_dir("a1").join("out.mp4");
     let mut spec = make_spec("3ds-2d", &dir.join("multi_audio.mkv"), &out1, Input3DFormat::Sbs);
     spec.audio_track = Some(1);
     assert!(run_ffmpeg(&spec));
@@ -382,7 +382,7 @@ fn e2e_subtitle_burn_pixels() {
     assert!(count >= 1);
 
     // 烧录转换
-    let out = out_dir("burn").join("out.mkv");
+    let out = out_dir("burn").join("out.mp4");
     let mut spec = make_spec("3ds-2d", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
     spec.subtitles.source = SubtitleSource::External(dir.join("ext_utf8.srt"));
     spec.subtitles.mode = SubtitleMode::Burn;
@@ -390,7 +390,7 @@ fn e2e_subtitle_burn_pixels() {
     assert!(run_ffmpeg(&spec), "烧录转换必须成功");
 
     // 无字幕对照
-    let out_clean = out_dir("burnclean").join("out.mkv");
+    let out_clean = out_dir("burnclean").join("out.mp4");
     let spec_clean = make_spec("3ds-2d", &dir.join("2d.mkv"), &out_clean, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec_clean));
 
@@ -436,14 +436,14 @@ fn e2e_subtitle_sbs_dual_copy() {
     assert!(ass_text.contains("PlayResX: 800"));
 
     // 烧录
-    let out = out_dir("sbsburn").join("out.mkv");
+    let out = out_dir("sbsburn").join("out.mp4");
     let mut spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
     spec.subtitles.source = SubtitleSource::External(dir.join("ext_utf8.srt"));
     spec.burn_ass_file = Some(ass_path);
     assert!(run_ffmpeg(&spec), "SBS 烧录成功");
 
     // 左右半幅底部区域都应有字幕痕迹（与对照帧 diff）
-    let out_clean = out_dir("sbsburnclean").join("out.mkv");
+    let out_clean = out_dir("sbsburnclean").join("out.mp4");
     let spec_clean = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out_clean, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec_clean));
     let f_burn = extract_frame_gray(&out, 1.0, 800, 240).unwrap();
@@ -484,7 +484,7 @@ fn e2e_gbk_subtitle_transcoding() {
 fn e2e_mux_mode_embeds_track() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("mux").join("out.mkv");
+    let out = out_dir("mux").join("out.mp4");
     let mut spec = make_spec("psvita", &dir.join("with_subs.mkv"), &out, Input3DFormat::Sbs);
     spec.subtitles.mode = SubtitleMode::Mux;
     spec.subtitles.source = SubtitleSource::Embedded { track: 0 };
@@ -512,7 +512,7 @@ fn e2e_embedded_extraction_pipeline() {
 fn e2e_seek_duration() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("seek").join("out.mkv");
+    let out = out_dir("seek").join("out.mp4");
     let mut spec = make_spec("3ds-2d", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
     spec.seek_secs = Some(1.0);
     spec.duration_secs = Some(2.0);
@@ -538,7 +538,7 @@ fn e2e_psp_preset_baseline() {
 fn e2e_psvita_preset() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("vita").join("out.mkv");
+    let out = out_dir("vita").join("out.mp4");
     let spec = make_spec("psvita", &dir.join("2d.mkv"), &out, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec), "Vita 转换必须成功");
     let pr = probe_out(&out);
@@ -549,7 +549,7 @@ fn e2e_psvita_preset() {
 fn e2e_no_stereo_metadata_leak() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("nostereo").join("out.mkv");
+    let out = out_dir("nostereo").join("out.mp4");
     let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec));
     let pr = probe_out(&out);

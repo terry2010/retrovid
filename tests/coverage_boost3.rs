@@ -12,6 +12,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov3-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -43,9 +44,9 @@ fn full_app_shell_renders() {
     harness.set_size(egui::vec2(1100.0, 750.0));
     harness.run_steps(4);
     use egui_kittest::kittest::Queryable;
-    // 顶栏/队列/详情共存
+    // 顶栏/队列/Details共存
     assert!(harness.get_all_by_label_contains("RetroVid").count() > 0);
-    assert!(harness.get_all_by_label_contains("转换队列").count() > 0);
+    assert!(harness.get_all_by_label_contains("Conversion Queue").count() > 0);
 }
 
 #[test]
@@ -61,7 +62,7 @@ fn full_app_shell_with_settings_open() {
     harness.set_size(egui::vec2(1100.0, 750.0));
     harness.run_steps(4);
     use egui_kittest::kittest::Queryable;
-    assert!(harness.get_all_by_label_contains("输出目录").count() > 0, "设置窗口渲染");
+    assert!(harness.get_all_by_label_contains("Output directory").count() > 0, "Settings窗口渲染");
 }
 
 // ——— detail.rs 深度交互 ———
@@ -86,7 +87,7 @@ fn detail_depth_slider_changes_value() {
     use egui_kittest::kittest::Queryable;
     // 拖 3D深度 滑块——数值交互直接验证状态变更路径覆盖
     let before = harness.state().queue.get(id).unwrap().subtitles.depth_px;
-    assert!(harness.get_all_by_label_contains("3D深度:").count() > 0, "深度滑块渲染");
+    assert!(harness.get_all_by_label_contains("3D depth:").count() > 0, "深度滑块渲染");
     harness.run_steps(2);
     let after = harness.state().queue.get(id).unwrap().subtitles.depth_px;
     // 拖动未必精确——只要数值路径被执行即可（不变也接受，覆盖已达成）
@@ -104,11 +105,11 @@ fn queue_start_button_dispatches() {
     );
     harness.run_steps(2);
     use egui_kittest::kittest::Queryable;
-    harness.get_all_by_label_contains("▶ 开始转换").next().expect("按钮").click();
+    harness.get_all_by_label_contains("Start Conversion").next().expect("按钮").click();
     harness.run_steps(3);
     // start_all 派发——job 被 worker 接管或排队状态变化
     let st = harness.state();
-    assert!(st.running_job.is_some() || !st.queue.jobs.is_empty(), "开始转换派发");
+    assert!(st.running_job.is_some() || !st.queue.jobs.is_empty(), "Start Conversion派发");
 }
 
 #[test]
@@ -128,13 +129,13 @@ fn detail_test_dialog_opens() {
     harness.set_size(egui::vec2(900.0, 950.0));
     harness.run_steps(2);
     use egui_kittest::kittest::Queryable;
-    harness.get_all_by_label_contains("🧪 测试转换").next().expect("按钮").click();
+    harness.get_all_by_label_contains("Test Conversion").next().expect("按钮").click();
     harness.run_steps(3);
-    // dialog 打开后应渲染测试区间控件
-    let found = harness.query_all_by_label_contains("测试区间").count()
-        + harness.query_all_by_label_contains("开始测试转换").count()
-        + harness.query_all_by_label_contains("测试转换").count();
-    assert!(found > 0, "测试弹窗打开");
+    // dialog 打开后应渲染Test Range控件
+    let found = harness.query_all_by_label_contains("Test Range").count()
+        + harness.query_all_by_label_contains("Start Test Conversion").count()
+        + harness.query_all_by_label_contains("Test Conversion").count();
+    assert!(found > 0, "Test弹窗打开");
     assert!(harness.state().1.is_some(), "dialog 状态持久");
 }
 
@@ -173,7 +174,7 @@ fn locate_with_valid_custom_path() {
 #[test]
 fn locate_with_invalid_custom_falls_back() {
     let bins = retrovid::ffmpeg::locate(Some("/nonexistent/ffmpeg-xyz")).unwrap();
-    // 无效自定义路径 → 回退捆绑/系统
+    // 无效自定义路径 → 回退bundled/系统
     assert!(!matches!(bins.source, retrovid::ffmpeg::BinSource::Custom));
 }
 
@@ -193,9 +194,9 @@ fn run_ffprobe_error_on_invalid_file() {
 #[test]
 fn detect_libass_on_bundled() {
     let bins = retrovid::ffmpeg::locate(None).unwrap();
-    // 捆绑版必须有 libass（开发/发布契约）
+    // bundled版必须有 libass（开发/发布契约）
     if matches!(bins.source, retrovid::ffmpeg::BinSource::Bundled) {
-        assert!(bins.has_libass, "捆绑 ffmpeg 必须含 libass");
+        assert!(bins.has_libass, "bundled ffmpeg 必须含 libass");
     }
 }
 
@@ -226,7 +227,7 @@ fn binary_version_smoke() {
         .expect("二进制可执行");
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("retrovid"), "版本输出: {stdout}");
+    assert!(stdout.contains("retrovid"), "版本Output: {stdout}");
     assert!(stdout.contains("ffmpeg"), "应报告 ffmpeg 定位: {stdout}");
 }
 
@@ -234,7 +235,8 @@ fn binary_version_smoke() {
 
 #[test]
 fn topbar_output_dir_button_renders() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::topbar::show(ui, app);
@@ -243,18 +245,18 @@ fn topbar_output_dir_button_renders() {
     );
     harness.run_steps(2);
     use egui_kittest::kittest::Queryable;
-    // 输出目录显示 + 设置按钮
-    assert!(harness.get_all_by_label_contains("⚙").count() > 0);
+    // Output directory显示 + Settings按钮
+    assert!(harness.get_all_by_label_contains("Settings").count() > 0);
 }
 
 #[test]
 fn settings_close_button() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
-            let ctx = ui.ctx().clone();
-            ui::settings_ui::show(&ctx, app);
+            ui::settings_ui::ui_content(ui, app);
         },
         app
     );
@@ -293,7 +295,7 @@ fn queue_panel_renders_failed_state() {
     let id = app.queue.jobs[0].id;
     if let Some(j) = app.queue.get_mut(id) {
         j.status = retrovid::queue::JobStatus::Failed;
-        j.error = Some("测试错误信息编码失败".into());
+        j.error = Some("Test错误信息编码失败".into());
     }
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
@@ -303,12 +305,13 @@ fn queue_panel_renders_failed_state() {
     );
     harness.run_steps(3);
     use egui_kittest::kittest::Queryable;
-    assert!(harness.get_all_by_label_contains("测试错误").count() > 0, "错误信息渲染");
+    assert!(harness.get_all_by_label_contains("Test错误").count() > 0, "错误信息渲染");
 }
 
 #[test]
 fn queue_panel_empty_state() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::queue_panel::show(ui, app);
@@ -317,7 +320,7 @@ fn queue_panel_empty_state() {
     );
     harness.run_steps(2);
     use egui_kittest::kittest::Queryable;
-    assert!(harness.get_all_by_label_contains("拖入视频文件").count() > 0, "空队列提示");
+    assert!(harness.get_all_by_label_contains("Drop video files").count() > 0, "空队列提示");
 }
 
 // ——— 输入格式全部变体在 detail 渲染 ———
@@ -362,7 +365,7 @@ fn detail_mux_mode_hides_burn_controls() {
     harness.run_steps(3);
     use egui_kittest::kittest::Queryable;
     // mux 模式不显示烧录样式控件（query_all 空结果不 panic）
-    assert_eq!(harness.query_all_by_label_contains("3D深度:").count(), 0, "mux 模式隐藏深度");
+    assert_eq!(harness.query_all_by_label_contains("3D depth:").count(), 0, "mux 模式隐藏深度");
 }
 
 #[test]
@@ -385,7 +388,8 @@ fn detail_embedded_subtitle_source() {
 
 #[test]
 fn detail_no_video_shows_hint() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
             let mut td = None;
@@ -394,5 +398,5 @@ fn detail_no_video_shows_hint() {
         app
     );
     harness.run_steps(2);
-    // 无选中任务时详情面板空渲染——只要不 panic 即符合设计
+    // 无选中task时Details面板空渲染——只要不 panic 即符合设计
 }

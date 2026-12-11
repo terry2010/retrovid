@@ -1,18 +1,38 @@
 use crate::app::AppState;
+use crate::i18n::{trf, Lang};
+use crate::t;
+use crate::ui::theme::{colors, dim_text, metrics, primary_button, section_label};
 
-/// 设置窗口
-pub fn show(ctx: &egui::Context, state: &mut AppState) {
-    let mut open = true;
-    egui::Window::new("⚙ 设置")
-        .id(egui::Id::unique("settings_window"))
-        .open(&mut open)
-        .default_width(430.0)
-        .show(ctx, |ui| {
-            ui.strong("ffmpeg");
+/// 设置面板内容——在独立 viewport / 测试 Ui 中渲染
+pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
+    let lang = state.lang();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_space(metrics::SPACE_SM);
+            // —— 语言 ——
+            section_label(ui, t!(lang, "Language:"));
             ui.horizontal(|ui| {
-                ui.label("来源:");
-                for (mode, label) in [("auto", "自动"), ("bundled", "捆绑"), ("system", "系统"), ("custom", "自定义")] {
-                    if ui.selectable_label(state.settings.ffmpeg_mode == mode, label).clicked() {
+                for l in Lang::ALL {
+                    let selected = state.settings.language == l.code();
+                    if ui.selectable_label(selected, l.native_name()).clicked() {
+                        state.settings.language = l.code().to_string();
+                        let _ = state.settings.save();
+                    }
+                }
+                // auto 选项
+                if ui.selectable_label(state.settings.language == "auto", format!("{} ({})", t!(lang, "auto"), crate::i18n::Lang::detect_system().native_name())).clicked() {
+                    state.settings.language = "auto".into();
+                    let _ = state.settings.save();
+                }
+            });
+            ui.add_space(metrics::SPACE_SM);
+            ui.separator();
+
+            // —— ffmpeg ——
+            section_label(ui, "ffmpeg");
+            ui.horizontal(|ui| {
+                dim_text(ui, t!(lang, "Source:"));
+                for (mode, key) in [("auto", "auto"), ("bundled", "bundled"), ("system", "system"), ("custom", "custom")] {
+                    if ui.selectable_label(state.settings.ffmpeg_mode == mode, crate::i18n::tr(lang, key)).clicked() {
                         state.settings.ffmpeg_mode = mode.into();
                         let _ = state.settings.save();
                     }
@@ -20,25 +40,27 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             });
             if state.settings.ffmpeg_mode == "custom" {
                 ui.horizontal(|ui| {
-                    ui.label("路径:");
+                    dim_text(ui, t!(lang, "Path:"));
                     ui.text_edit_singleline(&mut state.settings.ffmpeg_custom_path);
                 });
             }
             if let Some(bins) = &state.bins {
-                ui.small(format!("当前: {}（{}）", bins.ffmpeg.display(), bins.source));
+                dim_text(ui, trf(lang, "Current: {} ({})", &[&bins.ffmpeg.display().to_string(), &crate::i18n::tr_binsource(lang, bins.source)]));
             }
             if let Some(err) = &state.bins_error {
-                ui.colored_label(egui::Color32::RED, err);
+                ui.label(egui::RichText::new(err).size(metrics::FONT_SMALL).color(colors::DANGER));
             }
+            ui.add_space(metrics::SPACE_SM);
             ui.separator();
 
-            ui.strong("转换");
+            // —— 转换 ——
+            section_label(ui, t!(lang, "Conversion"));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut state.settings.auto_start, "文件入队后自动开始转换");
+                ui.checkbox(&mut state.settings.auto_start, t!(lang, "Auto-start conversion when files are added"));
             });
             ui.horizontal(|ui| {
-                ui.label("输出目录:");
-                ui.monospace(state.settings.output_dir.to_string_lossy().to_string());
+                dim_text(ui, t!(lang, "Output directory:"));
+                ui.monospace(egui::RichText::new(state.settings.output_dir.to_string_lossy().to_string()).size(metrics::FONT_SMALL));
                 if ui.button("…").clicked() {
                     if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                         state.settings.output_dir = dir;
@@ -46,27 +68,31 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                     }
                 }
             });
+            ui.add_space(metrics::SPACE_SM);
             ui.separator();
 
-            ui.strong("自定义预设");
-            ui.small("用户预设目录（与内置同 ID 可覆盖）:");
+            // —— 自定义预设 ——
+            section_label(ui, t!(lang, "Custom presets"));
+            dim_text(ui, t!(lang, "User preset dir (same ID overrides built-in):"));
             let dir = crate::presets::user_preset_dir();
             ui.horizontal(|ui| {
-                ui.monospace(dir.to_string_lossy().to_string());
-                if ui.button("打开").clicked() {
+                ui.monospace(egui::RichText::new(dir.to_string_lossy().to_string()).size(metrics::FONT_SMALL));
+                if ui.button(t!(lang, "Open")).clicked() {
                     let _ = std::fs::create_dir_all(&dir);
+                    #[cfg(target_os = "macos")]
                     let _ = std::process::Command::new("open").arg(&dir).spawn();
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    #[cfg(target_os = "linux")]
+                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
                 }
             });
+            ui.add_space(metrics::SPACE_MD);
             ui.separator();
 
-            if ui.button("保存并关闭").clicked() {
+            if primary_button(ui, t!(lang, "Save & Close")).clicked() {
                 let _ = state.settings.save();
                 state.show_settings = false;
             }
         });
-    if !open {
-        state.show_settings = false;
-        let _ = state.settings.save();
-    }
 }

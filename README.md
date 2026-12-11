@@ -1,41 +1,47 @@
 # RetroVid
 
-复古掌机视频转换器——把普通视频一键转成 3DS / PSP / PS Vita 可播放的格式。
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-## 特性
+Retro handheld video converter — turn ordinary videos into formats playable on **Nintendo 3DS**, **PSP**, and **PS Vita** with one click.
 
-- **3DS 3D 视频**：SBS/上下/红蓝/HSBS 等 12 种 3D 片源自动识别 → topos 可用的 800×240 SBS MKV
-- **PSP / PS Vita**：480×272 MP4（AVC baseline）、960×544 MKV（High profile）
-- **硬字幕烧录**：外挂/内嵌字幕（GBK/BIG5/UTF-8 自动转码），SBS 片源支持双眼字幕+3D 深度偏移
-- **音轨选择**：多音轨源任意选轨
-- **测试转换弹窗**：有声预览原片+成品、任意选段试转 3s/5s/10s/30s、样片另存为
-- **批量队列**：拖拽入队、顺序转换、`.part` 半成品保护、失败自动清理
-- **内置 ffmpeg**：开箱即用，无需安装任何依赖
+![RetroVid main window (English)](.github/screenshots/main-en.png)
 
-## 下载
+## Features
 
-见 [Releases](../../releases) 页面：macOS（.dmg/.app）、Windows（.zip）、Linux（tar.gz）。
+- **3DS 3D video**: auto-detects 12 kinds of 3D sources (SBS / over-under / anaglyph / half-width variants) → 800×240 SBS MKV ready for topos
+- **PSP / PS Vita**: 480×272 MP4 (AVC baseline), 960×544 MKV (High profile)
+- **Hardcoded subtitles**: external or embedded tracks (GBK/BIG5/UTF-8 auto-transcoded), dual-eye subtitles with 3D depth offset on SBS sources
+- **Audio track selection**: pick any track from multi-audio sources
+- **Test conversion window**: preview source and output with sound, test-convert any 3s/5s/10s/30s range, save sample clips
+- **Batch queue**: drag & drop, sequential conversion, `.part` incomplete-file protection, automatic cleanup on failure
+- **Bundled ffmpeg**: works out of the box — nothing to install
+- **Trilingual UI**: English / 中文 / 日本語, auto-detects system language
 
-## 构建
+## Download
+
+See [Releases](../../releases): macOS (.dmg), Windows (.zip), Linux (tar.gz).
+
+On macOS the app is ad-hoc signed — right-click → Open on first launch.
+
+## Build
 
 ```bash
 cargo build --release
-# ffmpeg/ffprobe 静态构建放入 bin/ 目录即自动捆绑识别
+# place static ffmpeg/ffprobe builds in bin/ — they are bundled automatically
 ./target/release/retrovid
 ```
 
-## 测试
+## Test
 
 ```bash
-cargo test                    # 单元测试
-cargo test --test e2e         # 全自动 e2e（合成片源→真实转换→像素/参数反验）
-cargo test --test integration # worker/预览管线集成测试
-cargo llvm-cov                # 覆盖率（门禁 ≥90%）
+cargo test                    # unit tests
+cargo test --test e2e         # fully automatic e2e (synthetic sources → real conversion → pixel/parameter verification)
+cargo llvm-cov                # coverage (gate: ≥90%)
 ```
 
-## 许可
+## License
 
-**Business Source License 1.1**——源码可见、可改、可非商用使用；禁止商用竞品。
-每个版本发布满 **4 年**后自动转为 **Apache-2.0**（真开源）。详见 [LICENSE](LICENSE)。
+**Business Source License 1.1** — source-available, free for non-commercial use; commercial competition prohibited.
+Every release automatically converts to **Apache-2.0** (true open source) **4 years** after publication. See [LICENSE](LICENSE).
 
-捆绑的 FFmpeg 为 GPL 许可的独立程序（mere aggregation），其源码与许可信息见 [NOTICE](NOTICE)。
+The bundled FFmpeg is a GPL-licensed separate program (mere aggregation); its sources and license information are in [NOTICE](NOTICE).

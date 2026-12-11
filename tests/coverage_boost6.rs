@@ -10,6 +10,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov6-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -79,14 +80,14 @@ fn test_dialog_duration_radios() {
         };
         if clicked { harness.run_steps(1); }
     }
-    // 布局切换
+    // Layout切换
     let clicked_layout = {
-        let mut nodes = harness.query_all_by_label_contains("布局");
+        let mut nodes = harness.query_all_by_label_contains("Layout");
         nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
     };
     if clicked_layout {
         harness.run_steps(3);
-        // 切换后再渲染——水平布局分支
+        // 切换后再渲染——水平Layout分支
         harness.run_steps(2);
     }
 }
@@ -105,7 +106,7 @@ fn test_dialog_cancel_during_conversion() {
     harness.run_steps(3);
     // 启动转换
     let started = {
-        let mut nodes = harness.query_all_by_label_contains("▶ 开始测试转换");
+        let mut nodes = harness.query_all_by_label_contains("▶ Start Test Conversion");
         nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
     };
     if started {
@@ -114,9 +115,9 @@ fn test_dialog_cancel_during_conversion() {
             harness.step();
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        // 点取消——覆盖取消分支
+        // 点Cancel——覆盖Cancel分支
         let cancelled = {
-            let mut nodes = harness.query_all_by_label_contains("取消");
+            let mut nodes = harness.query_all_by_label_contains("Cancel");
             nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
         };
         if cancelled {
@@ -170,11 +171,12 @@ fn worker_ffmpeg_failure_cleans_part_file() {
     std::fs::create_dir_all(&out_dir).unwrap();
 
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = out_dir.clone();
     app.add_files(vec![garbage.clone()]);
     if app.queue.jobs.is_empty() { return; }
     let id = app.queue.jobs[0].id;
-    // 无 probe（垃圾文件探测失败）——start_job 可能无法构建任务，宽松处理
+    // 无 probe（垃圾文件探测失败）——start_job 可能无法构建task，宽松处理
     app.start_job(id, Some(2));
     for _ in 0..100 {
         app.handle_events();
@@ -209,7 +211,7 @@ fn locate_custom_without_ffprobe_pair() {
     assert!(result.is_ok(), "孤立自定义 ffmpeg 仍可定位（ffprobe 走 PATH fallback）");
 }
 
-// ——— detail 质量/容器显示变体 ———
+// ——— detail 质量/Container显示变体 ———
 
 #[test]
 fn detail_all_presets_render() {
@@ -227,7 +229,7 @@ fn detail_all_presets_render() {
             app
         );
         harness.run_steps(2);
-        assert!(harness.query_all_by_label_contains("容器").count() > 0, "{preset} 详情渲染");
+        assert!(harness.query_all_by_label_contains("Container").count() > 0, "{preset} Details渲染");
     }
 }
 
@@ -237,7 +239,7 @@ fn detail_error_state_display() {
     let id = app.queue.jobs[0].id;
     if let Some(j) = app.queue.get_mut(id) {
         j.status = retrovid::queue::JobStatus::Failed;
-        j.error = Some("编码失败测试".into());
+        j.error = Some("编码失败Test".into());
     }
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {

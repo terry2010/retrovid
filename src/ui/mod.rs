@@ -1,10 +1,12 @@
 pub mod detail;
+pub mod theme;
 pub mod queue_panel;
 pub mod settings_ui;
 pub mod test_dialog;
 pub mod topbar;
 
 use crate::app::AppState;
+use crate::t;
 use egui::Context;
 
 /// egui 主应用壳——仅渲染与事件转发，逻辑全在 AppState
@@ -16,6 +18,7 @@ pub struct RetroVidApp {
 impl RetroVidApp {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         install_cjk_fonts(&_cc.egui_ctx);
+        theme::install(&_cc.egui_ctx);
         Self {
             state: AppState::new(),
             test_dialog: None,
@@ -38,12 +41,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         ctx.request_repaint();
     }
 
-    // 2. 拖拽文件
+    // 2. 拖拽文件——字幕文件分流到选中任务的字幕源，视频文件入队
     let dropped = ctx.input(|i| i.raw.dropped_files.clone());
     if !dropped.is_empty() {
         let paths: Vec<std::path::PathBuf> = dropped.iter().map(|f| f.path().to_path_buf()).collect();
         if !paths.is_empty() {
-            state.add_files(paths);
+            state.add_files_with_subtitle_routing(paths);
         }
     }
 
@@ -51,20 +54,26 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
     topbar::show(ui, state);
 
     // 4. 底部状态栏
-    egui::Panel::bottom("statusbar").show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(state.status_summary());
-            ui.separator();
-            if let Some(bins) = &state.bins {
-                ui.small(format!("ffmpeg: {}", bins.source));
-            } else {
-                ui.colored_label(egui::Color32::RED, "ffmpeg 未找到！");
-            }
-            ui.separator();
-            // 日志滚动（最后一行）
-            if let Some(last) = state.logs.back() {
-                ui.small(last);
-            }
+    let lang = state.lang();
+    egui::Panel::bottom("statusbar")
+        .exact_size(26.0)
+        .frame(egui::Frame::NONE.fill(theme::colors::BG_PANEL).inner_margin(egui::Margin::symmetric(theme::metrics::SPACE_LG as i8, 0)))
+        .show(ui, |ui| {
+        ui.centered_and_justified(|ui| {
+            ui.horizontal(|ui| {
+                theme::dim_text(ui, state.status_summary());
+                ui.separator();
+                if let Some(bins) = &state.bins {
+                    theme::dim_text(ui, format!("ffmpeg: {}", crate::i18n::tr_binsource(lang, bins.source)));
+                } else {
+                    ui.label(egui::RichText::new(t!(lang, "ffmpeg not found!")).size(theme::metrics::FONT_SMALL).color(theme::colors::DANGER));
+                }
+                ui.separator();
+                // 日志滚动（最后一行）
+                if let Some(last) = state.logs.back() {
+                    theme::dim_text(ui, last);
+                }
+            });
         });
     });
 
@@ -82,7 +91,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("test_conversion_window"),
             egui::ViewportBuilder::default()
-                .with_title("测试转换")
+                .with_title(crate::i18n::tr(state.lang(), "Test Conversion"))
                 .with_inner_size([760.0, 920.0])
                 .with_min_inner_size([520.0, 640.0]),
             |ui, _class| {
@@ -104,9 +113,32 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         }
     }
 
-    // 8. 设置窗口
+    // 8. 设置——独立 OS 窗口（viewport）
     if state.show_settings {
-        settings_ui::show(&ctx, state);
+        let mut close = false;
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("settings_window"),
+            egui::ViewportBuilder::default()
+                .with_title(crate::i18n::tr(state.lang(), "Settings"))
+                .with_inner_size([520.0, 560.0])
+                .with_min_inner_size([420.0, 400.0]),
+            |ui, _class| {
+                let vctx = ui.ctx().clone();
+                if vctx.input(|i| i.viewport().close_requested()) {
+                    close = true;
+                }
+                egui::Frame::NONE
+                    .fill(crate::ui::theme::colors::BG_PANEL)
+                    .inner_margin(egui::Margin::same(crate::ui::theme::metrics::SPACE_LG as i8))
+                    .show(ui, |ui| {
+                        settings_ui::ui_content(ui, state);
+                    });
+            },
+        );
+        if close {
+            state.show_settings = false;
+            let _ = state.settings.save();
+        }
     }
 
     // 9. 预览/进度活跃时持续重绘
@@ -117,7 +149,26 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
 
 /// CJK 字体加载：egui 默认字体无中文，加载系统字体
 pub fn install_cjk_fonts(ctx: &Context) {
+    install_fonts(ctx)
+}
+
+/// 字体安装：Inter 正文字体（多字重）+ CJK + phosphor 图标
+pub fn install_fonts(ctx: &Context) {
     let mut fonts = egui::FontDefinitions::default();
+    // Inter 正文字体——商业 UI 标准字重（Ubuntu-Light 太细是"看不清"的根因）
+    let inter_regular = include_bytes!("../../assets/fonts/inter-400.ttf");
+    let inter_semibold = include_bytes!("../../assets/fonts/inter-600.ttf");
+    fonts.font_data.insert("inter".into(), std::sync::Arc::new(egui::FontData::from_static(inter_regular)));
+    fonts.font_data.insert("inter-semibold".into(), std::sync::Arc::new(egui::FontData::from_static(inter_semibold)));
+    // Proportional 链首插入 Inter——缺失字形（如 →）沿原链回退
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "inter".into());
+    // 半粗字重 family——标题/强调用
+    fonts.families.insert(
+        egui::FontFamily::Name("semibold".into()),
+        vec!["inter-semibold".into(), "inter".into()],
+    );
+    // phosphor 图标字体（作为独立 family 追加到 proportional 末尾——图标码位不冲突）
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     // 注意：egui 无法解析 .ttc 合集——优先真正的 .ttf/.otf
     let candidates = [
         // macOS：Arial Unicode MS 全 CJK 覆盖的真 TTF

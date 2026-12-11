@@ -43,3 +43,11 @@ rodio, serde, encoding_rs, chardetng, and others), each governed by their
 respective licenses (predominantly MIT/Apache-2.0). See Cargo.toml and
 Cargo.lock for the full dependency tree; licenses are reproduced in the
 crates' source distributions available from https://crates.io.
+
+================================================================================
+Phosphor Icons
+================================================================================
+The application UI uses icons from the Phosphor Icons family
+(https://phosphoricons.com), embedded via the egui-phosphor crate.
+Phosphor Icons are licensed under the MIT license.
+https://github.com/phosphor-icons/web/blob/master/LICENSE

@@ -1,0 +1,132 @@
+//! 三语切换端到端测试——UI 真实渲染三语验证
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::Harness;
+use retrovid::app::AppState;
+use retrovid::ui;
+use std::path::PathBuf;
+
+fn app_with_job(lang: &str) -> AppState {
+    let mut app = AppState::new();
+    app.settings.language = lang.into();
+    let id = app.queue.add(PathBuf::from("/tmp/demo.mkv"), "3ds-sbs");
+    app.probes.insert(id, retrovid::ffmpeg::probe::ProbeResult {
+        duration_secs: 120.0,
+        width: 1920, height: 1080, fps: 24.0,
+        video_codec: "h264".into(),
+        audio_streams: vec![],
+        subtitle_streams: vec![],
+        size_bytes: 1_000_000,
+        format_name: "matroska".into(),
+        stereo_mode: None,
+    });
+    app.selected = Some(id);
+    app
+}
+
+fn fonts<State>(h: &mut Harness<'_, State>) {
+    let ctx = h.ctx.clone();
+    retrovid::ui::install_cjk_fonts(&ctx);
+}
+
+fn harness_for(app: AppState) -> Harness<'static, AppState> {
+    let mut h = Harness::builder()
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui: &mut egui::Ui, app: &mut AppState| {
+                let mut td = None;
+                ui::show(ui, app, &mut td);
+            },
+            app,
+        );
+    fonts(&mut h);
+    h.set_size(egui::vec2(1100.0, 800.0));
+    h
+}
+
+#[test]
+fn english_ui_renders() {
+    let mut h = harness_for(app_with_job("en"));
+    h.run_steps(3);
+    assert!(h.get_all_by_label_contains("Conversion Queue").count() > 0, "英文队列标题");
+    assert!(h.get_all_by_label_contains("Start Conversion").count() > 0, "英文按钮");
+    assert!(h.get_all_by_label_contains("Details").count() > 0, "英文详情");
+}
+
+#[test]
+fn chinese_ui_renders() {
+    let mut h = harness_for(app_with_job("zh"));
+    h.run_steps(3);
+    assert!(h.get_all_by_label_contains("转换队列").count() > 0, "中文队列标题");
+    assert!(h.get_all_by_label_contains("开始转换").count() > 0, "中文按钮");
+    assert!(h.get_all_by_label_contains("详情").count() > 0, "中文详情");
+}
+
+#[test]
+fn japanese_ui_renders() {
+    let mut h = harness_for(app_with_job("ja"));
+    h.run_steps(3);
+    assert!(h.get_all_by_label_contains("変換キュー").count() > 0, "日文队列标题");
+    assert!(h.get_all_by_label_contains("変換開始").count() > 0, "日文按钮");
+    assert!(h.get_all_by_label_contains("詳細").count() > 0, "日文详情");
+}
+
+#[test]
+fn language_switch_button_cycles() {
+    let mut h = harness_for(app_with_job("en"));
+    h.run_steps(2);
+    // 点击语言切换按钮（phosphor TRANSLATE 图标 + "English"）
+    let clicked1 = {
+        let btn = h.get_all_by_label_contains("English").find(|n| {
+            n.accesskit_node().role() == egui::accesskit::Role::Button
+        });
+        if let Some(btn) = btn {
+            btn.click();
+            true
+        } else {
+            false
+        }
+    };
+    assert!(clicked1, "语言按钮存在");
+    h.run_steps(2);
+    assert_eq!(h.state().settings.language, "zh", "点击后切到中文");
+    // 再点击 → 日文
+    let clicked2 = {
+        let b2 = h.get_all_by_label_contains("中文").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button);
+        if let Some(b2) = b2 {
+            b2.click();
+            true
+        } else {
+            false
+        }
+    };
+    if clicked2 {
+        h.run_steps(2);
+        assert_eq!(h.state().settings.language, "ja", "再点切到日文");
+    }
+}
+
+#[test]
+fn detail_panel_trilingual_strings() {
+    for (lang, input_label, preset_label) in [
+        ("en", "Input", "Output Preset"),
+        ("zh", "输入", "输出预设"),
+        ("ja", "入力", "出力プリセット"),
+    ] {
+        let mut h = harness_for(app_with_job(lang));
+        h.run_steps(2);
+        assert!(h.get_all_by_label_contains(input_label).count() > 0, "{lang} 输入区");
+        assert!(h.get_all_by_label_contains(preset_label).count() > 0, "{lang} 预设区");
+    }
+}
+
+#[test]
+fn format_template_substitution_works() {
+    // 模板占位符替换在 UI 真实渲染中正确（regression: {quality} 曾未替换）
+    use retrovid::i18n::{trf, Lang};
+    let s = trf(Lang::En, "Quality: {}   Audio: {} {}", &[&"CRF 16", &"aac", &"128k"]);
+    assert_eq!(s, "Quality: CRF 16   Audio: aac 128k");
+    let zh = trf(Lang::Zh, "Quality: {}   Audio: {} {}", &[&"CRF 16", &"aac", &"128k"]);
+    assert!(zh.contains("CRF 16"), "中文模板也应替换: {zh}");
+    assert!(!zh.contains("{quality}"), "不应残留未替换占位符");
+}

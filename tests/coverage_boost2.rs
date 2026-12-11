@@ -191,6 +191,7 @@ fn app_start_job_full_cycle() {
         return;
     }
     let mut app = AppState::new();
+    app.settings.language = "zh".into();
     // 输出定向到临时目录
     app.settings.output_dir = std::env::temp_dir().join("retrovid-appstate-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
@@ -222,6 +223,7 @@ fn app_start_job_full_cycle() {
 #[test]
 fn app_start_all_dispatch() {
     let mut app = AppState::new();
+    app.settings.language = "zh".into();
     app.queue.add(PathBuf::from("/nonexistent/a.mkv"), "3ds-sbs");
     app.queue.add(PathBuf::from("/nonexistent/b.mkv"), "psp");
     app.start_all();
@@ -234,6 +236,7 @@ fn app_start_all_dispatch() {
 #[test]
 fn app_cancel_running() {
     let mut app = AppState::new();
+    app.settings.language = "zh".into();
     app.cancel_running(); // 无运行任务也不 panic
     assert!(app.logs.iter().any(|l| l.contains("取消")));
 }

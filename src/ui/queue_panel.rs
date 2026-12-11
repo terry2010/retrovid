@@ -1,172 +1,210 @@
 use crate::app::{human_duration, human_size, AppState};
 use crate::ffmpeg::command::estimate_output_size;
 use crate::queue::JobStatus;
+use crate::t;
+use crate::ui::theme::{card_frame, colors, dim_text, icon_text, icons, info_text, metrics, primary_button_enabled, semibold, status_badge};
 
 /// 中央队列面板
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
-    egui::CentralPanel::default().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.heading("转换队列");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("＋ 添加文件").clicked() {
-                    if let Some(files) = rfd::FileDialog::new()
-                        .add_filter("视频", &["mp4", "mkv", "avi", "mov", "wmv", "flv", "ts", "m2ts", "webm", "mpg", "mpeg", "m4v"])
-                        .pick_files()
-                    {
-                        state.add_files(files);
+    let lang = state.lang();
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(colors::BG_DEEP).inner_margin(egui::Margin::same(metrics::SPACE_MD as i8)))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    semibold(icon_text(icons::QUEUE, t!(lang, "Conversion Queue")), metrics::FONT_HEADING),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(icon_text(icons::PLUS, t!(lang, "Add Files"))).clicked() {
+                        if let Some(files) = rfd::FileDialog::new()
+                            .add_filter(t!(lang, "Videos"), &["mp4", "mkv", "avi", "mov", "wmv", "flv", "ts", "m2ts", "webm", "mpg", "mpeg", "m4v"])
+                            .pick_files()
+                        {
+                            state.add_files(files);
+                        }
                     }
-                }
-            });
-        });
-        ui.add_space(4.0);
-
-        let mut clicked_job = None;
-        let mut remove_job = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if state.queue.jobs.is_empty() {
-                ui.add_space(60.0);
-                ui.centered_and_justified(|ui| {
-                    ui.label("拖入视频文件到此处\n或点击右上角「＋ 添加文件」");
                 });
-            }
+            });
+            ui.add_space(metrics::SPACE_SM);
 
-            let jobs_snapshot: Vec<_> = state.queue.jobs.iter().map(|j| (j.id, j.clone())).collect();
-            for (id, job) in jobs_snapshot {
-                let is_selected = state.selected == Some(id);
-                let frame = egui::Frame::group(ui.style())
-                    .fill(if is_selected {
-                        ui.visuals().selection.bg_fill.gamma_multiply(0.4)
-                    } else {
-                        ui.visuals().window_fill()
-                    })
-                    .inner_margin(8.0);
-
-                // 注意：不能对整个卡片做 interact——命中测试平局时后注册者优先，
-                // 整卡 interact 会吞掉卡片内所有按钮/下拉的点击（已实测验证）。
-                // 改为 union 被动元素（图标/文件名/信息/进度条）的响应做选中。
-                let resp = frame.show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let mut passive: Option<egui::Response> = None;
-                    ui.horizontal(|ui| {
-                        // 状态图标 + 文件名
-                        let icon = match job.status {
-                            JobStatus::Queued => "⏳",
-                            JobStatus::Running => "🔄",
-                            JobStatus::Paused => "⏸",
-                            JobStatus::Done => "✅",
-                            JobStatus::Failed => "❌",
-                            JobStatus::Cancelled => "🚫",
-                        };
-                        let icon_resp = ui.label(icon);
-                        let info_resp = ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.strong(truncate_name(&job.file_name(), 40));
-                                if job.is_demo() {
-                                    ui.colored_label(egui::Color32::YELLOW, "DEMO");
-                                }
-                            });
-                            // 大小 → 预估 + 进度
-                            let probe = state.probes.get(&id);
-                            let size_text = probe.map(|p| human_size(p.size_bytes)).unwrap_or_else(|| "?".into());
-                            let est = probe.and_then(|p| {
-                                state.registry.get(&job.preset_id).map(|preset| {
-                                    human_size(estimate_output_size(preset, p.duration_secs))
-                                })
-                            }).unwrap_or_else(|| "?".into());
-                            ui.small(format!("{size_text} → ~{est}"));
-                        }).response;
-                        passive = Some(icon_resp.union(info_resp));
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            // 运行中不可移除
-                            if job.status != JobStatus::Running && ui.small_button("✕").clicked() {
-                                remove_job = Some(id);
-                            }
-                            // 预设下拉（排队中可改）
-                            if matches!(job.status, JobStatus::Queued) {
-                                let ids = state.registry.ids();
-                                let cur = job.preset_id.clone();
-                                egui::ComboBox::from_id_salt(("preset", id))
-                                    .selected_text(state.registry.get(&cur).map(|p| p.meta.name.as_str()).unwrap_or(&cur))
-                                    .show_ui(ui, |ui| {
-                                        for pid in ids {
-                                            let name = state.registry.get(&pid).map(|p| p.meta.name.clone()).unwrap_or(pid.clone());
-                                            if ui.selectable_label(cur == pid, &name).clicked() {
-                                                if let Some(j) = state.queue.get_mut(id) {
-                                                    j.preset_id = pid;
-                                                }
-                                            }
-                                        }
-                                    });
-                            } else {
-                                ui.small(state.registry.get(&job.preset_id).map(|p| p.meta.name.as_str()).unwrap_or(&job.preset_id));
-                            }
+            let mut clicked_job = None;
+            let mut remove_job = None;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if state.queue.jobs.is_empty() {
+                    // 专业 drop zone：虚线边界大区域——商业转换器的标志性空态
+                    let avail = ui.available_size();
+                    let zone_h = (avail.y - 90.0).max(220.0);
+                    let zone_w = avail.x;
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(zone_w, zone_h), egui::Sense::hover());
+                    // 虚线边框
+                    let painter = ui.painter_at(rect);
+                    let rounding = egui::CornerRadius::same(12);
+                    let dash_color = colors::BORDER.gamma_multiply(1.35);
+                    paint_dashed_rounded_rect(&painter, rect, rounding, dash_color);
+                    // 真实 widget 渲染文案（accesskit 节点可测）——只图标用 painter
+                    painter.text(
+                        rect.center() - egui::vec2(0.0, 54.0),
+                        egui::Align2::CENTER_CENTER,
+                        icons::FILE_VIDEO,
+                        egui::FontId::proportional(56.0),
+                        colors::TEXT_FAINT,
+                    );
+                    let text_rect = egui::Rect::from_center_size(rect.center() + egui::vec2(0.0, 22.0), egui::vec2(zone_w - 40.0, 80.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new(crate::i18n::tr(lang, "Drop video files here"))
+                                    .family(egui::FontFamily::Name("semibold".into()))
+                                    .size(metrics::FONT_HEADING)
+                                    .color(colors::TEXT_DIM),
+                            );
+                            ui.add_space(metrics::SPACE_XS);
+                            ui.label(
+                                egui::RichText::new(crate::i18n::tr(lang, "or click Add Files — supports MKV / MP4 / AVI and .srt/.ass subtitles"))
+                                    .size(metrics::FONT_SMALL + 0.5)
+                                    .color(colors::TEXT_FAINT),
+                            );
                         });
                     });
+                }
 
-                    // 进度条
-                    let tail = if job.status == JobStatus::Running {
-                        let eta = job.eta_secs.map(|e| format!("  剩余 {}", human_duration(e as f64))).unwrap_or_default();
-                        Some(ui.add(
-                            egui::ProgressBar::new(job.progress)
-                                .text(format!("{:.0}%{eta}", job.progress * 100.0))
-                                .animate(true),
-                        ))
-                    } else if job.status == JobStatus::Done {
-                        Some(ui.small("已完成"))
-                    } else if job.status == JobStatus::Failed {
-                        if let Some(err) = &job.error {
-                            Some(ui.colored_label(egui::Color32::RED, truncate_name(err, 90)))
+                let jobs_snapshot: Vec<_> = state.queue.jobs.iter().map(|j| (j.id, j.clone())).collect();
+                for (id, job) in jobs_snapshot {
+                    let is_selected = state.selected == Some(id);
+                    let mut frame = card_frame(ui);
+                    if is_selected {
+                        frame = frame.stroke(egui::Stroke::new(1.5, colors::ACCENT));
+                    }
+
+                    // 注意：不能对整个卡片做 interact——命中测试平局时后注册者优先，
+                    // 整卡 interact 会吞掉卡片内所有按钮/下拉的点击（已实测验证）。
+                    // 改为 union 被动元素（图标/文件名/信息/进度条）的响应做选中。
+                    let resp = frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let mut passive: Option<egui::Response> = None;
+                        ui.horizontal(|ui| {
+                            // 状态徽标
+                            let (icon, color) = match job.status {
+                                JobStatus::Queued => (icons::HOURGLASS, colors::TEXT_DIM),
+                                JobStatus::Running => (icons::TIMER, colors::ACCENT),
+                                JobStatus::Paused => (icons::PAUSE, colors::WARNING),
+                                JobStatus::Done => (icons::DONE, colors::SUCCESS),
+                                JobStatus::Failed => (icons::FAILED, colors::DANGER),
+                                JobStatus::Cancelled => (icons::CANCELLED, colors::TEXT_FAINT),
+                            };
+                            let icon_resp = ui.label(egui::RichText::new(icon).size(16.0).color(color));
+                            let info_resp = ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::TEXT));
+                                    if job.is_demo() {
+                                        status_badge(ui, "DEMO", colors::WARNING);
+                                    }
+                                });
+                                // 大小 → 预估 + 进度
+                                let probe = state.probes.get(&id);
+                                let size_text = probe.map(|p| human_size(p.size_bytes)).unwrap_or_else(|| "?".into());
+                                let est = probe.and_then(|p| {
+                                    state.registry.get(&job.preset_id).map(|preset| {
+                                        human_size(estimate_output_size(preset, p.duration_secs))
+                                    })
+                                }).unwrap_or_else(|| "?".into());
+                                info_text(ui, format!("{size_text} → ~{est}"));
+                            }).response;
+                            passive = Some(icon_resp.union(info_resp));
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                // 运行中不可移除
+                                if job.status != JobStatus::Running && ui.small_button(icons::CLOSE).clicked() {
+                                    remove_job = Some(id);
+                                }
+                                // 预设下拉（排队中可改）
+                                if matches!(job.status, JobStatus::Queued) {
+                                    let ids = state.registry.ids();
+                                    let cur = job.preset_id.clone();
+                                    egui::ComboBox::from_id_salt(("preset", id))
+                                        .selected_text(state.registry.get(&cur).map(|p| p.meta.name.as_str()).unwrap_or(&cur))
+                                        .show_ui(ui, |ui| {
+                                            for pid in ids {
+                                                let name = state.registry.get(&pid).map(|p| p.meta.name.clone()).unwrap_or(pid.clone());
+                                                if ui.selectable_label(cur == pid, &name).clicked() {
+                                                    if let Some(j) = state.queue.get_mut(id) {
+                                                        j.preset_id = pid;
+                                                    }
+                                                }
+                                            }
+                                        });
+                                } else {
+                                    dim_text(ui, state.registry.get(&job.preset_id).map(|p| p.meta.name.as_str()).unwrap_or(&job.preset_id));
+                                }
+                            });
+                        });
+
+                        // 进度条
+                        let tail = if job.status == JobStatus::Running {
+                            let eta = job.eta_secs.map(|e| crate::i18n::trf(lang, "ETA {}", &[&human_duration(e as f64)])).unwrap_or_default();
+                            Some(ui.add(
+                                egui::ProgressBar::new(job.progress)
+                                    .desired_height(18.0)
+                                    .corner_radius(5)
+                                    .text(format!("{:.0}%{eta}", job.progress * 100.0))
+                                    .animate(true)
+                                    .fill(colors::PROGRESS),
+                            ))
+                        } else if job.status == JobStatus::Done {
+                            Some(ui.label(egui::RichText::new(t!(lang, "Completed")).size(metrics::FONT_SMALL).color(colors::SUCCESS)))
+                        } else if job.status == JobStatus::Failed {
+                            if let Some(err) = &job.error {
+                                Some(ui.label(egui::RichText::new(truncate_name(err, 90)).size(metrics::FONT_SMALL).color(colors::DANGER)))
+                            } else {
+                                None
+                            }
                         } else {
                             None
+                        };
+                        if let Some(t) = tail {
+                            passive = Some(match passive {
+                                Some(p) => p.union(t),
+                                None => t,
+                            });
                         }
-                    } else {
-                        None
-                    };
-                    if let Some(t) = tail {
-                        passive = Some(match passive {
-                            Some(p) => p.union(t),
-                            None => t,
-                        });
-                    }
-                    passive
-                });
+                        passive
+                    });
 
-                if let Some(passive) = resp.inner {
-                    if passive.interact(egui::Sense::click()).clicked() {
-                        clicked_job = Some(id);
+                    if let Some(passive) = resp.inner {
+                        if passive.interact(egui::Sense::click()).clicked() {
+                            clicked_job = Some(id);
+                        }
                     }
+                    ui.add_space(metrics::SPACE_SM);
                 }
-                ui.add_space(4.0);
-            }
-        });
+            });
 
-        if let Some(id) = clicked_job {
-            state.selected = Some(id);
-        }
-        if let Some(id) = remove_job {
-            state.remove_job(id);
-        }
+            if let Some(id) = clicked_job {
+                state.selected = Some(id);
+            }
+            if let Some(id) = remove_job {
+                state.remove_job(id);
+            }
 
-        // 底部操作栏
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let has_queued = state.queue.jobs.iter().any(|j| j.status == JobStatus::Queued);
-            let is_running = state.running_job.is_some();
-            if ui.add_enabled(has_queued && !is_running, egui::Button::new("▶ 开始转换")).clicked() {
-                state.start_all();
-            }
-            if ui.add_enabled(is_running, egui::Button::new("⏹ 取消")).clicked() {
-                state.cancel_running();
-            }
-            if ui.button("清除已完成").clicked() {
-                state.clear_finished();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.small(format!("共 {} 个任务 · 完成 {}", state.queue.jobs.len(), state.queue.finished_count()));
+            // 底部操作栏
+            ui.add_space(metrics::SPACE_SM);
+            ui.horizontal(|ui| {
+                let has_queued = state.queue.jobs.iter().any(|j| j.status == JobStatus::Queued);
+                let is_running = state.running_job.is_some();
+                if primary_button_enabled(ui, has_queued && !is_running, icon_text(icons::PLAY, t!(lang, "Start Conversion"))).clicked() {
+                    state.start_all();
+                }
+                if ui.add_enabled(is_running, egui::Button::new(icon_text(icons::STOP, t!(lang, "Cancel")))).clicked() {
+                    state.cancel_running();
+                }
+                if ui.button(icon_text(icons::TRASH, t!(lang, "Clear Finished"))).clicked() {
+                    state.clear_finished();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    dim_text(ui, crate::i18n::trf(lang, "{} task(s) · {} done", &[&state.queue.jobs.len(), &state.queue.finished_count()]));
+                });
             });
         });
-    });
 }
 
 pub fn truncate_name(name: &str, max: usize) -> String {
@@ -175,5 +213,32 @@ pub fn truncate_name(name: &str, max: usize) -> String {
     } else {
         let truncated: String = name.chars().take(max - 1).collect();
         format!("{truncated}…")
+    }
+}
+
+
+/// 虚线圆角矩形边框（drop zone 用）——egui 无内置虚线，沿边手工画段
+fn paint_dashed_rounded_rect(painter: &egui::Painter, rect: egui::Rect, _rounding: egui::CornerRadius, color: egui::Color32) {
+    let dash = 7.0;
+    let gap = 5.0;
+    let stroke = egui::Stroke::new(1.5, color);
+    // 简化：四边直线虚线（忽略圆角弧段的虚线化——视觉差异微小）
+    let inset = rect.shrink(1.0);
+    for (a, b) in [
+        (inset.left_top(), inset.right_top()),
+        (inset.right_top(), inset.right_bottom()),
+        (inset.right_bottom(), inset.left_bottom()),
+        (inset.left_bottom(), inset.left_top()),
+    ] {
+        let delta = b - a;
+        let len = delta.length();
+        let dir = delta / len;
+        let mut d = 0.0;
+        while d < len {
+            let start = a + dir * d;
+            let end = a + dir * (d + dash).min(len);
+            painter.line_segment([start, end], stroke);
+            d += dash + gap;
+        }
     }
 }

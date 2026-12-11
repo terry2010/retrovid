@@ -44,9 +44,9 @@ impl SubtitleMode {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Burn => "烧录",
-            Self::Mux => "封装",
-            Self::BurnAndMux => "烧录+封装",
+            Self::Burn => "Burn-in",
+            Self::Mux => "Mux",
+            Self::BurnAndMux => "Burn-in+Mux",
         }
     }
 

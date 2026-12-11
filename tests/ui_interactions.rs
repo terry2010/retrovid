@@ -1,4 +1,4 @@
-//! UI 交互测试（egui_kittest）——覆盖 ui/* 渲染与事件路径
+//! UI 交互Test（egui_kittest）——覆盖 ui/* 渲染与事件路径
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use retrovid::app::AppState;
@@ -51,7 +51,8 @@ fn sample_probe() -> ProbeResult {
 
 fn app_with_job() -> AppState {
     let mut app = AppState::new();
-    let id = app.queue.add(PathBuf::from("/tmp/测试视频.mkv"), "3ds-sbs");
+    app.settings.language = "en".into();
+    let id = app.queue.add(PathBuf::from("/tmp/TestVideos.mkv"), "3ds-sbs");
     if let Some(j) = app.queue.get_mut(id) {
         j.duration_us = 754_000_000;
     }
@@ -67,7 +68,8 @@ fn fonts<State>(h: &mut Harness<'_, State>) {
 
 #[test]
 fn topbar_renders_and_settings_toggle() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::topbar::show(ui, app);
@@ -77,14 +79,15 @@ fn topbar_renders_and_settings_toggle() {
     fonts(&mut harness);
     harness.run_steps(2);
     assert_exists!(harness, "RetroVid");
-    click_label!(harness, "⚙ 设置");
+    click_label!(harness, "Settings");
     harness.run_steps(2);
-    assert!(harness.state().show_settings, "设置窗口状态开启");
+    assert!(harness.state().show_settings, "Settings窗口状态开启");
 }
 
 #[test]
 fn queue_empty_state() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::queue_panel::show(ui, app);
@@ -93,8 +96,8 @@ fn queue_empty_state() {
     );
     fonts(&mut harness);
     harness.run_steps(2);
-    assert_exists!(harness, "拖入视频文件");
-    assert_exists!(harness, "＋ 添加文件");
+    assert_exists!(harness, "Drag video files");
+    assert_exists!(harness, "Add Files");
 }
 
 #[test]
@@ -109,9 +112,9 @@ fn queue_job_card_and_select() {
     );
     fonts(&mut harness);
     harness.run_steps(3);
-    assert_exists!(harness, "测试视频");
+    assert_exists!(harness, "TestVideos");
     assert_exists!(harness, "第二个影片");
-    assert_exists!(harness, "共 2 个任务");
+    assert_exists!(harness, "2 task(s)");
 }
 
 #[test]
@@ -147,15 +150,15 @@ fn detail_panel_full_render() {
     );
     fonts(&mut harness);
     harness.run_steps(3);
-    assert_exists!(harness, "详情");
+    assert_exists!(harness, "Details");
     assert_exists!(harness, "1920×1080");
-    assert_exists!(harness, "输出预设");
-    assert_exists!(harness, "音轨");
-    assert_exists!(harness, "3D 源格式");
-    assert_exists!(harness, "字幕");
-    assert_exists!(harness, "▶ 完整转换");
-    assert_exists!(harness, "⏱ 试转10s");
-    assert_exists!(harness, "🧪 测试转换（弹窗预览）");
+    assert_exists!(harness, "Output Preset");
+    assert_exists!(harness, "Audio Track");
+    assert_exists!(harness, "3D Source Format");
+    assert_exists!(harness, "Subtitles");
+    assert_exists!(harness, "Full Conversion");
+    assert_exists!(harness, "Test 10s");
+    assert_exists!(harness, "Test Conversion (preview window)");
 }
 
 #[test]
@@ -170,8 +173,8 @@ fn detail_panel_audio_track_combo() {
     );
     fonts(&mut harness);
     harness.run_steps(2);
-    // 音轨区标题渲染（双音轨 probe 注入成功）
-    assert_exists!(harness, "音轨");
+    // Audio Track区标题渲染（双Audio Track probe 注入成功）
+    assert_exists!(harness, "Audio Track");
 }
 
 #[test]
@@ -186,8 +189,8 @@ fn detail_panel_3d_format_combo_opens() {
     );
     fonts(&mut harness);
     harness.run_steps(2);
-    // 3D 源格式区渲染（SBS 预设专属）
-    assert_exists!(harness, "3D 源格式");
+    // 3D Source Format区渲染（SBS 预设专属）
+    assert_exists!(harness, "3D Source Format");
 }
 
 #[test]
@@ -204,10 +207,10 @@ fn test_dialog_opens_and_renders() {
     fonts(&mut harness);
     harness.set_size(egui::vec2(900.0, 1000.0));
     harness.run_steps(4);
-    assert_exists!(harness, "测试区间");
-    assert_exists!(harness, "▶ 开始测试转换");
-    assert_exists!(harness, "原片");
-    assert_exists!(harness, "成品");
+    assert_exists!(harness, "Test Range");
+    assert_exists!(harness, "Start Test Conversion");
+    assert_exists!(harness, "Source");
+    assert_exists!(harness, "Output");
 }
 
 #[test]
@@ -224,26 +227,26 @@ fn test_dialog_layout_toggle() {
     fonts(&mut harness);
     harness.set_size(egui::vec2(900.0, 1000.0));
     harness.run_steps(3);
-    click_label!(harness, "⇅ 布局");
+    click_label!(harness, "Layout");
     harness.run_steps(2);
 }
 
 #[test]
 fn settings_window_render() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
         |ui: &mut egui::Ui, app: &mut AppState| {
-            let ctx = ui.ctx().clone();
-            ui::settings_ui::show(&ctx, app);
+            ui::settings_ui::ui_content(ui, app);
         },
         app,
     );
     fonts(&mut harness);
     harness.run_steps(3);
     assert_exists!(harness, "ffmpeg");
-    assert_exists!(harness, "输出目录");
-    assert_exists!(harness, "文件入队后自动开始转换");
+    assert_exists!(harness, "Output directory");
+    assert_exists!(harness, "Auto-start conversion when files are added");
 }
 
 #[test]
@@ -262,6 +265,6 @@ fn full_app_shell_smoke() {
     harness.set_size(egui::vec2(1200.0, 800.0));
     harness.run_steps(3);
     assert_exists!(harness, "RetroVid");
-    assert_exists!(harness, "转换队列");
-    assert_exists!(harness, "详情");
+    assert_exists!(harness, "Conversion Queue");
+    assert_exists!(harness, "Details");
 }

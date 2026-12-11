@@ -1,4 +1,4 @@
-//! UI 深度交互测试——真实状态变更与转换流程
+//! UI 深度交互Test——真实状态变更与转换流程
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::input3d::Input3DFormat;
@@ -13,6 +13,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-ui-deep-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -51,7 +52,7 @@ fn detail_preset_change_updates_job() {
         app
     );
     harness.run_steps(3);
-    // PSP 预设详情渲染（容器/分辨率）
+    // PSP 预设Details渲染（Container/分辨率）
     assert!(harness.state().queue.get(id).unwrap().preset_id == "psp");
 }
 
@@ -73,9 +74,9 @@ fn detail_subtitle_controls_render_when_burn() {
     harness.run_steps(3);
     // 字号/描边/深度控件渲染
     use egui_kittest::kittest::Queryable;
-    assert!(harness.get_all_by_label_contains("字号:").count() > 0);
-    assert!(harness.get_all_by_label_contains("3D深度:").count() > 0);
-    assert!(harness.get_all_by_label_contains("描边:").count() > 0);
+    assert!(harness.get_all_by_label_contains("Font size:").count() > 0);
+    assert!(harness.get_all_by_label_contains("3D depth:").count() > 0);
+    assert!(harness.get_all_by_label_contains("Outline:").count() > 0);
 }
 
 #[test]
@@ -90,9 +91,9 @@ fn detail_buttons_trigger_conversion() {
         app
     );
     harness.run_steps(2);
-    // 点击"试转10s"——应派发任务（状态机真实流转）
+    // 点击"Test 10s"——应派发task（状态机真实流转）
     use egui_kittest::kittest::Queryable;
-    harness.get_all_by_label_contains("⏱ 试转10s").next().expect("按钮存在").click();
+    harness.get_all_by_label_contains("Test 10s").next().expect("按钮存在").click();
     harness.run_steps(2);
     let status = harness.state().queue.get(id).unwrap().status.clone();
     assert!(matches!(status, JobStatus::Queued | JobStatus::Running), "试转派发: {status:?}");
@@ -111,10 +112,10 @@ fn test_dialog_real_conversion_cycle() {
     );
     harness.set_size(egui::vec2(900.0, 1000.0));
     harness.run_steps(3);
-    // 点击开始测试转换
+    // 点击Start Test Conversion
     use egui_kittest::kittest::Queryable;
-    harness.get_all_by_label_contains("▶ 开始测试转换").next().expect("按钮").click();
-    // 驱动多帧让事件流转（转换在后台线程，10s 视频需要真编码时间）
+    harness.get_all_by_label_contains("Start Test Conversion").next().expect("按钮").click();
+    // 驱动多帧让事件流转（转换在后台线程，10s Videos需要真编码时间）
     for _ in 0..100 {
         harness.step();
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -129,9 +130,9 @@ fn test_dialog_real_conversion_cycle() {
         let (_, dlg) = harness.state();
         dlg.output_file.clone()
     };
-    assert!(output_exists.is_some(), "测试弹窗真实转换产出文件");
+    assert!(output_exists.is_some(), "Test弹窗真实转换产出文件");
     let out = output_exists.unwrap();
-    assert!(out.exists(), "输出文件存在: {}", out.display());
+    assert!(out.exists(), "Output文件存在: {}", out.display());
     harness.run_steps(1);
 }
 
@@ -147,14 +148,14 @@ fn queue_remove_and_clear_buttons() {
     );
     harness.run_steps(3);
     use egui_kittest::kittest::{NodeT, Queryable};
-    // 清除已完成按钮点击
-    harness.get_all_by_label_contains("清除已完成").next().expect("按钮").click();
+    // Clear Finished按钮点击
+    harness.get_all_by_label_contains("Clear Finished").next().expect("按钮").click();
     harness.run_steps(1);
-    // ✕ 移除按钮点击（第一个任务的）
+    // ✕ 移除按钮点击（第一个task的）
     let before = harness.state().queue.jobs.len();
     // 精确点击 role=Button 的 ✕ 节点（文本节点点击无效）
     let clicked = {
-        let nodes: Vec<_> = harness.get_all_by_label_contains("✕").collect();
+        let nodes: Vec<_> = harness.get_all_by_label_contains(retrovid::ui::theme::icons::CLOSE).collect();
         let mut hit = false;
         for node in nodes {
             if node.accesskit_node().role() == egui::accesskit::Role::Button {
@@ -175,25 +176,26 @@ fn queue_remove_and_clear_buttons() {
 #[test]
 fn settings_checkbox_toggle() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.show_settings = true;
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
-            let ctx = ui.ctx().clone();
-            ui::settings_ui::show(&ctx, app);
+            ui::settings_ui::ui_content(ui, app);
         },
         app
     );
     harness.run_steps(2);
     use egui_kittest::kittest::Queryable;
     let before = harness.state().settings.auto_start;
-    harness.get_all_by_label_contains("文件入队后自动开始转换").next().expect("复选框").click();
+    harness.get_all_by_label_contains("Auto-start conversion when files are added").next().expect("复选框").click();
     harness.run_steps(2);
     assert_ne!(harness.state().settings.auto_start, before, "复选框切换");
 }
 
 #[test]
 fn topbar_preset_combo_interaction() {
-    let app = AppState::new();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
     let mut harness = new_harness!(
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::topbar::show(ui, app);
@@ -203,8 +205,8 @@ fn topbar_preset_combo_interaction() {
     harness.run_steps(2);
     use egui_kittest::kittest::Queryable;
     // 顶栏分区渲染验证（ComboBox 选中文字不作为节点暴露，略过展开断言）
-    assert!(harness.get_all_by_label_contains("默认预设").count() > 0);
-    assert!(harness.get_all_by_label_contains("输出").count() > 0);
+    assert!(harness.get_all_by_label_contains("Default preset").count() > 0);
+    assert!(harness.get_all_by_label_contains("Output").count() > 0);
 }
 
 #[test]
@@ -223,7 +225,7 @@ fn anaglyph_warning_display() {
     );
     harness.run_steps(3);
     use egui_kittest::kittest::Queryable;
-    assert!(harness.get_all_by_label_contains("红蓝转 SBS 输出为灰度").count() > 0, "红蓝警告显示");
+    assert!(harness.get_all_by_label_contains("Anaglyph-to-SBS outputs grayscale").count() > 0, "红蓝警告显示");
 }
 
 // ——— probe 解析边界 ———

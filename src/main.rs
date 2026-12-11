@@ -22,8 +22,8 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([800.0, 500.0])
+            .with_inner_size([1200.0, 780.0])
+            .with_min_inner_size([940.0, 600.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };

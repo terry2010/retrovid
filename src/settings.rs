@@ -11,6 +11,7 @@ pub struct Settings {
     pub auto_start: bool,
     pub ffmpeg_mode: String,       // auto | bundled | system | custom
     pub ffmpeg_custom_path: String,
+    pub language: String,          // auto | en | zh | ja
 }
 
 impl Default for Settings {
@@ -21,6 +22,7 @@ impl Default for Settings {
             auto_start: false,
             ffmpeg_mode: "auto".into(),
             ffmpeg_custom_path: String::new(),
+            language: "auto".into(),
         }
     }
 }

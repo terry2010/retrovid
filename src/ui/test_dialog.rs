@@ -4,6 +4,9 @@ use crate::preview::PreviewPlayer;
 use crate::queue::Job;
 use crate::subtitles::ass_generate::final_style;
 use crate::worker::{Converter, FnSink};
+use crate::i18n::trf;
+use crate::t;
+use crate::ui::theme::{colors, dim_text, icon_text, icons, metrics, primary_button_enabled};
 use egui::TextureHandle;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,6 +56,7 @@ pub struct TestDialogState {
     layout: PreviewLayout,
     layout_manual: bool,
     opened: bool,
+    lang: crate::i18n::Lang,
 }
 
 impl TestDialogState {
@@ -75,6 +79,7 @@ impl TestDialogState {
             layout: PreviewLayout::Vertical,
             layout_manual: false,
             opened: false,
+            lang: crate::i18n::Lang::En,
         }
     }
 
@@ -98,6 +103,7 @@ impl TestDialogState {
     /// 主渲染：把内容直接渲染进宿主 ui（独立 viewport 窗口或测试容器）。
     /// 返回 false 表示应关闭（job 被移除）。
     pub fn ui(&mut self, ui: &mut egui::Ui, state: &mut AppState) -> bool {
+        self.lang = state.lang();
         // 消费转换事件（先收集再处理，规避借用冲突）
         let mut events = Vec::new();
         if let Some(rx) = &self.event_rx {
@@ -147,11 +153,11 @@ impl TestDialogState {
                 ui.separator();
                 let preset_name = state.registry.get(&job_for_params.preset_id)
                     .map(|p| p.meta.name.clone()).unwrap_or(job_for_params.preset_id.clone());
-                ui.small(format!("参数: [{preset_name}] {}", job_for_params.subtitles.mode.label()));
-                let track_label = job_for_params.audio_track.map(|t| format!("音轨{}", t + 1)).unwrap_or("音轨1".into());
-                ui.small(format!("🔊{track_label}"));
-                ui.small("↑ 跟随主窗口");
-                if ui.small_button("⇅ 布局").clicked() {
+                ui.small(trf(state.lang(), "Params: [{preset_name}] {}", &[&preset_name, &crate::i18n::tr(state.lang(), job_for_params.subtitles.mode.label())]));
+                let track_label = job_for_params.audio_track.map(|t| trf(state.lang(), "track{N}", &[&(t + 1)])).unwrap_or_else(|| t!(state.lang(), "track1").into());
+                ui.small(format!("{}{}", icons::AUDIO, track_label));
+                ui.small(t!(state.lang(), "follows main window"));
+                if ui.small_button(icon_text(icons::LAYOUT, t!(state.lang(), "Layout"))).clicked() {
                     self.layout = match self.layout {
                         PreviewLayout::Vertical => PreviewLayout::Horizontal,
                         PreviewLayout::Horizontal => PreviewLayout::Vertical,
@@ -232,7 +238,7 @@ impl TestDialogState {
     }
 
     fn show_source_preview(&mut self, ui: &mut egui::Ui, state: &AppState, job: &Job) {
-        ui.label("原片");
+        section_title(ui, t!(state.lang(), "Source"));
         let avail = ui.available_width().min(640.0);
         let aspect = self.src_texture.as_ref().map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32).unwrap_or(0.5);
         let size = egui::vec2(avail, avail * aspect);
@@ -241,22 +247,22 @@ impl TestDialogState {
         } else {
             ui.allocate_ui(size, |ui| {
                 ui.centered_and_justified(|ui| {
-                    ui.small("加载中…");
+                    ui.small(t!(self.lang, "Loading…"));
                 });
             });
         }
         ui.horizontal(|ui| {
             let playing = self.src_player.is_playing();
-            if ui.button(if playing { "⏸" } else { "▶" }).clicked() {
+            if ui.button(if playing { icons::PAUSE } else { icons::PLAY }).clicked() {
                 if playing { self.src_player.pause() } else { self.src_player.resume() }
             }
-            if ui.button("⏮5s").clicked() {
+            if ui.button(format!("{}5s", icons::SKIP_BACK)).clicked() {
                 self.seek_relative(state, job, -5.0);
             }
-            if ui.button("⏭5s").clicked() {
+            if ui.button(format!("{}5s", icons::SKIP_FWD)).clicked() {
                 self.seek_relative(state, job, 5.0);
             }
-            ui.small(format!("起点 {}", human_duration(self.seek_secs)));
+            ui.small(trf(self.lang, "Start {}", &[&human_duration(self.seek_secs)]));
         });
     }
 
@@ -273,7 +279,7 @@ impl TestDialogState {
     }
 
     fn show_output_preview(&mut self, ui: &mut egui::Ui) {
-        ui.label("成品");
+        section_title(ui, t!(self.lang, "Output"));
         let avail = ui.available_width().min(640.0);
         let aspect = self.out_texture.as_ref().map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32).unwrap_or(0.5);
         let size = egui::vec2(avail, avail * aspect);
@@ -281,7 +287,7 @@ impl TestDialogState {
             TestPhase::Idle | TestPhase::Converting => {
                 ui.allocate_ui(size, |ui| {
                     ui.centered_and_justified(|ui| {
-                        ui.small(if self.phase == TestPhase::Converting { "转换中…" } else { "尚未测试" });
+                        ui.small(if self.phase == TestPhase::Converting { t!(self.lang, "Converting…") } else { t!(self.lang, "Not tested yet") });
                     });
                 });
             }
@@ -291,7 +297,7 @@ impl TestDialogState {
                 } else {
                     ui.allocate_ui(size, |ui| {
                         ui.centered_and_justified(|ui| {
-                            ui.small("点击 ▶ 播放成品");
+                            ui.small(t!(self.lang, "Click ▶ to play output"));
                         });
                     });
                 }
@@ -300,10 +306,10 @@ impl TestDialogState {
         if matches!(self.phase, TestPhase::Done) {
             ui.horizontal(|ui| {
                 let playing = self.out_player.is_playing();
-                if ui.add_enabled(self.out_player.is_open(), egui::Button::new(if playing { "⏸" } else { "▶" })).clicked() {
+                if ui.add_enabled(self.out_player.is_open(), egui::Button::new(if playing { icons::PAUSE } else { icons::PLAY })).clicked() {
                     if playing { self.out_player.pause() } else { self.out_player.resume() }
                 }
-                ui.small(format!("时长 {}", human_duration(self.duration_secs)));
+                ui.small(trf(self.lang, "Duration", &[&human_duration(self.duration_secs)]));
             });
         }
     }
@@ -311,15 +317,15 @@ impl TestDialogState {
     fn show_range_controls(&mut self, ui: &mut egui::Ui, state: &AppState) {
         let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
         ui.horizontal(|ui| {
-            ui.label("测试区间");
+            dim_text(ui, t!(state.lang(), "Test Range"));
             let max_start = (duration - self.duration_secs - 0.5).max(0.0);
             if ui.add(egui::Slider::new(&mut self.seek_secs, 0.0..=max_start).show_value(false)).changed() {
                 // 拖动实时重建预览（防抖由 egui 拖拽自然提供）
             }
-            ui.small(format!("开始 {}", human_duration(self.seek_secs)));
+            ui.small(trf(state.lang(), "Start {}", &[&human_duration(self.seek_secs)]));
         });
         ui.horizontal(|ui| {
-            ui.label("时长:");
+            dim_text(ui, t!(state.lang(), "Duration").replace(" {}", "")+":");
             for &preset in &[3.0, 5.0, 10.0, 30.0] {
                 let selected = !self.custom_duration && (self.duration_secs - preset).abs() < 0.01;
                 if ui.selectable_label(selected, format!("{}s", preset as u32)).clicked() {
@@ -327,7 +333,7 @@ impl TestDialogState {
                     self.custom_duration = false;
                 }
             }
-            if ui.selectable_label(self.custom_duration, "自定义").clicked() {
+            if ui.selectable_label(self.custom_duration, t!(state.lang(), "Custom")).clicked() {
                 self.custom_duration = true;
             }
             if self.custom_duration {
@@ -339,11 +345,11 @@ impl TestDialogState {
     fn show_convert_controls(&mut self, ui: &mut egui::Ui, state: &mut AppState) {
         ui.horizontal(|ui| {
             let converting = self.phase == TestPhase::Converting;
-            if ui.add_enabled(!converting, egui::Button::new("▶ 开始测试转换")).clicked() {
+            if primary_button_enabled(ui, !converting, icon_text(icons::PLAY, t!(state.lang(), "Start Test Conversion"))).clicked() {
                 self.start_conversion(state);
             }
             if converting {
-                if ui.button("⏹ 取消").clicked() {
+                if ui.button(icon_text(icons::STOP, t!(state.lang(), "Cancel"))).clicked() {
                     self.cancel.store(true, Ordering::Relaxed);
                 }
             }
@@ -351,7 +357,7 @@ impl TestDialogState {
         if self.phase == TestPhase::Converting {
             ui.add(
                 egui::ProgressBar::new(self.progress)
-                    .text(format!("{:.0}%  编码中…", self.progress * 100.0))
+                    .text(format!("{:.0}%  {}", self.progress * 100.0, t!(state.lang(), "Encoding…")))
                     .animate(true),
             );
         }
@@ -365,25 +371,25 @@ impl TestDialogState {
     fn show_actions(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let done = self.phase == TestPhase::Done && self.output_file.is_some();
-            if ui.add_enabled(done, egui::Button::new("💾 测试样片另存为…")).clicked() {
+            if ui.add_enabled(done, egui::Button::new(icon_text(icons::SAVING, t!(self.lang, "Save test clip as…")))).clicked() {
                 if let Some(src) = &self.output_file {
                     let default_name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or("test.mkv".into());
                     if let Some(dest) = rfd::FileDialog::new().set_file_name(&default_name).save_file() {
                         match std::fs::copy(src, &dest) {
                             Ok(_) => self.error = None,
-                            Err(e) => self.error = Some(format!("另存失败: {e}")),
+                            Err(e) => self.error = Some(trf(self.lang, "Save failed: {e}", &[&e])),
                         }
                     }
                 }
             }
-            if ui.add_enabled(done, egui::Button::new("📂 显示输出")).clicked() {
+            if ui.add_enabled(done, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(self.lang, "Show output")))).clicked() {
                 if let Some(src) = &self.output_file {
                     if let Some(parent) = src.parent() {
                         let _ = std::process::Command::new("open").arg(parent).spawn();
                     }
                 }
             }
-            if ui.add_enabled(done, egui::Button::new("🔁 重新测试")).clicked() {
+            if ui.add_enabled(done, egui::Button::new(icon_text(icons::RETEST, t!(self.lang, "Re-test")))).clicked() {
                 self.phase = TestPhase::Idle;
                 self.out_player.stop();
                 self.out_texture = None;
@@ -397,7 +403,7 @@ impl TestDialogState {
         let Some(job) = state.queue.get(self.job_id).cloned() else { return };
         let Some(preset) = state.registry.get(&job.preset_id).cloned() else { return };
         let Some(bins) = state.bins.clone() else {
-            self.error = Some("ffmpeg 不可用".into());
+            self.error = Some(t!(self.lang, "ffmpeg unavailable").into());
             return;
         };
 
@@ -431,6 +437,7 @@ impl TestDialogState {
         self.event_rx = Some(rx);
         let cancel = self.cancel.clone();
         let work_dir = std::env::temp_dir().join("retrovid_test");
+        let lang_copy = self.lang;
 
         std::thread::spawn(move || {
             let converter = Converter::new(bins);
@@ -444,7 +451,7 @@ impl TestDialogState {
             match converter.prepare_subtitles(&job.input, &prep_job, &preset, &work_dir) {
                 Ok(p) => spec.burn_ass_file = p.burn_ass,
                 Err(e) => {
-                    let _ = tx.send(TestEvent::Failed(format!("字幕准备失败: {e}")));
+                    let _ = tx.send(TestEvent::Failed(trf(lang_copy, "Subtitle prep failed: {e}", &[&e.to_string()])));
                     return;
                 }
             }
@@ -477,4 +484,10 @@ impl Drop for TestDialogState {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+
+/// 预览区小节标题（原片/成品）
+fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(egui::RichText::new(text).size(metrics::FONT_SMALL).color(colors::TEXT_DIM).strong());
 }

@@ -12,6 +12,7 @@ fn app_with_real_job() -> Option<AppState> {
         return None;
     }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov4-out");
     std::fs::create_dir_all(&app.settings.output_dir).unwrap();
     app.add_files(vec![asset]);
@@ -86,7 +87,7 @@ fn detail_preset_combo_open_and_select() {
 fn detail_audio_track_combo_interaction() {
     let Some(mut app) = app_with_real_job() else { return };
     let id = app.queue.jobs[0].id;
-    // 注入双音轨 probe 数据让音轨下拉有内容
+    // 注入双Audio Track probe 数据让Audio Track下拉有内容
     if let Some(p) = app.probes.get_mut(&id) {
         p.audio_streams.push(retrovid::ffmpeg::probe::AudioStreamInfo {
             index: 1,
@@ -105,9 +106,9 @@ fn detail_audio_track_combo_interaction() {
         state_pair
     );
     harness.run_steps(3);
-    // 音轨区段渲染
-    assert!(harness.query_all_by_label_contains("音轨").count() > 0);
-    // 点击第二个 combobox（音轨）——节点作用域隔离避免借用冲突
+    // Audio Track区段渲染
+    assert!(harness.query_all_by_label_contains("Audio Track").count() > 0);
+    // 点击第二个 combobox（Audio Track）——节点作用域隔离避免借用冲突
     let ncombos = harness.query_all_by_role(egui::accesskit::Role::ComboBox).count();
     if ncombos >= 2 {
         {
@@ -115,9 +116,9 @@ fn detail_audio_track_combo_interaction() {
             combos[1].click();
         }
         harness.run_steps(3);
-        // 选项出现——点击"默认首轨"
+        // 选项出现——点击"Default (first track)"
         let clicked = {
-            let mut nodes = harness.query_all_by_label_contains("默认首轨");
+            let mut nodes = harness.query_all_by_label_contains("Default (first track)");
             if let Some(n) = nodes.next() { n.click(); true } else { false }
         };
         if clicked {
@@ -183,7 +184,7 @@ fn detail_subtitle_source_combo_interaction() {
         state_pair
     );
     harness.run_steps(3);
-    // 点开所有 combobox 找字幕源选项
+    // 点开所有 combobox 找Subtitles源选项
     let ncombos = harness.query_all_by_role(egui::accesskit::Role::ComboBox).count();
     for i in 0..ncombos {
         {
@@ -191,13 +192,13 @@ fn detail_subtitle_source_combo_interaction() {
             combos[i].click();
         }
         harness.run_steps(2);
-        let has_sub = harness.query_all_by_label_contains("外挂文件").count() > 0
-            || harness.query_all_by_label_contains("无字幕").count() > 0;
+        let has_sub = harness.query_all_by_label_contains("External file").count() > 0
+            || harness.query_all_by_label_contains("None").count() > 0;
         if has_sub {
-            // 注意：不点击"外挂文件…"——rfd 原生对话框在无窗环境必 panic（真实 GUI 无此问题）
+            // 注意：不点击"External file…"——rfd 原生对话框在无窗环境必 panic（真实 GUI 无此问题）
             // 下拉展开+选项渲染已覆盖目标分支
             let clicked_none = {
-                let mut nodes = harness.query_all_by_label_contains("无字幕");
+                let mut nodes = harness.query_all_by_label_contains("None");
                 nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
             };
             if clicked_none {
@@ -238,7 +239,7 @@ fn detail_subtitle_mode_combo_interaction() {
         if clicked {
             harness.run_steps(2);
             let mode = harness.state().0.queue.get(id).unwrap().subtitles.mode;
-            assert!(matches!(mode, SubtitleMode::Mux | SubtitleMode::BurnAndMux), "字幕模式切换: {mode:?}");
+            assert!(matches!(mode, SubtitleMode::Mux | SubtitleMode::BurnAndMux), "Subtitles模式切换: {mode:?}");
             return;
         }
     }
@@ -260,15 +261,15 @@ fn detail_fontsize_dragvalue_interaction() {
         state_pair
     );
     harness.run_steps(3);
-    assert!(harness.query_all_by_label_contains("字号:").count() > 0);
-    assert!(harness.query_all_by_label_contains("描边:").count() > 0);
+    assert!(harness.query_all_by_label_contains("Font size:").count() > 0);
+    assert!(harness.query_all_by_label_contains("Outline:").count() > 0);
 }
 
 #[test]
 fn detail_pgs_warning_renders() {
     let Some(mut app) = app_with_real_job() else { return };
     let id = app.queue.jobs[0].id;
-    // 注入图片型字幕轨
+    // 注入图片型Subtitles轨
     if let Some(p) = app.probes.get_mut(&id) {
         p.subtitle_streams.push(retrovid::ffmpeg::probe::SubtitleStreamInfo {
             index: 0,
@@ -289,7 +290,7 @@ fn detail_pgs_warning_renders() {
         state_pair
     );
     harness.run_steps(3);
-    assert!(harness.query_all_by_label_contains("图片字幕").count() > 0, "PGS 警告渲染");
+    assert!(harness.query_all_by_label_contains("PGS/VobSub").count() > 0, "PGS 警告渲染");
 }
 
 #[test]
@@ -304,11 +305,11 @@ fn detail_full_conversion_button() {
         state_pair
     );
     harness.run_steps(2);
-    harness.get_all_by_label_contains("▶ 完整转换").next().expect("按钮").click();
+    harness.get_all_by_label_contains("Full Conversion").next().expect("按钮").click();
     harness.run_steps(2);
     let st = &harness.state().0;
     assert!(st.running_job.is_some() || st.queue.get(id).map(|j| matches!(j.status, retrovid::queue::JobStatus::Running | retrovid::queue::JobStatus::Queued)).unwrap_or(false),
-        "完整转换派发");
+        "Full Conversion派发");
 }
 
 #[test]
@@ -322,7 +323,7 @@ fn detail_demo30_button() {
         state_pair
     );
     harness.run_steps(2);
-    harness.get_all_by_label_contains("⏱ 试转30s").next().expect("按钮").click();
+    harness.get_all_by_label_contains("Test 30s").next().expect("按钮").click();
     harness.run_steps(2);
 }
 
@@ -330,7 +331,7 @@ fn detail_demo30_button() {
 
 #[test]
 fn worker_output_exists_triggers_dedupe_rename() {
-    // 输出文件已存在时 dedupe 重命名路径
+    // Output文件已存在时 dedupe 重命名路径
     let out_dir = std::env::temp_dir().join("rv-dedupe-test");
     std::fs::create_dir_all(&out_dir).unwrap();
     let existing = out_dir.join("hsbs_3ds-sbs.mkv");
@@ -338,6 +339,7 @@ fn worker_output_exists_triggers_dedupe_rename() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.settings.output_dir = out_dir;
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
@@ -352,7 +354,7 @@ fn worker_output_exists_triggers_dedupe_rename() {
     // dedupe 后的文件应生成（_1 后缀）
     let renamed_exists = std::fs::read_dir(&app.settings.output_dir).unwrap()
         .any(|e| e.unwrap().file_name().to_string_lossy().contains("_1"));
-    // 完整转换耗时长——若未完成也接受（覆盖了派发路径）
+    // Full Conversion耗时长——若未完成也接受（覆盖了派发路径）
     let _ = renamed_exists;
 }
 
@@ -361,6 +363,7 @@ fn app_probe_cache_reuse() {
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     if !asset.exists() { return; }
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     app.add_files(vec![asset.clone()]);
     let first_count = app.probes.len();
     // 同文件再入队——probe 逻辑路径覆盖
@@ -371,6 +374,7 @@ fn app_probe_cache_reuse() {
 #[test]
 fn app_status_summary_variants() {
     let mut app = AppState::new();
+    app.settings.language = "en".into();
     let s1 = app.status_summary();
     assert!(!s1.is_empty());
     let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");

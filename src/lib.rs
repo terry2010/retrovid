@@ -1,5 +1,6 @@
 pub mod app;
 pub mod ffmpeg;
+pub mod i18n;
 pub mod input3d;
 pub mod presets;
 pub mod preview;

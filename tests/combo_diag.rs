@@ -56,3 +56,46 @@ fn input3d_dropdown_popup_lists_all_formats() {
         harness.run_steps(2);
     }
 }
+
+
+fn mk_app_with_subs() -> AppState {
+    let mut app = mk_app();
+    let id = app.queue.jobs[0].id;
+    if let Some(j) = app.queue.get_mut(id) {
+        j.subtitles.source = retrovid::subtitles::SubtitleSource::External(std::path::PathBuf::from("/tmp/x.srt"));
+        j.subtitles.mode = retrovid::subtitles::SubtitleMode::Burn;
+    }
+    app
+}
+
+#[test]
+fn depth_row_shows_recommendation() {
+    // 深度独立行+推荐说明（v0.4.8 #2）
+    let app = mk_app_with_subs();
+    let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            let mut td = None;
+            ui::detail::show(ui, app, &mut td);
+        },
+        app,
+    );
+    harness.run_steps(3);
+    assert!(harness.get_all_by_label_contains("Depth:").count() > 0, "深度行渲染");
+    assert!(harness.get_all_by_label_contains("Recommended 0~+4").count() > 0, "推荐说明渲染");
+}
+
+#[test]
+fn builtin_style_hint_removed() {
+    // v0.4.8 #1：内置只读提示文本已删
+    let app = mk_app_with_subs();
+    let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            let mut td = None;
+            ui::detail::show(ui, app, &mut td);
+        },
+        app,
+    );
+    harness.run_steps(3);
+    let matches: Vec<_> = harness.query_all_by_label_contains("save a copy to edit").collect();
+    assert_eq!(matches.len(), 0, "提示文本已删除");
+}

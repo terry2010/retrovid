@@ -161,9 +161,17 @@ fn preset_registry_all_builtin_valid() {
     for id in &ids {
         let p = reg.get(id).unwrap();
         assert!(!p.meta.name.is_empty());
-        assert!(p.video.width > 0, "{id} 宽度>0");
-        assert!(p.video.height > 0, "{id} 高度>0");
-        assert!(p.video.fps > 0);
+        if p.meta.id == "3d-convert" {
+            // 3d-convert：零尺寸/零 fps=跟随源（build_task/测试弹窗单点解析为 probe 尺寸）
+            assert_eq!(p.video.width, 0, "3d-convert 宽度=0（跟随源）");
+            assert_eq!(p.video.height, 0, "3d-convert 高度=0（跟随源）");
+            assert_eq!(p.video.fps, 0, "3d-convert fps=0（跟随源）");
+            assert_eq!(p.audio.codec, "copy", "3d-convert 音频直通保质量");
+        } else {
+            assert!(p.video.width > 0, "{id} 宽度>0");
+            assert!(p.video.height > 0, "{id} 高度>0");
+            assert!(p.video.fps > 0);
+        }
     }
     // SBS 预设验证
     let sbs = reg.get("3ds-sbs").unwrap();

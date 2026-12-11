@@ -299,13 +299,13 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
         let resolved = Output3DFormat::Auto.resolve(is_sbs_preset);
         trf(lang, "Auto (→{})", &[&crate::i18n::tr(lang, resolved.label())])
     };
-    // 单行：输入格式 → 输出格式（#4）
+    // 两行：输入格式行 / 输出格式行（v0.4.8——单行半宽太窄用户实报看不清，全宽两行）
+    let dd_w = (ui.available_width() - 46.0).max(160.0);
     ui.horizontal(|ui| {
         section_icon(ui, "3D");
         ui.spacing_mut().item_spacing.x = 4.0;
-        let half_w = (ui.available_width() - 30.0) / 2.0;
         egui::ComboBox::from_id_salt("input3d")
-            .width(half_w)
+            .width(dd_w)
             .selected_text(if cur3d == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, cur3d.label()).to_string() })
             .show_ui(ui, |ui| {
                 for fmt in Input3DFormat::ALL {
@@ -317,9 +317,13 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
                     }
                 }
             });
+    });
+    ui.horizontal(|ui| {
+        // 与上行图标位对齐的缩进 + 转换箭头
+        ui.add_space(28.0);
         dim_text(ui, "→");
         egui::ComboBox::from_id_salt("output3d")
-            .width(half_w)
+            .width(dd_w)
             .selected_text(if out_cur == Output3DFormat::Auto { out_auto_label.clone() } else { crate::i18n::tr(lang, out_cur.label()).to_string() })
             .show_ui(ui, |ui| {
                 for fmt in Output3DFormat::ALL {
@@ -450,9 +454,19 @@ fn show_subtitle_section(
                     j.subtitles.font_size = Some(val);
                 }
             }
-            // 深度（仅 SBS 预设）
-            let is_sbs = state.registry.get(&job.preset_id).map(|p| p.meta.requires_sbs).unwrap_or(false);
-            if is_sbs {
+            dim_text(ui, t!(lang, "Outline:"));
+            let mut ow = job.subtitles.outline_width.unwrap_or(2.0);
+            if ui.add(egui::DragValue::new(&mut ow).range(0.0..=5.0).speed(0.1).max_decimals(1)).changed() {
+                if let Some(j) = state.queue.get_mut(id) {
+                    j.subtitles.outline_width = Some(ow);
+                }
+            }
+        });
+
+        // ——— 深度独立行（仅 SBS 预设）——推荐值+原因说明（用户需求：悬浮不如直显） ———
+        let is_sbs = state.registry.get(&job.preset_id).map(|p| p.meta.requires_sbs).unwrap_or(false);
+        if is_sbs {
+            ui.horizontal(|ui| {
                 dim_text(ui, t!(lang, "Depth:"));
                 let mut depth = job.subtitles.depth_px.unwrap_or(0);
                 // 3DS 融合极限实测：眼宽 400px 下视差超 ~10px(2.5%) 多数人无法融合=重影。
@@ -463,15 +477,9 @@ fn show_subtitle_section(
                         j.subtitles.depth_px = Some(depth);
                     }
                 }
-            }
-            dim_text(ui, t!(lang, "Outline:"));
-            let mut ow = job.subtitles.outline_width.unwrap_or(2.0);
-            if ui.add(egui::DragValue::new(&mut ow).range(0.0..=5.0).speed(0.1).max_decimals(1)).changed() {
-                if let Some(j) = state.queue.get_mut(id) {
-                    j.subtitles.outline_width = Some(ow);
-                }
-            }
-        });
+                dim_text(ui, t!(lang, "Recommended 0~+4 (gentle pop-out, easy on eyes)"));
+            });
+        }
 
         // ——— 颜色选择器+样式预设（#11） ———
         let (def_primary, def_outline) = state.registry.get(&job.preset_id)
@@ -480,14 +488,18 @@ fn show_subtitle_section(
         let cur_primary = job.subtitles.primary_color.clone().unwrap_or(def_primary);
         let cur_outline = job.subtitles.outline_color.clone().unwrap_or(def_outline);
 
-        // #6：样式只读门控——颜色命中内置样式时锁定选择器；
-        // 命中用户自定义样式时可编辑且修改同步回写该样式
+        // v0.4.8：激活样式身份模型——旧颜色匹配判定有"只能改一次"缺陷
+        // （改第一刀后颜色偏离样式，颜色匹配失效→后续修改不再回写）。
+        // 显式追踪激活样式名：内置激活=只读；自定义激活=可编辑按名回写（与颜色偏离无关）
         let builtins = builtin_subtitle_styles();
-        let builtin_match = builtins.iter().any(|s| s.primary_color == cur_primary && s.outline_color == cur_outline);
-        let custom_match = state.settings.custom_subtitle_styles.iter()
-            .find(|s| s.primary_color == cur_primary && s.outline_color == cur_outline)
-            .map(|s| s.name.clone());
-        let read_only = builtin_match;
+        let active_key = egui::Id::unique(("sub_style_active", id));
+        let active_name = ui.ctx().data_mut(|d| d.get_temp::<String>(active_key)).filter(|s| !s.is_empty());
+        let active_is_builtin = active_name.as_ref().map(|n| builtins.iter().any(|s| &s.name == n)).unwrap_or(false);
+        let active_is_custom = active_name.as_ref().map(|n| state.settings.custom_subtitle_styles.iter().any(|s| &s.name == n)).unwrap_or(false);
+        let builtin_color_match = builtins.iter().any(|s| s.primary_color == cur_primary && s.outline_color == cur_outline);
+        let read_only = active_is_builtin || (active_name.is_none() && builtin_color_match);
+        // 回写目标：仅自定义激活时（身份而非颜色匹配——修复多次编辑失效）
+        let custom_match = if active_is_custom { active_name.clone() } else { None };
 
         ui.horizontal(|ui| {
             dim_text(ui, t!(lang, "Text color:"));
@@ -523,9 +535,6 @@ fn show_subtitle_section(
                     }
                 }
             });
-            if read_only {
-                dim_text(ui, t!(lang, "(built-in: save a copy to edit)"));
-            }
         });
 
         // 样式预设行：内置+用户自定义，另存为按钮
@@ -535,7 +544,7 @@ fn show_subtitle_section(
             styles.extend(state.settings.custom_subtitle_styles.clone());
             egui::ComboBox::from_id_salt("sub_style_preset")
                 .width(120.0)
-                .selected_text(t!(lang, "Apply…"))
+                .selected_text(active_name.clone().unwrap_or_else(|| t!(lang, "Apply…").to_string()))
                 .show_ui(ui, |ui| {
                     for st in &styles {
                         if ui.selectable_label(false, &st.name).clicked() {
@@ -543,6 +552,8 @@ fn show_subtitle_section(
                                 j.subtitles.primary_color = Some(st.primary_color.clone());
                                 j.subtitles.outline_color = Some(st.outline_color.clone());
                             }
+                            // 记录激活样式身份（内置→只读门控；自定义→回写目标）
+                            ui.ctx().data_mut(|d| d.insert_temp(active_key, st.name.clone()));
                         }
                     }
                 });
@@ -577,6 +588,8 @@ fn show_subtitle_section(
                     ui.ctx().data_mut(|d| {
                         d.insert_temp(save_key, false);
                         d.insert_temp(name_key, String::new());
+                        // 新样式立即激活——用户随即可改且按名回写（新增+修改闭环）
+                        d.insert_temp(active_key, name.trim().to_string());
                     });
                 }
                 if ui.small_button(t!(lang, "Cancel")).clicked() {

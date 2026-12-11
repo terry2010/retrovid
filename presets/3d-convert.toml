@@ -1,0 +1,42 @@
+[meta]
+id = "3d-convert"
+name = "3D Format Converter"
+description = "Convert 3D formats only (SBS<->anaglyph etc) — keep source resolution, fps & audio"
+category = "conversion"
+requires_sbs = true
+
+[video]
+codec = "libx264"
+preset = "slow"
+crf = 15
+profile = "high"
+pix_fmt = "yuv420p"
+fps = 0
+width = 0
+height = 0
+
+[audio]
+# 直通保留原音频——质量零损失（loudnorm 必须关：滤镜与 copy 不兼容）
+loudnorm = false
+codec = "copy"
+bitrate = "0"
+sample_rate = 48000
+channels = 2
+
+[container]
+# mkv：直通音频兼容性最强（ac3/dts/truehd 全兼容——mp4 不行）
+format = "matroska"
+extension = "mkv"
+
+[output]
+subdir = "3DConvert/"
+
+[subtitle]
+default_mode = "burn"
+font_size = 30
+font_name = "sans-serif"
+primary_color = "&H00FFFFFF"
+outline_color = "&H00000000"
+outline_width = 2.0
+margin_v = 20
+bold = true

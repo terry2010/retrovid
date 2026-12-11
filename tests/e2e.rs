@@ -357,6 +357,30 @@ fn e2e_anaglyph_output_real_conversion() {
 }
 
 #[test]
+fn e2e_3dconvert_preserves_size_and_audio() {
+    // 3d-convert 预设核心承诺：尺寸=源帧尺寸、音频直通、3D 格式正常转换
+    ensure_assets();
+    let dir = assets_dir();
+    let input = dir.join("multi_audio.mkv");
+    let src_probe = probe_out(&input);
+    let out = out_dir("3dconv").join("out.mkv");
+    let mut spec = make_spec("3d-convert", &input, &out, Input3DFormat::SbsHalf);
+    // 模拟 build_task 的零尺寸解析（e2e 直建 spec——真实路径由 app_state 单测覆盖）
+    spec.preset.video.width = src_probe.width;
+    spec.preset.video.height = src_probe.height;
+    spec.output3d = retrovid::input3d::Output3DFormat::AnaglyphRedCyan;
+    assert!(run_ffmpeg(&spec), "3d-convert 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (src_probe.width, src_probe.height),
+        "输出帧尺寸=源帧尺寸（{}x{}）", src_probe.width, src_probe.height);
+    // mkv 容器+音频流存在；copy 直通的编码一致性：源=输出 codec
+    assert!(!pr.audio_streams.is_empty(), "音频直通后仍有音轨");
+    if !src_probe.audio_streams.is_empty() {
+        assert_eq!(pr.audio_streams[0].codec, src_probe.audio_streams[0].codec, "copy 直通编码不变");
+    }
+}
+
+#[test]
 fn e2e_loudnorm_boosts_quiet_audio() {
     // v0.4.3：响度归一化——轻声源成品显著增响（3DS 小扬声器场景核心体验）
     ensure_assets();

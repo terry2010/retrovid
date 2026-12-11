@@ -113,9 +113,10 @@ pub fn generate_for_preview(
     let geo_h = (src_h as f64 * fy) as u32;
 
     // 缩放因子：输出几何 → 源几何（垂直字号/边距用垂直比，水平视差用水平比）
-    let out_h = preset.video.height.max(2) as f32;
+    // 零尺寸预设（3d-convert 跟随源）：输出几何=源帧几何——src 尺寸即答案
+    let out_h = if preset.video.height == 0 { src_h as f32 } else { preset.video.height.max(2) as f32 };
     let scale = (geo_h as f32 / out_h).max(0.1);
-    let out_w = preset.video.width.max(2) as f32;
+    let out_w = if preset.video.width == 0 { src_w as f32 } else { preset.video.width.max(2) as f32 };
     let scale_x = (geo_w as f32 / out_w).max(0.1);
 
     // 预览布局跟随**输入**几何：SBS 输入=双眼边距盒，其他=flat

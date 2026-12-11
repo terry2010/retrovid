@@ -904,6 +904,14 @@ impl TestDialogState {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let output = out_dir.join(format!("preview_{}_{}_{}.{}", preset.meta.id, self.job_id, nanos, preset.container.extension));
 
+        // 3d-convert 类零尺寸预设：解析为源 probe 尺寸（与 build_task 同款单点逻辑）
+        let mut preset = preset.clone();
+        if preset.video.width == 0 || preset.video.height == 0 {
+            if let Some(pr) = state.probes.get(&self.job_id) {
+                if preset.video.width == 0 { preset.video.width = pr.width.max(2); }
+                if preset.video.height == 0 { preset.video.height = pr.height.max(2); }
+            }
+        }
         let spec = ConvertSpec {
             input: job.input.clone(),
             output: output.clone(),

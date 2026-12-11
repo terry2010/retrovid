@@ -245,7 +245,15 @@ impl AppState {
     /// 构建任务的完整转换参数
     pub fn build_task(&self, job_id: u64) -> Option<ConversionTask> {
         let job = self.queue.get(job_id)?.clone();
-        let preset = self.registry.get(&job.preset_id)?.clone();
+        let mut preset = self.registry.get(&job.preset_id)?.clone();
+        // 3d-convert 类预设 width/height=0=跟随源尺寸——单点解析：probe 尺寸回填，
+        // 下游（命令构建/ASS 布局/预览比例）全部自动正确
+        if preset.video.width == 0 || preset.video.height == 0 {
+            if let Some(pr) = self.probes.get(&job_id) {
+                if preset.video.width == 0 { preset.video.width = pr.width.max(2); }
+                if preset.video.height == 0 { preset.video.height = pr.height.max(2); }
+            }
+        }
         let output = dedupe_output_path(&output_path_for(&job, &preset, &self.settings.output_dir));
         let work_dir = std::env::temp_dir().join("retrovid-subs");
         let spec = ConvertSpec {

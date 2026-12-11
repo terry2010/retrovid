@@ -246,28 +246,34 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     // 能量补偿衰减——转换在 loudnorm 之前完成，归一化测量的是最终格式），
     // loudnorm 目标 -14 LUFS（流媒体响度标准——3DS/PSP 小扬声器环境嘈杂需要响度余量），
     // TP -1.5 真峰值保护防削波
-    if a.loudnorm {
-        let layout = match a.channels {
-            1 => "mono",
-            2 => "stereo",
-            6 => "5.1",
-            8 => "7.1",
-            _ => "stereo",
-        };
-        args.push("-af".into());
-        args.push(format!(
-            "aformat=channel_layouts={}:sample_rates={},loudnorm=I=-14:TP=-1.5:LRA=11",
-            layout, a.sample_rate
-        ));
+    if a.codec == "copy" {
+        // 音频直通（3d-convert 保质量）——滤镜/码率/采样率全部不适用且会与 copy 冲突
+        args.push("-c:a".into());
+        args.push("copy".into());
+    } else {
+        if a.loudnorm {
+            let layout = match a.channels {
+                1 => "mono",
+                2 => "stereo",
+                6 => "5.1",
+                8 => "7.1",
+                _ => "stereo",
+            };
+            args.push("-af".into());
+            args.push(format!(
+                "aformat=channel_layouts={}:sample_rates={},loudnorm=I=-14:TP=-1.5:LRA=11",
+                layout, a.sample_rate
+            ));
+        }
+        args.push("-c:a".into());
+        args.push(a.codec.clone());
+        args.push("-b:a".into());
+        args.push(a.bitrate.clone());
+        args.push("-ar".into());
+        args.push(a.sample_rate.to_string());
+        args.push("-ac".into());
+        args.push(a.channels.to_string());
     }
-    args.push("-c:a".into());
-    args.push(a.codec.clone());
-    args.push("-b:a".into());
-    args.push(a.bitrate.clone());
-    args.push("-ar".into());
-    args.push(a.sample_rate.to_string());
-    args.push("-ac".into());
-    args.push(a.channels.to_string());
 
     // —— 字幕轨编码（mux 模式）——
     if mux_embedded_track.is_some() || mux_external {

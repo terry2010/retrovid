@@ -15,7 +15,7 @@ pix_fmt = "yuv420p"
 fps = 24
 width = 800
 height = 240
-filter_complex = "[0:v]{SPLIT_TO_EYES};[Leye_raw][Reye_raw]hstack,format=yuv420p,setsar=1{SUBS}[v]"
+filter_complex = "[0:v]{SPLIT_TO_EYES};{STACK},format=yuv420p,setsar=1{SUBS}[v]"
 x264_params = "aq-mode=3:aq-strength=1.0:qcomp=0.65:ref=4:bframes=4:no-fast-pskip=1"
 color_primaries = "bt709"
 color_trc = "bt709"

@@ -73,39 +73,40 @@ fn japanese_ui_renders() {
 }
 
 #[test]
-fn language_switch_button_cycles() {
+fn language_switch_via_settings_segmented() {
+    // v0.4.3 #1：顶部语言按钮已删——语言切换在设置弹窗 segmented 控件
     let mut h = harness_for(app_with_job("en"));
     h.run_steps(2);
-    // 点击语言切换按钮（phosphor TRANSLATE 图标 + "English"）
-    let clicked1 = {
-        let btn = h.get_all_by_label_contains("English").find(|n| {
+    // 打开设置
+    {
+        let btn = h.get_all_by_label_contains("Settings").find(|n| {
             n.accesskit_node().role() == egui::accesskit::Role::Button
         });
         if let Some(btn) = btn {
             btn.click();
-            true
-        } else {
-            false
         }
-    };
-    assert!(clicked1, "语言按钮存在");
-    h.run_steps(2);
-    assert_eq!(h.state().settings.language, "zh", "点击后切到中文");
-    // 再点击 → 日文
-    let clicked2 = {
-        let b2 = h.get_all_by_label_contains("中文").find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button);
-        if let Some(b2) = b2 {
-            b2.click();
-            true
-        } else {
-            false
-        }
-    };
-    if clicked2 {
-        h.run_steps(2);
-        assert_eq!(h.state().settings.language, "ja", "再点切到日文");
     }
+    h.run_steps(3);
+    assert!(h.state().show_settings, "设置弹窗打开");
+    // 点中文段
+    let clicked = {
+        let node = h.get_all_by_label_contains("中文").find(|n| {
+            n.accesskit_node().role() == egui::accesskit::Role::Button
+
+                || n.accesskit_node().role() == egui::accesskit::Role::Label
+        });
+        if let Some(n) = node {
+            n.click();
+            true
+        } else {
+            false
+        }
+    };
+    assert!(clicked, "中文语言段可点");
+    h.run_steps(2);
+    assert_eq!(h.state().settings.language, "zh", "设置弹窗切语言生效");
 }
+
 
 #[test]
 fn detail_panel_trilingual_strings() {

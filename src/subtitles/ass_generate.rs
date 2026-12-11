@@ -21,14 +21,22 @@ pub fn final_style(job: &Job, preset: &Preset) -> AssStyleSpec {
     }
 }
 
-/// 计算 ASS 布局
+/// 计算 ASS 布局（#4：按解析后的输出格式+有效最终帧尺寸——
+/// 字幕在堆叠/压缩后烧录，PlayRes 必须匹配最终帧）
 pub fn ass_layout(job: &Job, preset: &Preset) -> AssLayout {
+    use crate::input3d::Output3DFormat;
     let w = preset.video.width.max(2);
     let h = preset.video.height.max(2);
-    if preset.meta.requires_sbs {
-        AssLayout::Sbs { width: w, height: h, depth_px: job.subtitles.depth_px.unwrap_or(0) }
-    } else {
-        AssLayout::Flat { width: w, height: h }
+    let out = job.output3d.resolve(preset.meta.requires_sbs);
+    let depth = job.subtitles.depth_px.unwrap_or(0);
+    match out {
+        Output3DFormat::Sbs => AssLayout::Sbs { width: w, height: h, depth_px: depth },
+        // HSBS：最终帧半宽——SBS 布局但按压缩后几何
+        Output3DFormat::SbsHalf => AssLayout::Sbs { width: (w / 2).max(2), height: h, depth_px: depth / 2 },
+        // OU 家族：暂无上下复制布局——按平面近似（v1 取舍）
+        Output3DFormat::Ou => AssLayout::Flat { width: (w / 2).max(2), height: h * 2 },
+        Output3DFormat::OuHalf => AssLayout::Flat { width: (w / 2).max(2), height: h },
+        _ => AssLayout::Flat { width: w, height: h },
     }
 }
 

@@ -226,18 +226,18 @@ fn detail_subtitle_mode_combo_interaction() {
         state_pair
     );
     harness.run_steps(3);
-    // 模式下拉在紧凑布局中的顺序：预设0/音轨1/3D2/字幕源3/模式4——
+    // 模式下拉顺序（v0.4.3 双3D下拉后）：预设0/音轨1/输入3D2/输出3D3/字幕源4/模式5——
     // 直接首个动作点 index 4（无其他弹窗干扰，最确定）
     {
         let combos: Vec<_> = harness.query_all_by_role(egui::accesskit::Role::ComboBox).collect();
-        assert!(combos.len() >= 5, "下拉数量足够: {}", combos.len());
-        combos[4].click();
+        assert!(combos.len() >= 6, "下拉数量足够: {}", combos.len());
+        combos[5].click();
     }
     harness.run_steps(2);
-    // en 标签：Burn-in / Mux / Burn-in+Mux——点 Mux（注意 Burn-in+Mux 也含 Mux 子串，取精确短匹配优先）
+    // en 标签（v0.4.3）：Burn hard subs / Mux soft subs / Burn+Mux
     // Mux/Burn-in+Mux 均满足断言——点第一个匹配即可
     let clicked = {
-        let nodes: Vec<_> = harness.query_all_by_label_contains("Mux").collect();
+        let nodes: Vec<_> = harness.query_all_by_label_contains("Mux soft subs").collect();
         nodes.first().map(|n| { n.click(); true }).unwrap_or(false)
     };
     assert!(clicked, "Mux 选项应出现");

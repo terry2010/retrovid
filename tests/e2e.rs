@@ -155,6 +155,7 @@ fn make_spec(preset_id: &str, input: &Path, output: &Path, input3d: Input3DForma
         preset,
         audio_track: None,
         input3d,
+        output3d: retrovid::input3d::Output3DFormat::Sbs,
         seek_secs: None,
         duration_secs: Some(2.0), // 短时长加速测试
         subtitles: SubtitleOptions::default(),

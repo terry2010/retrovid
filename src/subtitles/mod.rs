@@ -44,9 +44,9 @@ impl SubtitleMode {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Burn => "Burn-in",
-            Self::Mux => "Mux",
-            Self::BurnAndMux => "Burn-in+Mux",
+            Self::Burn => "Burn hard subs",
+            Self::Mux => "Mux soft subs",
+            Self::BurnAndMux => "Burn+Mux",
         }
     }
 

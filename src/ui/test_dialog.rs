@@ -61,6 +61,8 @@ pub struct TestDialogState {
     volume: f32,
     /// 播放位置追踪：恢复播放时的基准位置（源时间轴秒）
     pos_base: f64,
+    /// 源播放意图（#7）：暂停态 seek/跳转而 reopen 后必须保持暂停
+    src_intent_playing: bool,
     /// 恢复播放的墙钟时刻（None=暂停中）
     playing_since: Option<std::time::Instant>,
     /// 预览字幕配置签名——变化时重建 ASS+管道
@@ -71,6 +73,8 @@ pub struct TestDialogState {
     scrubbing: bool,
     /// 成品播放位置基准/墙钟（#5 进度条）
     out_pos_base: f64,
+    /// 成品播放意图（#7 同理）
+    out_intent_playing: bool,
     out_playing_since: Option<std::time::Instant>,
     /// 成品源尺寸缓存（seek 重建管道用）
     out_dims: (u32, u32),
@@ -107,11 +111,13 @@ impl TestDialogState {
             lang: crate::i18n::Lang::En,
             volume: 0.8,
             pos_base: 0.0,
+            src_intent_playing: true,
             playing_since: None,
             sub_signature: String::new(),
             preview_ass: None,
             scrubbing: false,
             out_pos_base: 0.0,
+            out_intent_playing: true,
             out_playing_since: None,
             out_dims: (0, 0),
             src_area_hover: false,
@@ -319,7 +325,13 @@ impl TestDialogState {
         );
         self.src_player.set_volume(self.volume);
         self.pos_base = self.seek_secs;
-        self.playing_since = Some(std::time::Instant::now());
+        // #7：暂停意图下 seek 重建管道后保持暂停
+        if self.src_intent_playing {
+            self.playing_since = Some(std::time::Instant::now());
+        } else {
+            self.playing_since = None;
+            self.src_player.pause();
+        }
     }
 
     /// 字幕源文件（内嵌轨需先抽取——复用 worker 的 prepare 太重型，这里只做外部文件；
@@ -449,7 +461,13 @@ impl TestDialogState {
         if self.out_player.open(bins, &path, seek, Some(0), w, h).is_ok() {
             self.out_player.set_volume(self.volume);
             self.out_pos_base = seek;
-            self.out_playing_since = Some(std::time::Instant::now());
+            // #7：暂停意图下 seek 重建后保持暂停
+            if self.out_intent_playing {
+                self.out_playing_since = Some(std::time::Instant::now());
+            } else {
+                self.out_playing_since = None;
+                self.out_player.pause();
+            }
         }
     }
 
@@ -497,14 +515,7 @@ impl TestDialogState {
             });
         }
         if toggled {
-            if self.src_player.is_playing() {
-                self.pos_base = self.play_pos(duration);
-                self.playing_since = None;
-                self.src_player.pause();
-            } else {
-                self.playing_since = Some(std::time::Instant::now());
-                self.src_player.resume();
-            }
+            self.toggle_source_play();
         }
 
         // 进度条——紧邻视频下方、严格与视频等宽（#4）。
@@ -569,14 +580,7 @@ impl TestDialogState {
             ui.horizontal(|ui| {
                 let playing = self.src_player.is_playing();
                 if ui.button(if playing { icons::PAUSE } else { icons::PLAY }).clicked() {
-                    if playing {
-                        self.pos_base = self.play_pos(duration);
-                        self.playing_since = None;
-                        self.src_player.pause();
-                    } else {
-                        self.playing_since = Some(std::time::Instant::now());
-                        self.src_player.resume();
-                    }
+                    self.toggle_source_play();
                 }
                 // 紧凑跳过钮（窄列下溢出是音量错位的元凶）——纯图标
                 if ui.small_button(icons::SKIP_BACK).on_hover_text("-5s").clicked() {
@@ -608,6 +612,34 @@ impl TestDialogState {
         });
     }
 
+    /// 源播放/暂停切换（#7——统一维护意图字段）
+    fn toggle_source_play(&mut self) {
+        if self.src_player.is_playing() {
+            self.pos_base = self.play_pos(0.0);
+            self.playing_since = None;
+            self.src_player.pause();
+            self.src_intent_playing = false;
+        } else {
+            self.playing_since = Some(std::time::Instant::now());
+            self.src_player.resume();
+            self.src_intent_playing = true;
+        }
+    }
+
+    /// 成品播放/暂停切换（#7）
+    fn toggle_output_play(&mut self) {
+        if self.out_player.is_playing() {
+            self.out_pos_base = self.out_play_pos();
+            self.out_playing_since = None;
+            self.out_player.pause();
+            self.out_intent_playing = false;
+        } else {
+            self.out_playing_since = Some(std::time::Instant::now());
+            self.out_player.resume();
+            self.out_intent_playing = true;
+        }
+    }
+
     fn seek_relative(&mut self, state: &AppState, job: &Job, delta: f64) {
         let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
         self.seek_secs = (self.play_pos(duration) + delta).clamp(0.0, (duration - 1.0).max(0.0));
@@ -620,9 +652,17 @@ impl TestDialogState {
         if ui.ctx().egui_wants_keyboard_input() {
             return;
         }
-        let (left, right) = ui.input(|i| {
-            (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight))
+        let (left, right, space) = ui.input(|i| {
+            (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Space))
         });
+        // #7：空格暂停/播放——悬停成品则控制成品，否则控制源
+        if space {
+            if (self.out_area_hover || self.out_bar_hover) && self.out_player.is_open() {
+                self.toggle_output_play();
+            } else {
+                self.toggle_source_play();
+            }
+        }
         if !left && !right {
             return;
         }
@@ -671,14 +711,7 @@ impl TestDialogState {
                     let resp = ui.add(egui::Image::new((tex.id(), size)).sense(egui::Sense::click()));
                     self.out_area_hover = resp.hovered(); // #6
                     if resp.clicked() {
-                        if self.out_player.is_playing() {
-                            self.out_pos_base = self.out_play_pos();
-                            self.out_playing_since = None;
-                            self.out_player.pause();
-                        } else {
-                            self.out_playing_since = Some(std::time::Instant::now());
-                            self.out_player.resume();
-                        }
+                        self.toggle_output_play();
                     }
                 } else {
                     ui.allocate_ui(size, |ui| {
@@ -875,7 +908,8 @@ impl TestDialogState {
             output: output.clone(),
             preset: preset.clone(),
             audio_track: job.audio_track,
-            input3d: job.effective_input3d(),
+            input3d: job.resolved_input3d(),
+            output3d: job.output3d.resolve(preset.meta.requires_sbs),
             seek_secs: if self.seek_secs > 0.0 { Some(self.seek_secs) } else { None },
             duration_secs: Some(self.duration_secs),
             subtitles: job.subtitles.clone(),

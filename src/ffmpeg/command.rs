@@ -1,4 +1,4 @@
-use crate::input3d::Input3DFormat;
+use crate::input3d::{Input3DFormat, Output3DFormat};
 use crate::presets::Preset;
 use crate::subtitles::sbs_ass::{escape_filter_path, AssStyleSpec};
 use crate::subtitles::{SubtitleOptions, SubtitleSource};
@@ -14,6 +14,8 @@ pub struct ConvertSpec {
     pub audio_track: Option<u32>,
     /// 已解析的 3D 输入格式（Auto 必须在此之前解析为具体格式）
     pub input3d: Input3DFormat,
+    /// 已解析的 3D 输出格式（#4——调用方 resolve 为非 Auto）
+    pub output3d: crate::input3d::Output3DFormat,
     /// 输入寻址起点（测试区间）
     pub seek_secs: Option<f64>,
     /// 只转前 N 秒（demo/测试）
@@ -55,26 +57,74 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
         && spec.subtitles.has_subtitles()
         && spec.burn_ass_file.is_some();
 
-    // —— 视频映射 ——
-    if let Some(fc_template) = &v.filter_complex {
-        // 高级链（3DS SBS）：展开占位符
-        let split = spec.input3d.split_filter_chain();
-        let subs = if burn_active {
-            // 样式已烘焙进生成的 ASS，无需 force_style（规避 filtergraph 转义地狱）
-            let path = escape_filter_path(&spec.burn_ass_file.as_ref().unwrap().to_string_lossy());
-            format!(",subtitles='{}'", path)
-        } else {
-            String::new()
+    // —— 视频映射（#4：输入格式×输出格式矩阵）——
+    let subs_suffix = if burn_active {
+        // 样式已烘焙进生成的 ASS，无需 force_style（规避 filtergraph 转义地狱）
+        let path = escape_filter_path(&spec.burn_ass_file.as_ref().unwrap().to_string_lossy());
+        format!(",subtitles='{}'", path)
+    } else {
+        String::new()
+    };
+    let fw = v.width.max(2);
+    let fh = v.height.max(2);
+    let out3d = spec.output3d;
+    let in_flat = spec.input3d.is_flat();
+
+    // 统一链构建：返回 filter_complex 串（含 [v] 输出标签）
+    let build_fc = |spec: &ConvertSpec| -> String {
+        // 每眼/单帧后处理：AR 裁剪 → 缩放适配 → pad 补齐
+        let post = |w: u32, h: u32| -> String {
+            let ar = w as f64 / h.max(1) as f64;
+            format!(
+                "crop=w='min(iw,ih*{ar:.4})':h=ih:x='(iw-ow)/2',\
+scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
+pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+            )
         };
-        let fc = fc_template
-            .replace("{SPLIT_TO_EYES}", &split)
-            .replace("{SUBS}", &subs);
+        if in_flat {
+            // 平面输入：任何输出都按普通 2D 处理（无眼可拆）——整帧缩放 pad
+            return format!("[0:v]{}{}[v]", post(fw, fh), subs_suffix);
+        }
+        if out3d.is_mono() {
+            // Mono2D：左眼提取 → 整帧缩放
+            return format!("[0:v]{},{}{}[v]", spec.input3d.mono_eye_filter(), post(fw, fh), subs_suffix);
+        }
+        // 立体输出：双眼拆分（眼尺寸参数化）→ 堆叠
+        let (ew, eh) = (fw / 2, fh);
+        let split = spec.input3d.split_filter_chain_sized(ew, eh);
+        format!("[0:v]{};{},format=yuv420p,setsar=1{}[v]", split, out3d.stack_filter(), subs_suffix)
+    };
+
+    let use_complex = v.filter_complex.is_some() || !in_flat;
+    if use_complex {
+        let fc = if let Some(fc_template) = &v.filter_complex {
+            if in_flat || out3d.is_mono() {
+                // 模板预设遇平面/mono：绕开模板走统一链（模板只服务立体输出）
+                build_fc(spec)
+            } else {
+                // 高级链（3DS SBS）：展开占位符——{STACK}（v0.4.3+）或字面 hstack 兼容
+                let split = spec.input3d.split_filter_chain_sized(fw / 2, fh);
+                let mut fc = fc_template
+                    .replace("{SPLIT_TO_EYES}", &split)
+                    .replace("{SUBS}", &subs_suffix);
+                if fc.contains("{STACK}") {
+                    fc = fc.replace("{STACK}", out3d.stack_filter());
+                } else {
+                    // 旧模板兼容：字面 hstack 替换为输出格式堆叠
+                    fc = fc.replace("[Leye_raw][Reye_raw]hstack", out3d.stack_filter());
+                }
+                fc
+            }
+        } else {
+            // 无模板预设遇 3D 输入：合成链（mono 提取或立体——PSP 救星）
+            build_fc(spec)
+        };
         args.push("-filter_complex".into());
         args.push(fc);
         args.push("-map".into());
         args.push("[v]".into());
     } else {
-        // 简单链：-map 0:v:0 + -vf
+        // 简单链：-map 0:v:0 + -vf（平面输入进 2D 预设——现状路径）
         args.push("-map".into());
         args.push("0:v:0".into());
         let mut vf = v.vf.clone().unwrap_or_default();
@@ -276,7 +326,8 @@ mod tests {
             output: PathBuf::from("/out/movie.mkv"),
             preset,
             audio_track: None,
-            input3d: Input3DFormat::SbsHalf,
+            input3d: Input3DFormat::Flat2D,
+            output3d: Output3DFormat::Mono2D,
             seek_secs: None,
             duration_secs: None,
             subtitles: SubtitleOptions::default(),
@@ -287,8 +338,7 @@ mod tests {
 
     #[test]
     fn basic_2d_command_structure() {
-        let mut spec = spec_for("3ds-2d");
-        spec.input3d = Input3DFormat::Sbs;
+        let spec = spec_for("3ds-2d");
         let args = build_args(&spec);
         let joined = args.join(" ");
         // -map 成对出现
@@ -315,7 +365,9 @@ mod tests {
 
     #[test]
     fn sbs_filter_complex_expansion() {
-        let spec = spec_for("3ds-sbs");
+        let mut spec = spec_for("3ds-sbs");
+        spec.input3d = Input3DFormat::SbsHalf;
+        spec.output3d = Output3DFormat::Sbs;
         let args = build_args(&spec);
         let joined = args.join(" ");
         assert!(joined.contains("-filter_complex"), "SBS 用 filter_complex");
@@ -331,6 +383,56 @@ mod tests {
         assert!(joined.contains("-color_primaries bt709"));
         // crf 16
         assert!(joined.contains("-crf 16"));
+    }
+
+    #[test]
+    fn mono_output_chain_for_3d_input() {
+        // #4 核心场景：HSBS 片源 → PSP（mono 2D）——左眼提取+整帧缩放
+        let mut spec = spec_for("psp");
+        spec.input3d = Input3DFormat::SbsHalf;
+        spec.output3d = Output3DFormat::Mono2D;
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("-filter_complex"), "3D 输入必须走 complex 链: {joined}");
+        assert!(joined.contains("crop=iw/2:ih:0:0"), "左眼区域裁剪");
+        assert!(joined.contains("scale=iw*2:ih"), "HSBS 横向还原");
+        assert!(joined.contains("pad=480:272"), "PSP 整帧 pad");
+        assert!(!joined.contains("hstack"), "mono 无堆叠");
+        assert!(joined.contains("-map [v]"));
+    }
+
+    #[test]
+    fn hsbs_output_chain_half_width() {
+        // #4：SBS 片源 → HSBS 输出——hstack 后横向压缩一半
+        let mut spec = spec_for("3ds-sbs");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.output3d = Output3DFormat::SbsHalf;
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("hstack,scale=iw/2:ih"), "HSBS 输出=堆叠后半宽: {joined}");
+    }
+
+    #[test]
+    fn flat_input_never_splits() {
+        // #4：平面输入即使进 SBS 预设也不拆眼（误检防护）
+        let mut spec = spec_for("3ds-sbs");
+        spec.input3d = Input3DFormat::Flat2D;
+        spec.output3d = Output3DFormat::Sbs;
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(!joined.contains("split=2"), "平面输入不拆眼: {joined}");
+        assert!(!joined.contains("hstack"));
+        assert!(joined.contains("pad=800:240"), "整帧缩放 pad 到预设画幅");
+    }
+
+    #[test]
+    fn ou_output_chain_vstack() {
+        let mut spec = spec_for("3ds-sbs");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.output3d = Output3DFormat::Ou;
+        let args = build_args(&spec);
+        let joined = args.join(" ");
+        assert!(joined.contains("vstack"), "OU 输出=vstack: {joined}");
     }
 
     #[test]

@@ -182,14 +182,20 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
                     dim_text(ui, t!(lang, "File:"));
                     if editing {
                         let text_key = egui::Id::unique(("outname_text", id));
-                        let mut text = ui.ctx().data_mut(|d| d.get_temp::<String>(text_key)).unwrap_or_else(|| stem.clone());
+                        let ext = format!(".{}", preset.container.extension);
+                        // v0.4.3 #3：编辑框带完整后缀名——用户看到/编辑的就是真实文件名
+                        let mut text = ui.ctx().data_mut(|d| d.get_temp::<String>(text_key)).unwrap_or_else(|| format!("{}{}", stem, ext));
                         let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width() - 60.0));
                         if resp.changed() {
                             ui.ctx().data_mut(|d| d.insert_temp(text_key, text.clone()));
                         }
                         let commit = resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if commit {
-                            let v = text.trim().to_string();
+                            let mut v = text.trim().to_string();
+                            // 剥掉容器后缀（内部存 stem，扩展名由输出管线统一拼接）
+                            if v.to_lowercase().ends_with(&ext.to_lowercase()) {
+                                v = v[..v.len() - ext.len()].to_string();
+                            }
                             if let Some(j) = state.queue.get_mut(id) {
                                 // 空=恢复派生默认；非空=自定义
                                 j.output_name = if v.is_empty() { None } else { Some(v) };
@@ -279,8 +285,14 @@ fn show_audio_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &cr
 
 // ——— 3D 源格式（#14）：图标+下拉单行 ———
 fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &crate::queue::Job, lang: crate::i18n::Lang) {
+    use crate::input3d::Output3DFormat;
+    // #4：3D 输入→输出双下拉。显示条件放宽——3D 片源进 2D 预设（PSP 等）
+    // 正是核心场景：检测到 3D / 用户显式指定 / SBS 预设 任一即显示
     let is_sbs_preset = state.registry.get(&job.preset_id).map(|p| p.meta.requires_sbs).unwrap_or(false);
-    if !is_sbs_preset {
+    let relevant = is_sbs_preset
+        || job.detected3d.is_some()
+        || !matches!(job.input3d, Input3DFormat::Auto);
+    if !relevant {
         return;
     }
     let cur3d = job.input3d;
@@ -288,10 +300,18 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
         Some(d) => trf(lang, "Auto (→{})", &[&crate::i18n::tr(lang, d.label())]),
         None => t!(lang, "Auto").to_string(),
     };
+    let out_cur = job.output3d;
+    let out_auto_label = {
+        let resolved = Output3DFormat::Auto.resolve(is_sbs_preset);
+        trf(lang, "Auto (→{})", &[&crate::i18n::tr(lang, resolved.label())])
+    };
+    // 单行：输入格式 → 输出格式（#4）
     ui.horizontal(|ui| {
         section_icon(ui, "3D");
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let half_w = (ui.available_width() - 30.0) / 2.0;
         egui::ComboBox::from_id_salt("input3d")
-            .width(ui.available_width() - 24.0)
+            .width(half_w)
             .selected_text(if cur3d == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, cur3d.label()).to_string() })
             .show_ui(ui, |ui| {
                 for fmt in Input3DFormat::ALL {
@@ -299,6 +319,20 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
                     if ui.selectable_label(cur3d == *fmt, label).clicked() {
                         if let Some(j) = state.queue.get_mut(id) {
                             j.input3d = *fmt;
+                        }
+                    }
+                }
+            });
+        dim_text(ui, "→");
+        egui::ComboBox::from_id_salt("output3d")
+            .width(half_w)
+            .selected_text(if out_cur == Output3DFormat::Auto { out_auto_label.clone() } else { crate::i18n::tr(lang, out_cur.label()).to_string() })
+            .show_ui(ui, |ui| {
+                for fmt in Output3DFormat::ALL {
+                    let label = if *fmt == Output3DFormat::Auto { out_auto_label.clone() } else { crate::i18n::tr(lang, fmt.label()).to_string() };
+                    if ui.selectable_label(out_cur == *fmt, label).clicked() {
+                        if let Some(j) = state.queue.get_mut(id) {
+                            j.output3d = *fmt;
                         }
                     }
                 }
@@ -449,20 +483,51 @@ fn show_subtitle_section(
         let cur_primary = job.subtitles.primary_color.clone().unwrap_or(def_primary);
         let cur_outline = job.subtitles.outline_color.clone().unwrap_or(def_outline);
 
+        // #6：样式只读门控——颜色命中内置样式时锁定选择器；
+        // 命中用户自定义样式时可编辑且修改同步回写该样式
+        let builtins = builtin_subtitle_styles();
+        let builtin_match = builtins.iter().any(|s| s.primary_color == cur_primary && s.outline_color == cur_outline);
+        let custom_match = state.settings.custom_subtitle_styles.iter()
+            .find(|s| s.primary_color == cur_primary && s.outline_color == cur_outline)
+            .map(|s| s.name.clone());
+        let read_only = builtin_match;
+
         ui.horizontal(|ui| {
             dim_text(ui, t!(lang, "Text color:"));
-            let mut pc = ass_to_color32(&cur_primary);
-            if ui.color_edit_button_srgba(&mut pc).changed() {
-                if let Some(j) = state.queue.get_mut(id) {
-                    j.subtitles.primary_color = Some(color32_to_ass(pc));
+            ui.add_enabled_ui(!read_only, |ui| {
+                let mut pc = ass_to_color32(&cur_primary);
+                if ui.color_edit_button_srgba(&mut pc).changed() {
+                    let newc = color32_to_ass(pc);
+                    if let Some(j) = state.queue.get_mut(id) {
+                        j.subtitles.primary_color = Some(newc.clone());
+                    }
+                    // 自定义样式激活时回写样式本身（#6——修改自己的样式）
+                    if let Some(nm) = &custom_match {
+                        if let Some(st) = state.settings.custom_subtitle_styles.iter_mut().find(|s| &s.name == nm) {
+                            st.primary_color = newc;
+                            let _ = state.settings.save();
+                        }
+                    }
                 }
-            }
+            });
             dim_text(ui, t!(lang, "Outline color:"));
-            let mut oc = ass_to_color32(&cur_outline);
-            if ui.color_edit_button_srgba(&mut oc).changed() {
-                if let Some(j) = state.queue.get_mut(id) {
-                    j.subtitles.outline_color = Some(color32_to_ass(oc));
+            ui.add_enabled_ui(!read_only, |ui| {
+                let mut oc = ass_to_color32(&cur_outline);
+                if ui.color_edit_button_srgba(&mut oc).changed() {
+                    let newc = color32_to_ass(oc);
+                    if let Some(j) = state.queue.get_mut(id) {
+                        j.subtitles.outline_color = Some(newc.clone());
+                    }
+                    if let Some(nm) = &custom_match {
+                        if let Some(st) = state.settings.custom_subtitle_styles.iter_mut().find(|s| &s.name == nm) {
+                            st.outline_color = newc;
+                            let _ = state.settings.save();
+                        }
+                    }
                 }
+            });
+            if read_only {
+                dim_text(ui, t!(lang, "(built-in: save a copy to edit)"));
             }
         });
 

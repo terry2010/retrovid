@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Input3DFormat {
     Auto,
+    /// 普通平面视频（非 3D——显式纠正错误检测）
+    Flat2D,
     // SBS 家族
     Sbs,
     SbsReversed,
@@ -29,6 +31,7 @@ impl Default for Input3DFormat {
 impl Input3DFormat {
     pub const ALL: &'static [Input3DFormat] = &[
         Self::Auto,
+        Self::Flat2D,
         Self::Sbs,
         Self::SbsReversed,
         Self::SbsHalf,
@@ -41,6 +44,23 @@ impl Input3DFormat {
         Self::AnaglyphRedBlue,
         Self::AnaglyphRedGreen,
     ];
+
+    /// 单眼（左眼内容）提取滤镜片段（#4 Mono2D 输出）——
+    /// 从源帧裁出左眼区域并还原压扁，输出单一视频流（不带 pad 标签）
+    pub fn mono_eye_filter(&self) -> String {
+        match self {
+            Self::Sbs | Self::Auto => "crop=iw/2:ih:0:0".into(),
+            Self::SbsReversed => "crop=iw/2:ih:iw/2:0".into(),
+            Self::SbsHalf => "crop=iw/2:ih:0:0,scale=iw*2:ih".into(),
+            Self::SbsHalfReversed => "crop=iw/2:ih:iw/2:0,scale=iw*2:ih".into(),
+            Self::Ou => "crop=iw:ih/2:0:0".into(),
+            Self::OuReversed => "crop=iw:ih/2:0:ih/2".into(),
+            Self::OuHalf => "crop=iw:ih/2:0:0,scale=iw:ih*2".into(),
+            Self::OuHalfReversed => "crop=iw:ih/2:0:ih/2,scale=iw:ih*2".into(),
+            // 红蓝/平面：无法几何分离——全帧直通
+            _ => "null".into(),
+        }
+    }
 
     /// 预览拉伸因子（#1）：半宽/半高格式的存储帧是压扁的——
     /// 预览必须先拉伸恢复正常宽高比，否则字幕字形被压扁显乱
@@ -56,6 +76,7 @@ impl Input3DFormat {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Auto => "Auto",
+            Self::Flat2D => "2D (flat)",
             Self::Sbs => "SBS",
             Self::SbsReversed => "SBS Reversed",
             Self::SbsHalf => "HSBS",
@@ -72,6 +93,10 @@ impl Input3DFormat {
 
     pub fn is_ou_family(&self) -> bool {
         matches!(self, Self::Ou | Self::OuReversed | Self::OuHalf | Self::OuHalfReversed)
+    }
+
+    pub fn is_flat(&self) -> bool {
+        matches!(self, Self::Flat2D)
     }
 
     pub fn is_anaglyph(&self) -> bool {
@@ -124,11 +149,19 @@ impl Input3DFormat {
     ///
     /// 注意 filtergraph 转义：表达式中的逗号在单引号内保护。
     pub fn split_filter_chain(&self) -> String {
+        self.split_filter_chain_sized(400, 240)
+    }
+
+    /// 眼尺寸参数化版本（#4——输出格式决定每眼目标尺寸）
+    pub fn split_filter_chain_sized(&self, eye_w: u32, eye_h: u32) -> String {
         // 每眼通用后处理：AR裁剪 → 缩放 → 补齐
-        // crop: 宽度裁到 ≤ height*5/3（居中）；scale 适配 400x240；pad 恒为 400x240
-        let eye_post = "crop=w='min(iw,ih*5/3)':h=ih:x='(iw-ow)/2',\
-scale=400:240:force_original_aspect_ratio=decrease:force_divisible_by=2,\
-pad=400:240:(ow-iw)/2:(oh-ih)/2,setsar=1";
+        // crop: 宽度裁到 ≤ height*ar（居中）；scale 适配眼框；pad 恒为眼框
+        let ar = eye_w as f64 / eye_h.max(1) as f64;
+        let eye_post = format!(
+            "crop=w='min(iw,ih*{ar:.4})':h=ih:x='(iw-ow)/2',\
+scale={eye_w}:{eye_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
+pad={eye_w}:{eye_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        );
 
         let eye = |pre: &str, label: &str| -> String {
             if pre.is_empty() {
@@ -200,9 +233,15 @@ pad=400:240:(ow-iw)/2:(oh-ih)/2,setsar=1";
             ),
             // 红蓝家族：通道分离。灰度化通过使 RGB 三通道等值实现
             // mixer 参数：rr/rg/rb = R输入对R/G/B输出的贡献
-            Self::AnaglyphRedCyan => Self::anaglyph_chain("1", "0", "0", "0", "0.5", "0.5", eye_post),
-            Self::AnaglyphRedBlue => Self::anaglyph_chain("1", "0", "0", "0", "0", "1", eye_post),
-            Self::AnaglyphRedGreen => Self::anaglyph_chain("1", "0", "0", "0", "1", "0", eye_post),
+            Self::AnaglyphRedCyan => Self::anaglyph_chain("1", "0", "0", "0", "0.5", "0.5", &eye_post),
+            Self::AnaglyphRedBlue => Self::anaglyph_chain("1", "0", "0", "0", "0", "1", &eye_post),
+            Self::AnaglyphRedGreen => Self::anaglyph_chain("1", "0", "0", "0", "1", "0", &eye_post),
+            // 平面 2D：无眼可拆——左右眼同源（语义兜底，实际转换走 mono/普通路径）
+            Self::Flat2D => format!(
+                "split=2[l0][r0];[l0]{};[r0]{}",
+                eye("", "Leye_raw"),
+                eye("", "Reye_raw"),
+            ),
         }
     }
 
@@ -328,6 +367,75 @@ mod tests {
     #[test]
     fn labels() {
         assert_eq!(Input3DFormat::SbsHalf.label(), "HSBS");
-        assert_eq!(Input3DFormat::ALL.len(), 12);
+        assert_eq!(Input3DFormat::ALL.len(), 13);
+    }
+}
+
+/// 3D 输出格式（#4——用户可覆盖，Auto=按预设推导）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Output3DFormat {
+    /// 预设默认：requires_sbs→Sbs，否则→Mono2D
+    Auto,
+    /// 全宽左右并列（3DS topos 标准）
+    Sbs,
+    /// 半宽左右并列（每眼横向压缩——省空间，兼容性广）
+    SbsHalf,
+    /// 上下排列
+    Ou,
+    /// 半高上下排列
+    OuHalf,
+    /// 平面 2D（只取左眼——3D 源转普通设备）
+    Mono2D,
+}
+
+impl Default for Output3DFormat {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl Output3DFormat {
+    pub const ALL: &'static [Output3DFormat] = &[
+        Self::Auto,
+        Self::Sbs,
+        Self::SbsHalf,
+        Self::Ou,
+        Self::OuHalf,
+        Self::Mono2D,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Sbs => "SBS",
+            Self::SbsHalf => "HSBS",
+            Self::Ou => "OU",
+            Self::OuHalf => "HOU",
+            Self::Mono2D => "2D (mono)",
+        }
+    }
+
+    /// Auto 解析：按预设推导
+    pub fn resolve(&self, preset_requires_sbs: bool) -> Self {
+        match self {
+            Self::Auto => if preset_requires_sbs { Self::Sbs } else { Self::Mono2D },
+            other => *other,
+        }
+    }
+
+    /// 堆叠滤镜片段（消费 [Leye_raw][Reye_raw]——3D 输入时）
+    /// mono 不消费双眼标签，调用方需用 mono 专用路径
+    pub fn stack_filter(&self) -> &'static str {
+        match self {
+            Self::Sbs | Self::Auto => "[Leye_raw][Reye_raw]hstack",
+            Self::SbsHalf => "[Leye_raw][Reye_raw]hstack,scale=iw/2:ih:force_divisible_by=2",
+            Self::Ou => "[Leye_raw][Reye_raw]vstack",
+            Self::OuHalf => "[Leye_raw][Reye_raw]vstack,scale=iw:ih/2:force_divisible_by=2",
+            Self::Mono2D => "[Leye_raw]null",
+        }
+    }
+
+    pub fn is_mono(&self) -> bool {
+        matches!(self, Self::Mono2D)
     }
 }

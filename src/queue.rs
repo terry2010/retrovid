@@ -54,6 +54,8 @@ pub struct Job {
     pub seek_secs: Option<f64>,
     /// 自定义输出文件名（不含扩展名；None=按输入名+预设描述派生）（#10）
     pub output_name: Option<String>,
+    /// 3D 输出格式覆盖（#4——Auto=按预设推导）
+    pub output3d: crate::input3d::Output3DFormat,
     pub error: Option<String>,
 }
 
@@ -76,6 +78,7 @@ impl Job {
             detected3d: None,
             seek_secs: None,
             output_name: None,
+            output3d: crate::input3d::Output3DFormat::Auto,
             error: None,
         }
     }
@@ -91,6 +94,23 @@ impl Job {
     }
 
     /// 实际生效的 3D 格式（Auto → 检测结果 → 默认 SBS）
+    /// 输入是否为 3D 片源（#4——显式格式或检测到；Flat2D/无检测=平面）
+    pub fn input_is_3d(&self) -> bool {
+        match self.input3d {
+            Input3DFormat::Auto => self.detected3d.map(|d| !d.is_flat()).unwrap_or(false),
+            Input3DFormat::Flat2D => false,
+            _ => true,
+        }
+    }
+
+    /// 显式/检测解析后的输入格式（不做 Sbs 兜底——#4 需要诚实区分平面）
+    pub fn resolved_input3d(&self) -> Input3DFormat {
+        match self.input3d {
+            Input3DFormat::Auto => self.detected3d.unwrap_or(Input3DFormat::Flat2D),
+            other => other,
+        }
+    }
+
     pub fn effective_input3d(&self) -> Input3DFormat {
         match self.input3d {
             Input3DFormat::Auto => self.detected3d.unwrap_or(Input3DFormat::Sbs),

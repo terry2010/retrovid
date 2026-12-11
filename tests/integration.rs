@@ -52,6 +52,7 @@ fn spec_for(input: &Path, output: &Path) -> ConvertSpec {
         preset: preset.clone(),
         audio_track: None,
         input3d: Input3DFormat::Sbs,
+        output3d: retrovid::input3d::Output3DFormat::Sbs,
         seek_secs: None,
         duration_secs: Some(2.0),
         subtitles: Default::default(),

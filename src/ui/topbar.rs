@@ -1,5 +1,4 @@
 use crate::app::AppState;
-use crate::i18n::Lang;
 use crate::t;
 use crate::ui::theme::{colors, icons, icon_text, metrics};
 
@@ -54,27 +53,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                     }
 
-                    ui.separator();
-
-                    // 语言切换（紧凑循环按钮：EN → 中 → 日）
-                    let cur = state.lang();
-                    let next = match cur {
-                        Lang::En => Lang::Zh,
-                        Lang::Zh => Lang::Ja,
-                        Lang::Ja => Lang::En,
-                    };
-                    let label = format!("{} {}", icons::LANGUAGE, cur.native_name());
-                    if ui.button(label).on_hover_text("Language / 语言 / 言語").clicked() {
-                        state.settings.language = next.code().to_string();
-                        let _ = state.settings.save();
-                    }
-
-                    ui.separator();
-
-                    // 设置
-                    if ui.button(icon_text(icons::SETTINGS, t!(lang, "Settings"))).clicked() {
-                        state.show_settings = !state.show_settings;
-                    }
+                    // 设置（钉在最右——v0.4.3 语言切换移入设置弹窗）
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(icon_text(icons::SETTINGS, t!(lang, "Settings"))).clicked() {
+                            state.show_settings = !state.show_settings;
+                        }
+                    });
                 });
             });
         });

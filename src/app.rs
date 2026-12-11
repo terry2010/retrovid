@@ -58,6 +58,9 @@ pub struct AppState {
     pub show_settings: bool,
     /// 队列空时拖入的字幕——等首个视频入队后挂载
     pub pending_subtitles: std::collections::VecDeque<PathBuf>,
+    /// 外挂字幕池——本次会话拖入/选择过的字幕文件（去重），
+    /// 详情面板字幕下拉框列出供任意任务选用（#3）
+    pub external_subtitles: Vec<PathBuf>,
     pub show_test_dialog: Option<u64>, // 测试弹窗打开的 job id
 
     task_tx: Sender<ConversionTask>,
@@ -111,6 +114,7 @@ impl AppState {
             logs: VecDeque::new(),
             show_settings: false,
             pending_subtitles: std::collections::VecDeque::new(),
+            external_subtitles: Vec::new(),
             show_test_dialog: None,
             task_tx,
             event_rx,
@@ -130,6 +134,12 @@ impl AppState {
     /// 视频文件正常入队。返回是否产生了任何效果。
     pub fn add_files_with_subtitle_routing(&mut self, paths: Vec<PathBuf>) {
         let (subs, videos): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| is_subtitle_file(p));
+        // 字幕全部先入池（#3——下拉框列出所有拖入过的字幕供选用）
+        for s in &subs {
+            if !self.external_subtitles.contains(s) {
+                self.external_subtitles.push(s.clone());
+            }
+        }
         // 先加视频——字幕匹配能命中同批拖入的影片
         let added = self.add_files(videos);
         let multi = subs.len() > 1;

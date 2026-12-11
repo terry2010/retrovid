@@ -88,7 +88,7 @@ fn detail_depth_slider_changes_value() {
     use egui_kittest::kittest::Queryable;
     // 拖 3D深度 滑块——数值交互直接验证状态变更路径覆盖
     let before = harness.state().queue.get(id).unwrap().subtitles.depth_px;
-    assert!(harness.get_all_by_label_contains("3D depth:").count() > 0, "深度滑块渲染");
+    assert!(harness.get_all_by_label_contains("Depth:").count() > 0, "深度滑块渲染");
     harness.run_steps(2);
     let after = harness.state().queue.get(id).unwrap().subtitles.depth_px;
     // 拖动未必精确——只要数值路径被执行即可（不变也接受，覆盖已达成）
@@ -371,7 +371,7 @@ fn detail_mux_mode_hides_burn_controls() {
     harness.run_steps(3);
     use egui_kittest::kittest::Queryable;
     // mux 模式不显示烧录样式控件（query_all 空结果不 panic）
-    assert_eq!(harness.query_all_by_label_contains("3D depth:").count(), 0, "mux 模式隐藏深度");
+    assert_eq!(harness.query_all_by_label_contains("Depth:").count(), 0, "mux 模式隐藏深度");
 }
 
 #[test]

@@ -75,8 +75,8 @@ fn detail_subtitle_controls_render_when_burn() {
     harness.run_steps(3);
     // 字号/描边/深度控件渲染
     use egui_kittest::kittest::Queryable;
-    assert!(harness.get_all_by_label_contains("Font size:").count() > 0);
-    assert!(harness.get_all_by_label_contains("3D depth:").count() > 0);
+    assert!(harness.get_all_by_label_contains("Font:").count() > 0);
+    assert!(harness.get_all_by_label_contains("Depth:").count() > 0);
     assert!(harness.get_all_by_label_contains("Outline:").count() > 0);
 }
 

@@ -21,9 +21,9 @@ fn set_expanded(ui: &egui::Ui, job_id: u64, section: &str, v: bool) {
     ui.ctx().data_mut(|d| d.insert_temp(key, v));
 }
 
-/// 区块图标（弱色小图标——与列表同款文字图标风格）
-fn section_icon(ui: &mut egui::Ui, icon: &str) {
-    ui.label(egui::RichText::new(icon).size(metrics::FONT_BODY).color(colors::text_dim()));
+/// 区块行首徽章（#1——边框+文字徽章，队列 DEMO 同款风格）
+fn section_icon(ui: &mut egui::Ui, badge: &str) {
+    crate::ui::theme::text_badge(ui, badge);
 }
 
 /// 右侧详情面板
@@ -90,11 +90,13 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
     let is_open = expanded(ui, id, "input");
     let mut toggled = false;
     ui.horizontal(|ui| {
-        section_icon(ui, icons::FILE_VIDEO);
+        section_icon(ui, "IN");
         // 折叠态：文件名截断一行；展开态由下方完整折行显示
         let name = if is_open { t!(lang, "Input").to_string() } else { truncate_name(&job.file_name(), 30) };
         // sense(click) 让行成为真实可点击节点（真实鼠标+accesskit 测试均可触达）
-        if ui.add(egui::Label::new(semibold(name, metrics::FONT_BODY).color(colors::text())).sense(egui::Sense::click())).clicked() {
+        let name_resp = ui.add(egui::Label::new(semibold(name, metrics::FONT_BODY).color(colors::text())).sense(egui::Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if name_resp.clicked() {
             toggled = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -108,29 +110,40 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
     }
 
     if is_open {
-        // 展开：完整文件名（接受折行）+全部详情
-        ui.label(egui::RichText::new(job.file_name()).size(metrics::FONT_SMALL).color(colors::text_dim()));
-        if let Some(p) = probe {
-            info_text(ui, trf(lang, "Size: {}   Duration: {}", &[&human_size(p.size_bytes), &human_duration(p.duration_secs)]));
-            info_text(ui, trf(lang, "Frame: {}×{}  {}fps", &[&p.width, &p.height, &format!("{:.2}", p.fps).trim_end_matches('0').trim_end_matches('.').to_string()]));
-            let audio_desc = p.audio_streams.first()
-                .map(|a| format!("{} {}ch", a.codec, a.channels))
-                .unwrap_or_else(|| t!(lang, "None").into());
-            info_text(ui, trf(lang, "Codec: {}   Audio: {}", &[&p.video_codec, &audio_desc]));
-            if let Some(sm) = &p.stereo_mode {
-                info_text(ui, trf(lang, "3D metadata: {sm}", &[&sm]));
+        // 展开：完整文件名（接受折行）+全部详情——点击详情块收起（#2 悬停手型）
+        let detail = ui.vertical(|ui| {
+            ui.label(egui::RichText::new(job.file_name()).size(metrics::FONT_SMALL).color(colors::text_dim()));
+            if let Some(p) = probe {
+                info_text(ui, trf(lang, "Size: {}   Duration: {}", &[&human_size(p.size_bytes), &human_duration(p.duration_secs)]));
+                info_text(ui, trf(lang, "Frame: {}×{}  {}fps", &[&p.width, &p.height, &format!("{:.2}", p.fps).trim_end_matches('0').trim_end_matches('.').to_string()]));
+                let audio_desc = p.audio_streams.first()
+                    .map(|a| format!("{} {}ch", a.codec, a.channels))
+                    .unwrap_or_else(|| t!(lang, "None").into());
+                info_text(ui, trf(lang, "Codec: {}   Audio: {}", &[&p.video_codec, &audio_desc]));
+                if let Some(sm) = &p.stereo_mode {
+                    info_text(ui, trf(lang, "3D metadata: {sm}", &[&sm]));
+                }
+            } else {
+                dim_text(ui, t!(lang, "Probe info unavailable"));
             }
-        } else {
-            dim_text(ui, t!(lang, "Probe info unavailable"));
+        });
+        let detail_resp = detail.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if detail_resp.clicked() {
+            set_expanded(ui, id, "input", false);
         }
     } else if let Some(p) = probe {
-        // 折叠态第二行：大小/时长/分辨率
-        dim_text(ui, format!(
+        // 折叠态第二行：大小/时长/分辨率——点击展开（#2 悬停手型）
+        let summary = format!(
             "{} · {} · {}×{}",
             human_size(p.size_bytes),
             human_duration(p.duration_secs),
             p.width, p.height,
-        ));
+        );
+        let r = ui.add(egui::Label::new(egui::RichText::new(summary).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if r.clicked() {
+            set_expanded(ui, id, "input", true);
+        }
     }
 }
 
@@ -142,7 +155,7 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
         .unwrap_or_else(|| cur_preset.clone());
 
     ui.horizontal(|ui| {
-        section_icon(ui, icons::EXPORT);
+        section_icon(ui, "OUT");
         egui::ComboBox::from_id_salt("detail_preset")
             .width(ui.available_width() - 24.0)
             .selected_text(&preset_name)
@@ -160,23 +173,26 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
 
     if let Some(preset) = state.registry.get(&cur_preset).cloned() {
         if is_open {
-            let v = &preset.video;
-            info_text(ui, trf(lang, "Container: {}   Codec: {}", &[&preset.container.extension.to_uppercase(), &v.codec]));
-            if v.width > 0 {
-                info_text(ui, trf(lang, "Frame: {}×{}  {}fps", &[&v.width, &v.height, &v.fps]));
-            }
-            let quality = v.crf.map(|c| format!("CRF {c}")).unwrap_or_else(|| v.bitrate.clone().unwrap_or_default());
-            info_text(ui, trf(lang, "Quality: {}   Audio: {} {}", &[&quality, &preset.audio.codec, &preset.audio.bitrate]));
-            if let Some(p) = probe {
-                let est = estimate_output_size(&preset, p.duration_secs);
-                info_text(ui, trf(lang, "Est. size: ~{}", &[&human_size(est)]));
-            }
-            // 展开行也可点击折回
-            if ui.small_button(t!(lang, "Collapse")).clicked() {
+            // 展开详情块——点击任意处收起（#2：不要收起按钮，点第一行/详情收起）
+            let detail = ui.vertical(|ui| {
+                let v = &preset.video;
+                info_text(ui, trf(lang, "Container: {}   Codec: {}", &[&preset.container.extension.to_uppercase(), &v.codec]));
+                if v.width > 0 {
+                    info_text(ui, trf(lang, "Frame: {}×{}  {}fps", &[&v.width, &v.height, &v.fps]));
+                }
+                let quality = v.crf.map(|c| format!("CRF {c}")).unwrap_or_else(|| v.bitrate.clone().unwrap_or_default());
+                info_text(ui, trf(lang, "Quality: {}   Audio: {} {}", &[&quality, &preset.audio.codec, &preset.audio.bitrate]));
+                if let Some(p) = probe {
+                    let est = estimate_output_size(&preset, p.duration_secs);
+                    info_text(ui, trf(lang, "Est. size: ~{}", &[&human_size(est)]));
+                }
+            });
+            let detail_resp = detail.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if detail_resp.clicked() {
                 set_expanded(ui, id, "output", false);
             }
         } else {
-            // 折叠态第二行：容器·分辨率·预估大小，点击展开
+            // 折叠态第二行：容器·分辨率·预估大小，点击展开（悬停手型 #2）
             let v = &preset.video;
             let est = probe.map(|p| human_size(estimate_output_size(&preset, p.duration_secs))).unwrap_or_default();
             let summary = format!(
@@ -184,9 +200,10 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
                 preset.container.extension.to_uppercase(),
                 v.width, v.height, est,
             );
-            if ui.add(egui::Label::new(egui::RichText::new(summary).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click())).clicked() {
-                set_expanded(ui, id, "output", true);
-            }
+            ui.add(egui::Label::new(egui::RichText::new(summary).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+                .then(|| set_expanded(ui, id, "output", true));
         }
     }
 }
@@ -203,7 +220,7 @@ fn show_audio_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &cr
         .map(|a| a.label())
         .unwrap_or_else(|| trf(lang, "Default ({})", &[&p.audio_streams[0].label()]));
     ui.horizontal(|ui| {
-        section_icon(ui, icons::AUDIO);
+        section_icon(ui, "AUD");
         egui::ComboBox::from_id_salt("audio_track")
             .width(ui.available_width() - 24.0)
             .selected_text(truncate_name(&cur_label, 28))
@@ -236,7 +253,7 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
         None => t!(lang, "Auto").to_string(),
     };
     ui.horizontal(|ui| {
-        section_icon(ui, icons::CUBE);
+        section_icon(ui, "3D");
         egui::ComboBox::from_id_salt("input3d")
             .width(ui.available_width() - 24.0)
             .selected_text(if cur3d == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, cur3d.label()).to_string() })
@@ -278,7 +295,7 @@ fn show_subtitle_section(
         SubtitleSource::External(p) => trf(lang, "External: {}", &[&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]),
     };
     ui.horizontal(|ui| {
-        section_icon(ui, icons::SUBTITLES);
+        section_icon(ui, "SUB");
         egui::ComboBox::from_id_salt("sub_source")
             .width(ui.available_width() - 24.0)
             .selected_text(truncate_name(&source_label, 24))
@@ -299,13 +316,27 @@ fn show_subtitle_section(
                         }
                     }
                 }
+                // #3：字幕池——本次会话拖入/选择过的外挂字幕全部列出可选用
+                for pool_file in &state.external_subtitles {
+                    let name = pool_file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    let selected = matches!(&job.subtitles.source, SubtitleSource::External(p) if p == pool_file);
+                    if ui.selectable_label(selected, trf(lang, "External: {}", &[&name])).clicked() {
+                        if let Some(j) = state.queue.get_mut(id) {
+                            j.subtitles.source = SubtitleSource::External(pool_file.clone());
+                        }
+                    }
+                }
                 if ui.selectable_label(false, t!(lang, "External file…")).clicked() {
                     if let Some(f) = rfd::FileDialog::new()
                         .add_filter(t!(lang, "Subtitles"), &["srt", "ass", "ssa"])
                         .pick_file()
                     {
+                        let pb = PathBuf::from(f);
+                        if !state.external_subtitles.contains(&pb) {
+                            state.external_subtitles.push(pb.clone());
+                        }
                         if let Some(j) = state.queue.get_mut(id) {
-                            j.subtitles.source = SubtitleSource::External(PathBuf::from(f));
+                            j.subtitles.source = SubtitleSource::External(pb);
                         }
                     }
                 }
@@ -314,7 +345,7 @@ fn show_subtitle_section(
 
     // 烧录模式——独立一行（#15）
     ui.horizontal(|ui| {
-        section_icon(ui, icons::FLAME);
+        section_icon(ui, "BRN");
         egui::ComboBox::from_id_salt("sub_mode")
             .width(ui.available_width() - 24.0)
             .selected_text(crate::i18n::tr(lang, job.subtitles.mode.label()))
@@ -343,12 +374,14 @@ fn show_subtitle_section(
     // 样式（仅烧录相关）
     if job.subtitles.mode.needs_burn() && !matches!(job.subtitles.source, SubtitleSource::None) {
         ui.horizontal(|ui| {
-            dim_text(ui, t!(lang, "Font size:"));
+            // #8：字号/3D深度/描边同一行——小标签+紧凑 DragValue
+            ui.spacing_mut().item_spacing.x = 4.0;
+            dim_text(ui, t!(lang, "Font:"));
             let size = job.subtitles.font_size.unwrap_or(0);
             let preset_default = state.registry.get(&job.preset_id)
                 .map(|p| p.subtitle_spec().font_size).unwrap_or(32);
             let mut val = if size == 0 { preset_default } else { size };
-            if ui.add(egui::DragValue::new(&mut val).range(8..=120)).changed() {
+            if ui.add(egui::DragValue::new(&mut val).range(8..=120).max_decimals(0)).changed() {
                 if let Some(j) = state.queue.get_mut(id) {
                     j.subtitles.font_size = Some(val);
                 }
@@ -356,19 +389,17 @@ fn show_subtitle_section(
             // 深度（仅 SBS 预设）
             let is_sbs = state.registry.get(&job.preset_id).map(|p| p.meta.requires_sbs).unwrap_or(false);
             if is_sbs {
-                dim_text(ui, t!(lang, "3D depth:"));
+                dim_text(ui, t!(lang, "Depth:"));
                 let mut depth = job.subtitles.depth_px.unwrap_or(0);
-                if ui.add(egui::DragValue::new(&mut depth).range(-100..=100)).changed() {
+                if ui.add(egui::DragValue::new(&mut depth).range(-100..=100).max_decimals(0)).changed() {
                     if let Some(j) = state.queue.get_mut(id) {
                         j.subtitles.depth_px = Some(depth);
                     }
                 }
             }
-        });
-        ui.horizontal(|ui| {
             dim_text(ui, t!(lang, "Outline:"));
             let mut ow = job.subtitles.outline_width.unwrap_or(2.0);
-            if ui.add(egui::DragValue::new(&mut ow).range(0.0..=5.0).speed(0.1)).changed() {
+            if ui.add(egui::DragValue::new(&mut ow).range(0.0..=5.0).speed(0.1).max_decimals(1)).changed() {
                 if let Some(j) = state.queue.get_mut(id) {
                     j.subtitles.outline_width = Some(ow);
                 }

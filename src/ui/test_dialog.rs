@@ -246,7 +246,8 @@ impl TestDialogState {
                     let ass = std::env::temp_dir().join("retrovid_test").join(format!("preview_burn_{}.ass", self.job_id));
                     let mut j = job.clone();
                     j.seek_secs = None; // 预览必须原始时间轴
-                    if crate::subtitles::ass_generate::generate_for_job(&src_file, &j, &preset, &ass).is_ok() {
+                    // #6：预览 ASS 按源视频几何生成（输出几何的 ASS 在源帧上 aspect 失真——满屏大字/换行失控）
+                    if crate::subtitles::ass_generate::generate_for_preview(&src_file, &j, &preset, w, h, &ass).is_ok() {
                         self.preview_ass = Some(ass);
                     }
                 }
@@ -381,22 +382,57 @@ impl TestDialogState {
             }
         }
 
-        // 进度条——紧邻视频下方、与视频等宽（#6）
+        // 进度条——紧邻视频下方、严格与视频等宽（#4）。
+        // 自绘：egui::Slider 轨道在浅色下近乎隐形（用户误以为不等宽）——轨道/填充/手柄全显式绘制
         let mut pos = self.play_pos(duration);
-        let resp = ui.add_sized(
-            [size.x, 20.0],
-            egui::Slider::new(&mut pos, 0.0..=duration.max(1.0)).show_value(false),
-        );
+        let dur = duration.max(1.0);
+        let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(size.x, 20.0), egui::Sense::click_and_drag());
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter_at(rect);
+            let track_y = rect.center().y;
+            let track_h = 4.0;
+            let track_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), track_y - track_h / 2.0),
+                egui::vec2(rect.width(), track_h),
+            );
+            let frac = (pos / dur).clamp(0.0, 1.0) as f32;
+            // 轨道底（两主题都清晰可见的对比色）
+            painter.rect_filled(track_rect, 2.0, colors::progress_track());
+            // 填充段
+            if frac > 0.0 {
+                let fill_rect = egui::Rect::from_min_size(track_rect.min, egui::vec2(track_rect.width() * frac, track_h));
+                painter.rect_filled(fill_rect, 2.0, colors::accent());
+            }
+            // 手柄
+            let hx = rect.left() + rect.width() * frac;
+            let handle_r = if resp.hovered() || resp.dragged() { 6.0 } else { 5.0 };
+            painter.circle_filled(egui::pos2(hx, track_y), handle_r, colors::accent());
+            painter.circle_stroke(egui::pos2(hx, track_y), handle_r, egui::Stroke::new(1.0, colors::bg_panel()));
+        }
+        // 交互：点击跳转+拖拽——位置从 x 坐标换算
         if resp.drag_started() {
             self.scrubbing = true;
         }
-        if resp.dragged() {
-            self.pos_base = pos;
-            self.playing_since = if self.src_player.is_playing() { Some(std::time::Instant::now()) } else { None };
+        if resp.clicked() || resp.dragged() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                pos = (((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64) * dur;
+                self.pos_base = pos;
+                self.playing_since = if self.src_player.is_playing() { Some(std::time::Instant::now()) } else { None };
+                // 拖拽/点击中实时刷新 seek_secs——松开即转换起点
+                self.seek_secs = pos.clamp(0.0, (duration - 1.0).max(0.0));
+                resp.mark_changed();
+            }
         }
         if resp.drag_stopped() {
             self.scrubbing = false;
+            if let Some(p) = resp.interact_pointer_pos() {
+                pos = (((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64) * dur;
+            }
             self.seek_secs = pos.clamp(0.0, (duration - 1.0).max(0.0));
+            self.reopen_source_preview(state, job);
+        }
+        // 单击（非拖）也立即重定位
+        if resp.clicked() {
             self.reopen_source_preview(state, job);
         }
 
@@ -442,7 +478,18 @@ impl TestDialogState {
     }
 
     fn show_output_preview(&mut self, ui: &mut egui::Ui) {
-        section_title(ui, t!(self.lang, "Output"));
+        // 标题行+最右侧 X 关闭（#5）——有成品时可关闭恢复未测试状态
+        let has_output = matches!(self.phase, TestPhase::Done) && self.output_file.is_some();
+        ui.horizontal(|ui| {
+            section_title(ui, t!(self.lang, "Output"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if has_output {
+                    if ui.add(egui::Button::new(egui::RichText::new(icons::CLOSE).size(metrics::FONT_SMALL).color(colors::text_dim())).frame(false)).clicked() {
+                        self.close_output();
+                    }
+                }
+            });
+        });
         let avail = ui.available_width().min(640.0);
         match self.phase {
             // 未生成时占位压缩为小条（#3——不再吃整个画面比例的大空盒）
@@ -481,6 +528,14 @@ impl TestDialogState {
                 }
             }
         }
+    }
+
+    /// #5：关闭成品视频——停播放器、清纹理与文件态，恢复"尚未测试"占位
+    fn close_output(&mut self) {
+        self.out_player.stop();
+        self.out_texture = None;
+        self.output_file = None;
+        self.phase = TestPhase::Idle;
     }
 
     fn show_range_controls(&mut self, ui: &mut egui::Ui, state: &AppState) {
@@ -574,6 +629,13 @@ impl TestDialogState {
         self.out_player.stop();
         self.out_texture = None;
         self.cancel = Arc::new(AtomicBool::new(false));
+
+        // #7：转换起点=当前播放/暂停位置——play_pos 是实时位置（含自然播放推进），
+        // 优先于 seek_secs（仅拖滑条/跳过时的快照）。暂停时 play_pos 也是准确的暂停点。
+        let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(0.0);
+        if duration > 1.0 {
+            self.seek_secs = self.play_pos(duration).clamp(0.0, (duration - 1.0).max(0.0));
+        }
 
         // 输出：临时目录唯一名（并发/并行实例不互相踩踏）；清理上一次输出防堆积
         if let Some(prev) = &self.output_file {

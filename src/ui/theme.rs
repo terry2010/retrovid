@@ -139,6 +139,16 @@ pub mod colors {
     pub fn text_dim() -> Color32 { super::palette().text_dim }
     pub fn text_faint() -> Color32 { super::palette().text_faint }
     pub fn accent() -> Color32 { super::palette().accent }
+    /// 进度条轨道色——两主题下都与背景有足够对比（浅色模式滑条隐形问题修复）
+    pub fn progress_track() -> Color32 {
+        let p = super::palette();
+        // 轨道= border 提亮一档：深主题偏亮灰、浅主题偏中灰——填充 accent 在上对比清晰
+        if p.bg_panel.r() > 200 {
+            Color32::from_rgb(188, 195, 205) // 浅色：明确可见的中性灰
+        } else {
+            Color32::from_rgb(62, 68, 78) // 深色：比面板亮但凹陷感
+        }
+    }
     pub fn accent_hover() -> Color32 { super::palette().accent_hover }
     pub fn on_accent() -> Color32 { super::palette().on_accent }
     pub fn success() -> Color32 { super::palette().success }
@@ -347,6 +357,24 @@ pub fn status_badge(ui: &mut egui::Ui, text: &str, color: Color32) {
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).size(metrics::FONT_SMALL).color(color).strong());
+        });
+}
+
+/// 文字徽章图标（#1——队列 DEMO 同款：边框+文字，非图像 logo）。
+/// 详情面板区块行首用，固定宽保证下拉框左对齐节奏。
+pub fn text_badge(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::NONE
+        .stroke(egui::Stroke::new(1.0, colors::border()))
+        .corner_radius(3)
+        .inner_margin(egui::Margin::symmetric(3, 1))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(text)
+                    .size(metrics::FONT_SMALL - 1.0)
+                    .color(colors::text_dim())
+                    .strong()
+                    .family(egui::FontFamily::Monospace),
+            );
         });
 }
 

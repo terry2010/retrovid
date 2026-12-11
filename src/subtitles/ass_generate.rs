@@ -74,6 +74,60 @@ pub fn generate_for_job(src: &Path, job: &Job, preset: &Preset, out: &Path) -> a
     Ok(events.len())
 }
 
+/// 预览专用 ASS（#6）：按**源视频几何**布局——PlayRes=源尺寸、视差/字号按比例缩放。
+/// 输出用 ASS 是按预设输出几何生成的；直接渲染在源帧上会因 aspect 失真
+/// 导致换行失控/字号比例失调（用户截图的"满屏大字"）。预览必须独立布局。
+///
+/// - events 不做过期平移（预览管道 -copyts 保留原始时间轴）
+/// - layout：SBS 源=左右眼边距盒（源坐标），其余=flat
+/// - 字号/视差/边距按高度比缩放，保持与输出一致的视觉比例
+pub fn generate_for_preview(
+    src: &Path,
+    job: &Job,
+    preset: &Preset,
+    src_w: u32,
+    src_h: u32,
+    out: &Path,
+) -> anyhow::Result<usize> {
+    use crate::subtitles::sbs_ass::{generate_ass, AssLayout};
+    let bytes = std::fs::read(src).with_context(|| format!("无法读取字幕文件: {}", src.display()))?;
+    let text = decode_to_utf8(&bytes);
+    let events = parse_any(&text, src)?;
+    if events.is_empty() {
+        return Err(anyhow!("字幕文件无有效事件: {}", src.display()));
+    }
+
+    // 缩放因子：输出几何 → 源几何
+    let out_h = preset.video.height.max(2) as f32;
+    let scale = (src_h as f32 / out_h).max(0.1);
+
+    // 预览布局跟随**输入**几何：SBS 输入=双眼边距盒，其他=flat
+    use crate::input3d::Input3DFormat as I3d;
+    let input_is_sbs = matches!(
+        job.effective_input3d(),
+        I3d::Sbs | I3d::SbsReversed | I3d::SbsHalf | I3d::SbsHalfReversed | I3d::Auto
+    ) && src_w >= src_h; // 宽 Frame 才是 SBS（Auto 时按几何启发）
+    let depth_scaled = (job.subtitles.depth_px.unwrap_or(0) as f32 * scale) as i32;
+    let layout = if preset.meta.requires_sbs && input_is_sbs {
+        AssLayout::Sbs { width: src_w, height: src_h, depth_px: depth_scaled }
+    } else {
+        AssLayout::Flat { width: src_w, height: src_h }
+    };
+
+    // 字号/边距同比缩放——视觉比例与输出一致
+    let mut style = final_style(job, preset);
+    style.font_size = ((style.font_size as f32 * scale).round() as u32).max(8);
+    style.margin_v = ((style.margin_v as f32 * scale).round() as u32).max(4);
+    style.outline_width = (style.outline_width * scale).max(0.5);
+
+    let ass = generate_ass(&events, layout, &style);
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::write(out, ass).with_context(|| format!("无法写入 ASS: {}", out.display()))?;
+    Ok(events.len())
+}
+
 /// 按扩展名/内容解析字幕文本为事件列表
 pub fn parse_any(text: &str, src: &Path) -> anyhow::Result<Vec<SubtitleEvent>> {
     let ext = src.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase());

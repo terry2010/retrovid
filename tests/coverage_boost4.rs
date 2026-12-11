@@ -261,7 +261,7 @@ fn detail_fontsize_dragvalue_interaction() {
         state_pair
     );
     harness.run_steps(3);
-    assert!(harness.query_all_by_label_contains("Font size:").count() > 0);
+    assert!(harness.query_all_by_label_contains("Font:").count() > 0);
     assert!(harness.query_all_by_label_contains("Outline:").count() > 0);
 }
 

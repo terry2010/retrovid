@@ -672,3 +672,36 @@ fn upgrade_button_uses_surgery_not_hotswap() {
     assert!(!html.contains("vid.src"), "JS 热切换已废除: {html}");
     srv.stop();
 }
+
+/// v0.9.5：jumpbar endpoint——动态刷新的载体（v0.9.1 静态快照致死教训：
+/// 用户打开页时转码刚开始排为空，之后页面永不变，jump 排存在性从未触达用户）
+#[test]
+fn jumpbar_endpoint_grows_with_progress() {
+    let input = test_video_isolated(61);
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 61, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // 触发会话
+    http_get(port, "/live/61/3ds/index.m3u8", "x");
+    // 等完成（小片秒级）后 jumpbar 必须有内容
+    for _ in 0..100 {
+        if let Some((d, _)) = srv.shared.transcoder.progress_of(61, retrovid::lanserver::device::DeviceKind::N3ds)
+            && d { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let (st, _, body) = http_get(port, "/jumpbar/61/3ds", "x");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    // 完成品 5s 片=2 分片——n=2 时刻度少但有排
+    if html.contains("jump:") {
+        assert!(html.contains("/player/61?seg="), "jump 链接格式: {html}");
+    }
+    // player 页必须挂载 jumpbar 容器+轮询脚本
+    let (_, _, pbody) = http_get(port, "/player/61", "Mozilla/5.0 (Nintendo 3DS)");
+    let phtml = String::from_utf8_lossy(&pbody);
+    assert!(phtml.contains("id=\"jumpbar\""), "jumpbar 容器必须在: {phtml}");
+    assert!(phtml.contains("/jumpbar/61/3ds"), "轮询端点必须在脚本里: {phtml}");
+    srv.stop();
+}

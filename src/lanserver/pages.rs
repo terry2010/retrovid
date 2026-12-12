@@ -119,6 +119,8 @@ pub struct PlayerUpgrade {
     pub status_url: String,
     /// 升级按钮的跳转前缀——`/player/{id}?seg=`，点击时拼当前分片号
     pub seek_url_prefix: String,
+    /// jump 排动态刷新端点——转码推进时链接范围自动生长（v0.9.5）
+    pub jumpbar_url: String,
 }
 
 pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, String)]) -> String {
@@ -166,8 +168,8 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     let upgrade_js = upgrade
         .map(|u| format!(
             "<div style=\"padding:6px 8px;background:#332;color:#fd8;font-size:12px\">\
-             transcoding — seek unlocks automatically when ready<br>\
-             変換中——完了するとシークが自動解除されます</div>\
+             transcoding — use <b>jump</b> links below to skip ahead; full seek unlocks when ready<br>\
+             変換中——下の jump リンクで先へ飛べます。完了後シーク全面解除</div>\
             <div id=\"upg\" style=\"display:none;padding:8px\">\
              <button style=\"font-size:18px;padding:12px;width:100%;background:#263;color:#afa;border:none\"\
              onclick=\"var v=document.getElementById('v');var t=0;try{{t=v.currentTime||0;}}catch(e){{}};\
@@ -187,29 +189,46 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              }}else{{setTimeout(poll,3000);}}\
              }}}};\
              x.send(null);}}\
-             setTimeout(poll,3000);\
+             setTimeout(poll,3000);}})();\
+             (function(){{\
+             function refresh(){{\
+             var x=new XMLHttpRequest();\
+             x.open('GET','{}',true);\
+             x.onreadystatechange=function(){{\
+             if(x.readyState==4&&x.status==200){{\
+             var jb=document.getElementById('jumpbar');\
+             if(jb&&x.responseText.length>0)jb.innerHTML=x.responseText;\
+             }}}};\
+             x.send(null);\
+             setTimeout(refresh,5000);}}\
+             setTimeout(refresh,5000);\
              }})();</script>",
             esc(&u.status_url),
-            esc(&u.seek_url_prefix)
+            esc(&u.seek_url_prefix),
+            esc(&u.jumpbar_url)
         ))
         .unwrap_or_default();
 
     // 跳转刻度排——pseudo-streaming 伪拖动的 UI 面：
     // 每个链接=带 seg 参数的重载，服务器 playlist 手术从该分片起播。
     // 无 seek 能力的客户端上唯一可行的"进度条"（v0.9.1 核心交互）
-    let jump_bar = if jumps.len() > 1 {
-        let mut bar = String::from("<div style=\"padding:6px 8px;font-size:13px\">jump: ");
+    // jump 排容器——初始静态渲染（快照），JS 轮询 /jumpbar 动态生长。
+    // 容器始终存在（哪怕空）——否则轮询无处挂载
+    let jump_inner = if jumps.len() > 1 {
+        let mut inner = String::from("jump: ");
         for (label, url) in jumps {
-            bar.push_str(&format!(
+            inner.push_str(&format!(
                 "<a style=\"color:#8cf;text-decoration:none;padding:4px 6px\" href=\"{}\">{}</a> ",
                 esc(url), esc(label)
             ));
         }
-        bar.push_str("</div>");
-        bar
+        inner
     } else {
         String::new()
     };
+    let jump_bar = format!(
+        "<div id=\"jumpbar\" style=\"padding:6px 8px;font-size:13px\">{jump_inner}</div>"
+    );
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\

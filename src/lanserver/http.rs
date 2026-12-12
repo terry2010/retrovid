@@ -71,6 +71,7 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/diag/hls/{seg}", get(diag_hls_seg))
         .route("/diag/log", get(diag_log))
         .route("/live/{id}/{dev}/index.m3u8", get(hls_playlist))
+        .route("/jumpbar/{id}/{dev}", get(jumpbar))
         .route("/live/{id}/{dev}/{seg}", get(hls_segment))
         .route("/{dev}", get(index_manual))
         .with_state(shared)
@@ -256,6 +257,7 @@ async fn player_page(
         Some(pages::PlayerUpgrade {
             status_url: format!("/vodstatus/{id}/{}", dev.key()),
             seek_url_prefix: format!("/player/{id}?seg="),
+            jumpbar_url: format!("/jumpbar/{id}/{}", dev.key()),
         })
     } else {
         None
@@ -264,29 +266,56 @@ async fn player_page(
     // 跳转链接排——playlist 手术的 UI 面：按已产分片进度生成时间点，
     // 转码中也可跳到任意已产位置（伪拖动——3DS 平台死穴的服务器端解法）
     let jumps = if matches!(plan, PlayPlan::LiveTranscode(_)) {
-        shared.transcoder.seg_count_of(id, dev).map(|n| {
-            // 8 个均匀分布刻度（含 0）——少于 2 分片时无意义；
-            // 小分片数时整数除法会撞车——dedup 去重。
-            // (label, url) 在调用方预格式化——player 页保持纯渲染
-            if n < 2 {
-                return Vec::new();
-            }
-            let mut out: Vec<(String, String)> = Vec::new();
-            for i in 0..8u32 {
-                let seg = (n - 1) * i / 7;
-                let secs = seg * super::transcode::SEG_SECS;
-                let label = format!("{}:{:02}", secs / 60, secs % 60);
-                if out.iter().any(|(l, _)| l == &label) {
-                    continue;
-                }
-                out.push((label, format!("/player/{id}?seg={seg}")));
-            }
-            out
-        }).unwrap_or_default()
+        jump_links(&shared, id, dev)
     } else {
         Vec::new()
     };
     Html(pages::player(&item.name, &src, dev, track.as_deref(), upgrade.as_ref(), stereo, &jumps)).into_response()
+}
+
+/// 跳转刻度链接生成——player 页静态渲染与 /jumpbar 动态刷新的单一逻辑来源
+fn jump_links(shared: &Shared, id: u64, dev: DeviceKind) -> Vec<(String, String)> {
+    shared.transcoder.seg_count_of(id, dev).map(|n| {
+        // 8 个均匀分布刻度（含 0）——少于 2 分片时无意义；
+        // 小分片数时整数除法会撞车——dedup 去重
+        if n < 2 {
+            return Vec::new();
+        }
+        let mut out: Vec<(String, String)> = Vec::new();
+        for i in 0..8u32 {
+            let seg = (n - 1) * i / 7;
+            let secs = seg * super::transcode::SEG_SECS;
+            let label = format!("{}:{:02}", secs / 60, secs % 60);
+            if out.iter().any(|(l, _)| l == &label) {
+                continue;
+            }
+            out.push((label, format!("/player/{id}?seg={seg}")));
+        }
+        out
+    }).unwrap_or_default()
+}
+
+/// jump 排 HTML fragment——ES5 轮询 innerHTML 替换的载体。
+/// v0.9.5 核心交互修正：v0.9.1 的 jump 排是页面加载瞬间的静态快照——
+/// 用户点播放时转码刚开始（0-1 分片）排为空，之后转码推进页面永不变，
+/// 用户从来不知道 jump 排的存在（"还是无法拖动"的真凶不是协议是可见性）
+async fn jumpbar(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>) -> Response {
+    let d = parse_dev(&dev);
+    let jumps = jump_links(&shared, id, d);
+    let mut html = String::new();
+    if jumps.len() > 1 {
+        html.push_str("jump: ");
+        for (label, url) in &jumps {
+            html.push_str(&format!(
+                "<a style=\"color:#8cf;text-decoration:none;padding:4px 6px\" href=\"{}\">{}</a> ",
+                url.replace('&', "&amp;"), label
+            ));
+        }
+    }
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache, no-store")],
+        html,
+    ).into_response()
 }
 
 async fn file_serve(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {

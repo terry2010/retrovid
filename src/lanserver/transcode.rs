@@ -715,8 +715,10 @@ fn cache_key(input: &Path, dev: DeviceKind, stereo: super::StereoKind, remux: bo
         .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
         .unwrap_or((0, 0));
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    // v1——缓存格式版本号：参数/编码器变更时 bump，旧缓存自然失效
-    "v1".hash(&mut h);
+    // v2——缓存格式版本号：参数/编码器变更时 bump，旧缓存自然失效。
+    // v0.9.4：3ds 档输出 854x480→800x240（032-2902 宏块率根因）——
+    // 不 bump 则用户永远命中旧的失败产物（v0.9.4 初版教训：靠用户手动 rm 是设计失败）
+    "v2".hash(&mut h);
     canonical.to_string_lossy().hash(&mut h);
     size.hash(&mut h);
     mtime.hash(&mut h);

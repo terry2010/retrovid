@@ -304,11 +304,17 @@ impl AppState {
                 } else {
                     None
                 };
+                let subtitle = match &j.subtitles.source {
+                    crate::subtitles::SubtitleSource::None => crate::lanserver::SubtitleProjection::None,
+                    crate::subtitles::SubtitleSource::Embedded { track } => crate::lanserver::SubtitleProjection::Embedded(*track),
+                    crate::subtitles::SubtitleSource::External(p) => crate::lanserver::SubtitleProjection::External(p.clone()),
+                };
                 crate::lanserver::ServeItem {
                     id: j.id,
                     name: j.input.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| j.input.display().to_string()),
                     input_path: j.input.clone(),
                     output_path: output,
+                    subtitle,
                 }
             })
             .collect();

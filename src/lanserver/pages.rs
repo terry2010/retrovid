@@ -104,13 +104,17 @@ fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
 
 /// 播放器页——video 标签+直链双保险
 /// src_is_hls: Vita/3DS 浏览器对 m3u8 的处理依赖 video 标签 src 直给
-pub fn player(name: &str, src_url: &str, dev: DeviceKind) -> String {
+pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>) -> String {
     let name_e = esc(name);
     let src = esc(src_url);
     // Vita 起播怪癖实证规避：onclick this.play()
     let onclick = if dev == DeviceKind::Vita { " onclick=\"this.play()\"" } else { "" };
+    // 字幕 track——3DS 官方规格含 "Video Subtitle"，浏览器原生开关控制（v0.8.2）
+    let track = subtitle_track
+        .map(|u| format!("<track kind=\"subtitles\" src=\"{}\" srclang=\"und\" label=\"Subtitles\" default>", esc(u)))
+        .unwrap_or_default();
     let video = format!(
-        "<video controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\"></video>"
+        "<video controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>"
     );
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
@@ -140,9 +144,9 @@ mod tests {
 
     #[test]
     fn vita_player_has_onclick_hack() {
-        let html = player("x", "/f/1", DeviceKind::Vita);
+        let html = player("x", "/f/1", DeviceKind::Vita, None);
         assert!(html.contains("onclick=\"this.play()\""), "Vita 起播 hack 必须在");
-        let html2 = player("x", "/f/1", DeviceKind::Psp);
+        let html2 = player("x", "/f/1", DeviceKind::Psp, None);
         assert!(!html2.contains("onclick"), "其他设备不画蛇添足");
     }
 

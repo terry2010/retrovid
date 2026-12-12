@@ -33,6 +33,33 @@ impl Session {
     pub fn playlist(&self) -> PathBuf {
         self.dir.join("index.m3u8")
     }
+
+    /// remux 完成的 faststart 点播文件——存在即 seek 完美的 progressive 可用
+    pub fn vod(&self) -> PathBuf {
+        self.dir.join("vod.mp4")
+    }
+}
+
+/// 转码完成后 remux HLS→faststart mp4（流拷贝，I/O 限速秒级）
+/// 边转边播只是桥——vod.mp4 才是 seek 友好的终态（v0.8.2 真机教训：
+/// 移动端播放器对 event/live HLS 基本不可拖进度）
+fn remux_vod(ffmpeg: &Path, playlist: &Path, vod_tmp: &Path, vod: &Path) -> Result<(), String> {
+    let st = Command::new(ffmpeg)
+        .args([
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-allowed_extensions", "ALL",
+            "-i", playlist.to_str().ok_or("playlist 路径非 utf8")?,
+            "-c", "copy",
+            "-movflags", "+faststart",
+            vod_tmp.to_str().ok_or("tmp 路径非 utf8")?,
+        ])
+        .output()
+        .map_err(|e| format!("remux spawn: {e}"))?;
+    if !st.status.success() {
+        return Err(format!("remux 失败: {}", String::from_utf8_lossy(&st.stderr).chars().take(200).collect::<String>()));
+    }
+    std::fs::rename(vod_tmp, vod).map_err(|e| format!("rename: {e}"))?;
+    Ok(())
 }
 
 /// 会话表——(文件 id, 设备档) 为键
@@ -51,6 +78,14 @@ impl Default for TranscodeManager {
 impl TranscodeManager {
     pub fn new() -> Self {
         Self { sessions: Mutex::new(HashMap::new()) }
+    }
+
+    /// 已完成 remux 的 vod 路径——存在即 progressive 可播（决策层优先于 live）
+    pub fn vod_of(&self, item: u64, dev: DeviceKind) -> Option<PathBuf> {
+        let map = self.sessions.lock().unwrap();
+        let s = map.get(&(item, dev))?;
+        let vod = s.lock().unwrap().vod();
+        if vod.exists() { Some(vod) } else { None }
     }
 
     /// 确保会话存在——返回会话 Arc（调用方读 playlist/segment 路径）
@@ -106,6 +141,10 @@ impl TranscodeManager {
         for a in [
             "-force_key_frames", "expr:gte(t,n_forced*4)",
             "-c:a", "aac", "-b:a", prof.audio_bitrate, "-ac", "2",
+            // 响度归一化——对齐转换链（EBU R128 单 pass 动态模式）：
+            // 3DS/PSP 小扬声器+嘈杂环境需要响度余量；aformat 先定声道 loudnorm 测最终格式
+            "-af", "aformat=channel_layouts=stereo:sample_rates=48000,loudnorm=I=-14:TP=-1.5:LRA=11",
+            "-ar", "48000",
             "-f", "hls",
             "-hls_time", &SEG_SECS.to_string(),
             "-hls_list_size", "0",
@@ -161,6 +200,7 @@ impl TranscodeManager {
         }));
 
         // 监控线程——wait 标记 done/failed
+        let ffmpeg_path = ffmpeg.to_path_buf();
         let sess_weak = std::sync::Arc::downgrade(&sess);
         std::thread::spawn(move || {
             loop {
@@ -173,6 +213,15 @@ impl TranscodeManager {
                             sg.done = st.success();
                             sg.failed = !st.success();
                             sg.child = None;
+                            if st.success() {
+                                // remux faststart vod——独立线程，失败不致命（维持 HLS 桥）
+                                let (ff, pl, vod, tmp) = (ffmpeg_path.clone(), sg.playlist(), sg.vod(), sg.dir.join("vod.tmp.mp4"));
+                                std::thread::spawn(move || {
+                                    if let Err(e) = remux_vod(&ff, &pl, &tmp, &vod) {
+                                        tracing::warn!("vod remux 失败（HLS 桥维持）: {e}");
+                                    }
+                                });
+                            }
                             break;
                         }
                         Ok(None) => {}
@@ -202,6 +251,7 @@ impl TranscodeManager {
     }
 
     /// 触碰会话（segment 请求=活跃证据）
+    /// 访问刷新——vod/分片消费必须 touch，否则长片播放中被 evict 断播
     pub fn touch(&self, item: u64, dev: DeviceKind) {
         if let Some(s) = self.sessions.lock().unwrap().get(&(item, dev)) {
             s.lock().unwrap().last_touch = Instant::now();
@@ -216,7 +266,9 @@ impl TranscodeManager {
             for (k, s) in map.iter() {
                 let sg = s.lock().unwrap();
                 let idle = sg.last_touch.elapsed() > IDLE_KILL;
-                let aged_done = sg.done && sg.started.elapsed() > DONE_KEEP;
+                // 删除基准是最后访问而非转码完成——长片播放时长常超 30min，
+                // 播放中删 vod=断播事故（v0.8.2 审查发现）
+                let aged_done = sg.done && sg.last_touch.elapsed() > DONE_KEEP;
                 let failed_old = sg.failed && sg.last_touch.elapsed() > Duration::from_secs(60);
                 if (idle && !sg.done) || aged_done || failed_old {
                     dead.push(*k);

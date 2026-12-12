@@ -5,6 +5,8 @@
 //! - 不兼容文件：HLS 边转边播（transcode.rs 会话管理）
 
 pub mod device;
+pub mod mp4fast;
+pub mod subtitlevtt;
 pub mod http;
 pub mod pages;
 pub mod qr;
@@ -36,7 +38,22 @@ pub struct ServeItem {
     pub input_path: PathBuf,
     /// 转换完成的产物——设备兼容时优先于 input 直发（免实时转码）
     pub output_path: Option<PathBuf>,
+    /// 字幕投影——浏览器 track 路线数据源（3DS 官方支持 Video Subtitle）
+    pub subtitle: SubtitleProjection,
 }
+
+/// 串流字幕投影——与 queue::SubtitleSource 同构但解耦（lanserver 不依赖 queue）
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum SubtitleProjection {
+    #[default]
+    None,
+    /// 内嵌字幕轨序号（输入文件内）
+    Embedded(u32),
+    /// 外挂字幕文件路径
+    External(PathBuf),
+}
+
+
 
 #[derive(Clone, Debug)]
 pub struct ServerStatus {

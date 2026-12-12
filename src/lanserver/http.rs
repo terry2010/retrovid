@@ -62,6 +62,8 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/player/{id}", get(player_page))
         .route("/file/{id}", get(file_serve))
+        .route("/sub/{id}", get(subtitle_serve))
+        .route("/vod/{id}/{dev}", get(vod_serve))
         .route("/live/{id}/{dev}/index.m3u8", get(hls_playlist))
         .route("/live/{id}/{dev}/{seg}", get(hls_segment))
         .route("/{dev}", get(index_manual))
@@ -119,16 +121,24 @@ fn acodec_of(pr: &crate::ffmpeg::probe::ProbeResult) -> &str {
 }
 
 fn decide(shared: &Shared, item: &ServeItem, dev: DeviceKind) -> PlayPlan {
-    // 转换产物优先——已按设备预设转好，最理想的流
+    // 转换产物优先——已按设备预设转好且带 faststart，最理想的流
     if let Some(out) = &item.output_path
         && out.exists()
         && let Some(pr) = probe_cached(shared, out)
         && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr)) {
             return PlayPlan::Progressive(out.clone());
         }
-    // 输入直发
+    // 实时转码的 remux 产物——边转边播桥接完成后的 seek 友好终态
+    if let Some(vod) = shared.transcoder.vod_of(item.id, dev)
+        && vod.exists() {
+            return PlayPlan::Progressive(vod);
+        }
+    // 输入直发——除格式兼容外必须 faststart：
+    // moov 在尾部时 stagefright/浏览器无法建帧索引=seek 死+起播慢，
+    // 这种"假兼容"文件走转码链路反而体验正确（v0.8.2 真机教训）
     if let Some(pr) = probe_cached(shared, &item.input_path)
-        && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr)) {
+        && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr))
+        && crate::lanserver::mp4fast::is_faststart(&item.input_path) {
             return PlayPlan::Progressive(item.input_path.clone());
         }
     PlayPlan::LiveTranscode(item.input_path.clone())
@@ -187,11 +197,25 @@ async fn player_page(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, hea
     let Some(item) = item_by_id(&shared, id) else {
         return (StatusCode::NOT_FOUND, "no such item").into_response();
     };
-    let src = match decide(&shared, &item, dev) {
-        PlayPlan::Progressive(_) => format!("/file/{id}"),
+    let plan = decide(&shared, &item, dev);
+    let src = match &plan {
+        PlayPlan::Progressive(p) => {
+            // vod remux 产物走 /vod 路由——其余直发走 /file
+            if shared.transcoder.vod_of(id, dev).is_some_and(|v| &v == p) {
+                format!("/vod/{id}/{}", dev.key())
+            } else {
+                format!("/file/{id}")
+            }
+        }
         PlayPlan::LiveTranscode(_) => format!("/live/{id}/{}/index.m3u8", dev.key()),
     };
-    Html(pages::player(&item.name, &src, dev)).into_response()
+    // 有字幕源即注入 track——vtt 懒转换失败时 404，浏览器静默忽略不影响播放
+    let track = if matches!(item.subtitle, super::SubtitleProjection::None) {
+        None
+    } else {
+        Some(format!("/sub/{id}"))
+    };
+    Html(pages::player(&item.name, &src, dev, track.as_deref())).into_response()
 }
 
 async fn file_serve(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
@@ -232,6 +256,50 @@ async fn serve_file_req(path: &std::path::Path, req: Request) -> Response {
         Ok(res) => res.into_response(),
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "io error").into_response(),
     }
+}
+
+/// 字幕 vtt 服务——懒转换+缓存（外挂 srt 纯文本/ffmpeg，内嵌轨 ffmpeg 提取）
+async fn subtitle_serve(State(shared): State<Arc<Shared>>, Path(id): Path<u64>) -> Response {
+    let Some(item) = item_by_id(&shared, id) else {
+        return (StatusCode::NOT_FOUND, "no such item").into_response();
+    };
+    let Some(vtt) = super::subtitlevtt::ensure_vtt(&item, &shared.ffmpeg) else {
+        return (StatusCode::NOT_FOUND, "no subtitle").into_response();
+    };
+    match std::fs::read(&vtt) {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/vtt; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")],
+            bytes,
+        ).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "io error").into_response(),
+    }
+}
+
+/// vod.mp4 服务——Range 语义同 file（remux 产物，seek 完美的终态）
+async fn vod_serve(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
+    let d = parse_dev(&dev);
+    let Some(vod) = shared.transcoder.vod_of(id, d) else {
+        return (StatusCode::NOT_FOUND, "vod not ready").into_response();
+    };
+    // seek 会产生密集 Range 请求——每次访问都是活跃证据
+    shared.transcoder.touch(id, d);
+    let total = std::fs::metadata(&vod).map(|m| m.len()).unwrap_or(0);
+    let offset = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("bytes="))
+        .and_then(|s| s.split('-').next())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    log_access(&shared, Access {
+        ts: std::time::Instant::now(),
+        client: peer.ip().to_string(),
+        device: ua_dev(req.headers()),
+        kind: AccessKind::Progressive { item: id, offset, total },
+    });
+    serve_file_req(&vod, req).await
 }
 
 async fn hls_playlist(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap) -> Response {

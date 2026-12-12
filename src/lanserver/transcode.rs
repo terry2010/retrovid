@@ -96,6 +96,7 @@ impl TranscodeManager {
         dev: DeviceKind,
         input: &Path,
         ffmpeg: &Path,
+        stereo: super::StereoKind,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
         // 快路径：已存在
         {
@@ -133,9 +134,19 @@ impl TranscodeManager {
             "-pix_fmt".into(), "yuv420p".into(),
             "-vf".into(), vf.into(),
         ];
-        if !prof.x264_params.is_empty() {
+        // x264-params 合并：设备档约束（PSP ref/bframes）与 frame-packing SEI 并存——
+        // SEI 是编码层 3D 信号，容器无关，HLS 的 TS 分片同样携带；
+        // 浏览器解码栈若识别即自动 3D（v0.8.3 实证 payloadType 45 写入）
+        let mut xp = prof.x264_params.to_string();
+        if let Some(fp) = stereo.frame_packing() {
+            if !xp.is_empty() {
+                xp.push(':');
+            }
+            xp.push_str(&format!("frame-packing={fp}"));
+        }
+        if !xp.is_empty() {
             args.push("-x264-params".into());
-            args.push(prof.x264_params.into());
+            args.push(xp.into());
         }
         // 关键帧对齐分片边界——独立于 fps 的强制表达
         for a in [
@@ -344,7 +355,7 @@ mod tests {
     #[test]
     fn ensure_requires_existing_input() {
         let m = TranscodeManager::new();
-        let r = m.ensure(1, DeviceKind::Psp, Path::new("/nonexistent/x.mp4"), Path::new("/bin/true"));
+        let r = m.ensure(1, DeviceKind::Psp, Path::new("/nonexistent/x.mp4"), Path::new("/bin/true"), crate::lanserver::StereoKind::None);
         assert!(r.is_err());
     }
 
@@ -358,7 +369,7 @@ mod tests {
             return; // 资产不在则跳过（e2e 会先生成）
         }
         let m = TranscodeManager::new();
-        let sess = m.ensure(999, DeviceKind::Psp, &input, &ff).expect("会话创建");
+        let sess = m.ensure(999, DeviceKind::Psp, &input, &ff, crate::lanserver::StereoKind::None).expect("会话创建");
         // 等 playlist 出现——veryfast 下数秒内
         let pl = sess.lock().unwrap().playlist();
         let mut waited = 0;

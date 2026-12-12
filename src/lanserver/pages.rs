@@ -104,7 +104,13 @@ fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
 
 /// 播放器页——video 标签+直链双保险
 /// src_is_hls: Vita/3DS 浏览器对 m3u8 的处理依赖 video 标签 src 直给
-pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>) -> String {
+/// live→vod 升级参数——初始 HLS 播放时注入轮询脚本所需
+pub struct PlayerUpgrade {
+    pub status_url: String,
+    pub vod_url: String,
+}
+
+pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>, upgrade: Option<&PlayerUpgrade>, stereo: bool) -> String {
     let name_e = esc(name);
     let src = esc(src_url);
     // Vita 起播怪癖实证规避：onclick this.play()
@@ -114,13 +120,56 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
         .map(|u| format!("<track kind=\"subtitles\" src=\"{}\" srclang=\"und\" label=\"Subtitles\" default>", esc(u)))
         .unwrap_or_default();
     let video = format!(
-        "<video controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>"
+        "<video id=\"v\" controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>"
     );
+
+    // 3D 操作提示——MP4 容器无法携带 stereo 元数据（v0.7.1 实证），
+    // frame-packing SEI 已注入但浏览器是否识别未经真机证实——提示是保底 UX。
+    // 双语并排：LAN 页面无 i18n 框架，3DS 用户群中日英混杂（三语纪律的务实落地）
+    let hint3d = if stereo {
+        "<div style=\"padding:6px 8px;background:#223;color:#adf;font-size:12px\">         3D: 若未自动立体，播放中点右下角 3D Display 选 Side-by-Side<br>         3D video: if not auto-detected, tap 3D Display (bottom-right) &rarr; Side by Side         </div>"
+    } else {
+        ""
+    };
+
+    // live→vod 动态升级——v0.8.2 的静态决策缺陷修复：
+    // player 页一次生成后 src 永不变化，转码完成前打开的页面整场都是 HLS 直播
+    // （event 语义不可拖）——vod 就绪后须主动切换 progressive。
+    // ES5 语法兼容 WebKit 536（3DS）；位置恢复依赖 seek 能力本身，失败退化从头播
+    let upgrade_js = upgrade
+        .map(|u| format!(
+            "<div id=\"upg\" style=\"display:none;padding:6px 8px;background:#232;color:#afa;font-size:12px\">\
+             已升级：进度可拖动 / Upgraded — seeking now available</div>\
+             <script>(function(){{\
+             var vid=document.getElementById('v'),done=false;\
+             function poll(){{if(done)return;\
+             var x=new XMLHttpRequest();\
+             x.open('GET','{}',true);\
+             x.onreadystatechange=function(){{\
+             if(x.readyState==4){{\
+             if(x.status==200&&x.responseText.charAt(0)=='1'){{\
+             done=true;var t=0;\
+             try{{t=vid.currentTime||0;}}catch(e){{}}\
+             vid.src='{}';\
+             vid.addEventListener('loadedmetadata',function(){{\
+             try{{vid.currentTime=t;}}catch(e){{}}\
+             vid.play();}});\
+             var b=document.getElementById('upg');\
+             if(b)b.style.display='block';\
+             }}else{{setTimeout(poll,3000);}}\
+             }}}};\
+             x.send(null);}}\
+             setTimeout(poll,3000);\
+             }})();</script>",
+            esc(&u.status_url), esc(&u.vod_url)
+        ))
+        .unwrap_or_default();
+
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{name_e}</title></head>\
-         <body style=\"margin:0;background:#000\">{video}\
+         <body style=\"margin:0;background:#000\">{video}{hint3d}{upgrade_js}\
          <div style=\"padding:8px\"><a style=\"color:#69f\" href=\"{src}\">{name_e}</a></div>\
          </body></html>"
     )
@@ -144,9 +193,9 @@ mod tests {
 
     #[test]
     fn vita_player_has_onclick_hack() {
-        let html = player("x", "/f/1", DeviceKind::Vita, None);
+        let html = player("x", "/f/1", DeviceKind::Vita, None, None, false);
         assert!(html.contains("onclick=\"this.play()\""), "Vita 起播 hack 必须在");
-        let html2 = player("x", "/f/1", DeviceKind::Psp, None);
+        let html2 = player("x", "/f/1", DeviceKind::Psp, None, None, false);
         assert!(!html2.contains("onclick"), "其他设备不画蛇添足");
     }
 

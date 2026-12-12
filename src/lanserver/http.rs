@@ -64,6 +64,7 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/file/{id}", get(file_serve))
         .route("/sub/{id}", get(subtitle_serve))
         .route("/vod/{id}/{dev}", get(vod_serve))
+        .route("/vodstatus/{id}/{dev}", get(vod_status))
         .route("/live/{id}/{dev}/index.m3u8", get(hls_playlist))
         .route("/live/{id}/{dev}/{seg}", get(hls_segment))
         .route("/{dev}", get(index_manual))
@@ -141,6 +142,12 @@ fn decide(shared: &Shared, item: &ServeItem, dev: DeviceKind) -> PlayPlan {
         && crate::lanserver::mp4fast::is_faststart(&item.input_path) {
             return PlayPlan::Progressive(item.input_path.clone());
         }
+    // 转码输入选产物优先：mkv 容器浏览器不认但产物已缩放+响度归一——
+    // 实时转码的计算量大降（1080p 源 vs 800x240 产物），音量也更稳
+    if let Some(out) = &item.output_path
+        && out.exists() {
+            return PlayPlan::LiveTranscode(out.clone());
+        }
     PlayPlan::LiveTranscode(item.input_path.clone())
 }
 
@@ -215,7 +222,18 @@ async fn player_page(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, hea
     } else {
         Some(format!("/sub/{id}"))
     };
-    Html(pages::player(&item.name, &src, dev, track.as_deref())).into_response()
+    // 初始 live 时注入升级轮询——vod 就绪自动切换 progressive（v0.8.3 核心修复：
+    // 静态页面决策导致转码完成前打开的播放整场锁死 HLS 直播语义=全程不可拖）
+    let upgrade = if matches!(plan, PlayPlan::LiveTranscode(_)) {
+        Some(pages::PlayerUpgrade {
+            status_url: format!("/vodstatus/{id}/{}", dev.key()),
+            vod_url: format!("/vod/{id}/{}", dev.key()),
+        })
+    } else {
+        None
+    };
+    let stereo = !matches!(item.stereo, super::StereoKind::None);
+    Html(pages::player(&item.name, &src, dev, track.as_deref(), upgrade.as_ref(), stereo)).into_response()
 }
 
 async fn file_serve(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
@@ -302,13 +320,30 @@ async fn vod_serve(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64
     serve_file_req(&vod, req).await
 }
 
+/// vod 就绪轮询端点——player 页 JS 升级机制的探针（"1"/"0" 文本）
+async fn vod_status(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>) -> Response {
+    let d = parse_dev(&dev);
+    let ready = shared.transcoder.vod_of(id, d).is_some();
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain"), (header::CACHE_CONTROL, "no-cache, no-store")],
+        if ready { "1" } else { "0" },
+    ).into_response()
+}
+
 async fn hls_playlist(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap) -> Response {
     let d = parse_dev(&dev);
     let Some(item) = item_by_id(&shared, id) else {
         return (StatusCode::NOT_FOUND, "no such item").into_response();
     };
     // 触发/复用会话
-    let sess = match shared.transcoder.ensure(id, d, &item.input_path, &shared.ffmpeg) {
+    // 转码输入：产物优先——已按设备预设缩放+loudnorm，转码负载大降且音量稳定；
+    // 产物不存在/不兼容时退回原始输入（decide 同款选择逻辑）
+    let tc_input = match decide(&shared, &item, d) {
+        PlayPlan::LiveTranscode(p) => p,
+        PlayPlan::Progressive(_) => item.input_path.clone(),
+    };
+    let sess = match shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, item.stereo) {
         Ok(s) => s,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };

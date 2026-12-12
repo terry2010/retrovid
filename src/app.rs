@@ -309,12 +309,30 @@ impl AppState {
                     crate::subtitles::SubtitleSource::Embedded { track } => crate::lanserver::SubtitleProjection::Embedded(*track),
                     crate::subtitles::SubtitleSource::External(p) => crate::lanserver::SubtitleProjection::External(p.clone()),
                 };
+                // 立体排布投影——输入/输出任一族归属即采纳（转码输入随 decide
+                // 在两者间动态选择，绝大多数 sbs→sbs 同族，边角误差用户浏览器 3D 菜单可修）
+                let stereo = {
+                    use crate::input3d::Input3DFormat as I;
+                    use crate::input3d::Output3DFormat as O;
+                    let sbs_in = matches!(j.input3d, I::Sbs | I::SbsReversed | I::SbsHalf | I::SbsHalfReversed);
+                    let ou_in = matches!(j.input3d, I::Ou | I::OuReversed | I::OuHalf | I::OuHalfReversed);
+                    let sbs_out = matches!(j.output3d, O::Sbs | O::SbsReversed | O::SbsHalf | O::SbsHalfReversed);
+                    let ou_out = matches!(j.output3d, O::Ou | O::OuReversed | O::OuHalf | O::OuHalfReversed);
+                    if sbs_in || sbs_out {
+                        crate::lanserver::StereoKind::Sbs
+                    } else if ou_in || ou_out {
+                        crate::lanserver::StereoKind::Ou
+                    } else {
+                        crate::lanserver::StereoKind::None
+                    }
+                };
                 crate::lanserver::ServeItem {
                     id: j.id,
                     name: j.input.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| j.input.display().to_string()),
                     input_path: j.input.clone(),
                     output_path: output,
                     subtitle,
+                    stereo,
                 }
             })
             .collect();

@@ -40,6 +40,32 @@ pub struct ServeItem {
     pub output_path: Option<PathBuf>,
     /// 字幕投影——浏览器 track 路线数据源（3DS 官方支持 Video Subtitle）
     pub subtitle: SubtitleProjection,
+    /// 立体排布投影——转码链注入 frame-packing SEI（编码层 3D 信号，
+    /// 容器无关，浏览器解码栈若识别即可自动 3D）+播放器页操作提示
+    pub stereo: StereoKind,
+}
+
+/// 立体排布——x264 frame-packing SEI arrangement_type 的直接映射
+/// （SEI 不载眼序——RL 变体同值，眼序错误时用户浏览器 3D 菜单自调）
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum StereoKind {
+    #[default]
+    None,
+    /// 并排（含 half/full/RL 变体）→ arrangement_type 3
+    Sbs,
+    /// 上下（含变体）→ arrangement_type 4
+    Ou,
+}
+
+impl StereoKind {
+    /// x264 frame-packing 值——None 不注入
+    pub fn frame_packing(self) -> Option<u8> {
+        match self {
+            Self::None => None,
+            Self::Sbs => Some(3),
+            Self::Ou => Some(4),
+        }
+    }
 }
 
 /// 串流字幕投影——与 queue::SubtitleSource 同构但解耦（lanserver 不依赖 queue）

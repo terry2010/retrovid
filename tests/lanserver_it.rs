@@ -108,7 +108,7 @@ fn file_serve_range_semantics() {
     let f = dir.join("blob.bin");
     let data: Vec<u8> = (0..10000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(&f, &data).unwrap();
-    let items = vec![ServeItem { id: 1, name: "blob".into(), input_path: f.clone(), output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None }];
+    let items = vec![ServeItem { id: 1, name: "blob".into(), input_path: f.clone(), output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 全量
     let (st, hd, body) = http_get(port, "/file/1", "x");
@@ -140,7 +140,7 @@ fn hls_live_transcode_end_to_end() {
         eprintln!("e2e 资产缺失——跳过（先跑 e2e 资产生成）");
         return;
     }
-    let items = vec![ServeItem { id: 7, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None }];
+    let items = vec![ServeItem { id: 7, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 请求 playlist——触发转码会话，最多等 12s（服务器内部等待）
     let (st, hd, body) = http_get(port, "/live/7/psp/index.m3u8", "Tilefinch/0.1 (PSP)");
@@ -173,7 +173,7 @@ fn vod_remux_end_to_end() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 9, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None }];
+    let items = vec![ServeItem { id: 9, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 触发转码
     let (st, _, _) = http_get(port, "/live/9/psp/index.m3u8", "Tilefinch/0.1");
@@ -191,6 +191,11 @@ fn vod_remux_end_to_end() {
     // vod 必须 faststart——这是整个修复的存在意义
     let vod = srv.shared.transcoder.vod_of(9, retrovid::lanserver::device::DeviceKind::Psp).unwrap();
     assert!(retrovid::lanserver::mp4fast::is_faststart(&vod), "vod 必须 faststart（moov 前置）");
+    // 时长完整性——remux 若把 event playlist 当直播流会截断/挂起（设计期隐患），必须实证
+    let pr = retrovid::ffmpeg::probe::probe(&srv.shared.ffprobe, &vod).expect("vod probe");
+    let src_pr = retrovid::ffmpeg::probe::probe(&srv.shared.ffprobe, &srv.shared.library.read().unwrap()[0].input_path).expect("src probe");
+    assert!((pr.duration_secs - src_pr.duration_secs).abs() < 2.0,
+        "vod 时长 {} 应≈源 {}（截断=remux 事故）", pr.duration_secs, src_pr.duration_secs);
     // decide 应已切换到 progressive——player 页 src 必须是 /vod
     let (st, _, body) = http_get(port, "/player/9", "Tilefinch/0.1");
     assert_eq!(st, 200);
@@ -221,7 +226,7 @@ fn subtitle_vtt_end_to_end() {
         name: "2d".into(),
         input_path: input,
         output_path: None,
-        subtitle: retrovid::lanserver::SubtitleProjection::External(srt),
+        subtitle: retrovid::lanserver::SubtitleProjection::External(srt), stereo: retrovid::lanserver::StereoKind::None,
     }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // vtt 服务
@@ -259,11 +264,156 @@ fn embedded_subtitle_extraction() {
         name: "ws".into(),
         input_path: with_subs,
         output_path: None,
-        subtitle: retrovid::lanserver::SubtitleProjection::Embedded(0),
+        subtitle: retrovid::lanserver::SubtitleProjection::Embedded(0), stereo: retrovid::lanserver::StereoKind::None,
     }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/sub/13", "x");
     assert_eq!(st, 200, "内嵌提取 200: {}", String::from_utf8_lossy(&body));
     assert!(String::from_utf8_lossy(&body).starts_with("WEBVTT"), "合法 vtt");
     srv.stop();
+}
+
+/// v0.8.3 核心：live 初始页必须注入升级轮询脚本+vodstatus 端点生命周期
+#[test]
+fn player_injects_upgrade_poll_when_live() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 21, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // mkv 输入对 PSP 必走 live——初始页应含轮询脚本引用正确端点
+    let (st, _, body) = http_get(port, "/player/21", "Tilefinch/0.1");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("vodstatus/21/psp"), "轮询端点引用: {html}");
+    assert!(html.contains("XMLHttpRequest"), "ES5 轮询脚本: {html}");
+    // vodstatus 端点——转码未完成前应为 0
+    let (st, _, body) = http_get(port, "/vodstatus/21/psp", "x");
+    assert_eq!(st, 200);
+    assert!(body == b"0" || body == b"1", "端点语义: {:?}", String::from_utf8_lossy(&body));
+    srv.stop();
+}
+
+/// v0.8.3：progressive 直发页不得注入升级脚本——无事生非会打断播放
+#[test]
+fn player_no_upgrade_when_progressive() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    // faststart mp4——对 pc 直发
+    let mp4 = std::env::temp_dir().join("retrovid-e2e-assets").join("2d.mp4");
+    if !mp4.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 23, name: "2d".into(), input_path: mp4, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let (st, _, body) = http_get(port, "/player/23", "Mozilla/5.0 (Macintosh) Safari");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(!html.contains("vodstatus"), "progressive 不应有轮询: {html}");
+    srv.stop();
+}
+
+/// v0.8.3：stereo 投影的 player 页必须含 3D 操作提示
+#[test]
+fn player_stereo_hint() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 25, name: "3d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::Sbs }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let (st, _, body) = http_get(port, "/player/25", "Mozilla/5.0 (Nintendo 3DS)");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("3D Display"), "3D 提示条必须在: {html}");
+    srv.stop();
+}
+
+/// v0.8.3 3D 自动检测赌局证据链：stereo=Sbs 的转码产出 TS 分片必须载
+/// frame-packing SEI（payloadType 45）——编码层信号容器无关，浏览器解码栈
+/// 若识别即自动 3D（真机验证前置的码流层实证）
+#[test]
+fn transcode_injects_frame_packing_sei() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let (ff, _) = match bins() { Some(b) => b, None => return };
+    let tm = retrovid::lanserver::transcode::TranscodeManager::new();
+    let sess = tm.ensure(777, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::lanserver::StereoKind::Sbs).expect("会话创建");
+    // 等首个分片产出
+    let dir = sess.lock().unwrap().dir.clone();
+    let mut seg = None;
+    for _ in 0..100 {
+        if let Ok(rd) = std::fs::read_dir(&dir)
+            && let Some(e) = rd.flatten().find(|e| e.file_name().to_string_lossy().starts_with("seg")) {
+                seg = Some(e.path());
+                break;
+            }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let seg = seg.expect("分片应产出");
+    // 扫 TS 负载内 H264 NAL——frame-packing SEI payloadType 45
+    // TS 解封装复杂——退化实证：二进制扫 annexb start code+SEI NAL。
+    // TS 内 PES 负载是原样 H264 字节流，start code 明文可扫
+    let data = std::fs::read(&seg).unwrap();
+    let mut found45 = false;
+    let mut i = 0;
+    while i + 6 < data.len() {
+        if data[i] == 0 && data[i+1] == 0 && data[i+2] == 1 && (data[i+3] & 0x1f) == 6 {
+            let mut j = i + 4;
+            let mut pt = 0u32;
+            while j < data.len() && data[j] == 0xff { pt += 255; j += 1; }
+            if j < data.len() {
+                pt += data[j] as u32;
+                if pt == 45 { found45 = true; break; }
+            }
+        }
+        i += 1;
+    }
+    assert!(found45, "SBS 转码分片必须载 frame-packing SEI(45)——否则自动 3D 赌局未开局已输");
+    drop(tm);
+}
+
+/// 对照：stereo=None 不得注入——2D 内容误标=浏览器误切 3D 事故
+#[test]
+fn transcode_no_sei_when_flat() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let (ff, _) = match bins() { Some(b) => b, None => return };
+    let tm = retrovid::lanserver::transcode::TranscodeManager::new();
+    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::lanserver::StereoKind::None).expect("会话创建");
+    let dir = sess.lock().unwrap().dir.clone();
+    let mut seg = None;
+    for _ in 0..100 {
+        if let Ok(rd) = std::fs::read_dir(&dir)
+            && let Some(e) = rd.flatten().find(|e| e.file_name().to_string_lossy().starts_with("seg")) {
+                seg = Some(e.path());
+                break;
+            }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let seg = seg.expect("分片应产出");
+    let data = std::fs::read(&seg).unwrap();
+    let mut found45 = false;
+    let mut i = 0;
+    while i + 6 < data.len() {
+        if data[i] == 0 && data[i+1] == 0 && data[i+2] == 1 && (data[i+3] & 0x1f) == 6 {
+            let mut j = i + 4;
+            let mut pt = 0u32;
+            while j < data.len() && data[j] == 0xff { pt += 255; j += 1; }
+            if j < data.len() {
+                pt += data[j] as u32;
+                if pt == 45 { found45 = true; break; }
+            }
+        }
+        i += 1;
+    }
+    assert!(!found45, "2D 内容不得误标 SEI 45");
+    drop(tm);
 }

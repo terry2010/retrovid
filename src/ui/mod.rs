@@ -22,12 +22,13 @@ impl RetroVidApp {
         let mut state = AppState::new();
         theme::install_theme(&_cc.egui_ctx, theme::ThemeMode::parse(&state.settings.theme));
         // 开发钩子：RETROVID_STREAM_WINDOW=1 启动即开串流窗+起服务（截图/联调用）
+        // dev 钩子只挂"请求"——真正开窗延迟到运行 2s 后（首帧建视口 surface
+        // 在 egui 0.38/macOS 必空白；运行期开窗无恙——双路径实证）
         if std::env::var("RETROVID_STREAM_WINDOW").as_deref() == Ok("1") {
-            state.show_stream_window = true;
-            state.toggle_lan_server();
+            state.dev_open_stream_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
         }
         if std::env::var("RETROVID_SETTINGS_WINDOW").as_deref() == Ok("1") {
-            state.show_settings = true;
+            state.dev_open_settings_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
         }
         Self {
             state,
@@ -62,28 +63,40 @@ impl eframe::App for RetroVidApp {
 }
 
 
-/// 内嵌浮动窗——egui 0.38+macOS 原生子视口渲染上游 bug（wgpu/glow 双后端空白，
-/// egui#8280 修复仍 draft）期间替代 show_viewport_immediate。
-/// 原生窗口修复后三个调用点可平移回 viewport——UI 内容函数无需变动
+/// 独立 OS 窗口（原生视口）——三窗统一外壳。
+/// 注意：绝不能在应用首帧开窗——egui 0.38/macOS 首帧建 surface 会永久空白
+/// （dev 钩子因此延迟 2s 触发）；运行期开窗渲染正常（deferred/immediate 双实证）
 fn floating_window(
     ctx: &egui::Context,
     id: &str,
     title: String,
     default_size: [f32; 2],
     open: &mut bool,
-    add_contents: impl FnOnce(&mut egui::Ui),
+    add_contents: impl FnMut(&mut egui::Ui),
 ) {
-    egui::Window::new(title)
-        .id(egui::Id::unique(id))
-        .default_size(default_size)
-        .min_size([420.0, 320.0])
-        .collapsible(false)
-        .open(open)
-        .show(ctx, |ui| {
+    let mut close = false;
+    let mut content = add_contents;
+    ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of(id),
+        egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(default_size)
+            .with_min_inner_size([420.0, 320.0]),
+        |ui, _class| {
+            let vctx = ui.ctx().clone();
+            if vctx.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+            ui.painter().rect_filled(ui.max_rect(), 0.0, crate::ui::theme::colors::bg_panel());
             egui::Frame::NONE
+                .fill(crate::ui::theme::colors::bg_panel())
                 .inner_margin(egui::Margin::same(crate::ui::theme::metrics::SPACE_SM as i8))
-                .show(ui, add_contents);
-        });
+                .show(ui, |ui| content(ui));
+        },
+    );
+    if close {
+        *open = false;
+    }
 }
 
 /// 主面板组合——与 eframe 解耦，可在 kittest 中直接驱动
@@ -112,6 +125,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
     // 2.6 LAN 串流——队列→服务库投影同步（v0.8）
     if state.lan_server.is_some() {
         state.sync_stream_library();
+    }
+
+    // 2.7 dev 钩子延迟开窗到期执行
+    let now = std::time::Instant::now();
+    if state.dev_open_stream_at.is_some_and(|t| now >= t) {
+        state.dev_open_stream_at = None;
+        state.show_stream_window = true;
+        if state.lan_server.is_none() {
+            state.toggle_lan_server();
+        }
+    }
+    if state.dev_open_settings_at.is_some_and(|t| now >= t) {
+        state.dev_open_settings_at = None;
+        state.show_settings = true;
+    }
+    if state.dev_open_stream_at.is_some() || state.dev_open_settings_at.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     // 3. 顶栏
@@ -149,8 +179,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
     // 6. 中央队列
     queue_panel::show(ui, state);
 
-    // 7. 测试转换——浮动窗（原生视口上游 bug 期间内嵌——见 floating_window 注释），
-    // 非模态：主窗口参数随时可调
+    // 7. 测试转换——独立 OS 窗口，非模态：主窗口参数随时可调
     if test_dialog.is_some() {
         let mut open = true;
         let mut close = false;
@@ -158,7 +187,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
             &ctx,
             "test_conversion_window",
             crate::i18n::tr(state.lang(), "Test Conversion").to_string(),
-            [720.0, 740.0],
+            [760.0, 920.0],
             &mut open,
             |ui| {
                 if let Some(dialog) = test_dialog.as_mut()
@@ -209,6 +238,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         }
         // 播放状态/转码进度需要持续刷新
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    // 8.9 视口保活——任一独立窗开着时父窗口周期重绘（immediate 子视口渲染
+    // 委托父 pass 执行；不休眠才能保证子窗内容实时性）
+    if state.show_settings || state.show_stream_window || test_dialog.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 
     // 9. 预览/进度活跃时持续重绘

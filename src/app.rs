@@ -54,6 +54,11 @@ pub struct ProbeEvent {
 
 /// 应用状态机——全部逻辑在此，UI 仅渲染+转发（§13.0 架构约束）
 pub struct AppState {
+    /// 启动时刻——dev 实验钩子用（延迟触发模拟真实点击时序）
+    pub startup_instant: std::time::Instant,
+    /// dev 钩子：延迟开窗请求（首帧开窗必空白——见 mod.rs floating_window 注释）
+    pub dev_open_stream_at: Option<std::time::Instant>,
+    pub dev_open_settings_at: Option<std::time::Instant>,
     pub queue: JobQueue,
     pub registry: PresetRegistry,
     pub settings: Settings,
@@ -147,6 +152,9 @@ impl AppState {
         }
 
         Self {
+            startup_instant: std::time::Instant::now(),
+            dev_open_stream_at: None,
+            dev_open_settings_at: None,
             queue: JobQueue::new(),
             registry,
             settings,

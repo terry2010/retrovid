@@ -22,12 +22,13 @@ open target/release/RetroVid.app # 实机验证打包品
 7. UI 必须是纯渲染薄层，状态机/逻辑全在 `app.rs` 无头模块（覆盖率门禁前提）。
 8. SBS 拆分链末尾必须 `pad=400:240`——窄幅内容不补黑边 topos 不认。
 
-## egui 0.38 macOS 视口陷阱（v0.8 实证）
+## egui 0.38 macOS 视口真相（v0.8.1 对照实验实证）
 
-1. **原生子视口在 macOS 渲染空白**——`show_viewport_immediate` 的窗口 wgpu/glow 双后端均只有标题栏无内容（上游 bug 家族，egui#8280 修复仍 draft）。**禁用原生视口**，所有浮窗走 `floating_window()` 内嵌助手（mod.rs）。上游修复后若要回归原生，需真机视觉验证三窗（设置/测试转换/串流）。
-2. **harness 测试看不见原生 OS 窗口内容**——视口分支执行≠内容渲染。该 bug 自 v0.6.0 潜伏到 v0.8 才因串流窗开发暴露。内嵌浮动窗内容进根 pass，harness 全可测——这是额外的可测性红利。
-3. **`screencapture` 全黑先查锁屏**——`CGSessionCopyCurrentDictionary` 的 `CGSSessionScreenIsLocked`。锁屏时 capture 全黑/报 could not create image，不是 app bug。视觉验证必须在屏幕解锁态做。
-4. **egui 0.38 `Id::new` 弃用**——窗口 id 用 `Id::unique`（egui 自身 viewport 窗同款）。
+1. **原生视口运行期开窗渲染正常**——immediate/deferred 双路径实证（v0.8 曾误判"必坏"改内嵌，v0.8.1 纠正回独立 OS 窗口）。真正的 bug 是**首帧开窗**：应用启动第一帧创建视口 surface 失败→永久空白。dev 钩子必须延迟 2s 开窗（`dev_open_*_at` 模式）。
+2. **immediate 子视口渲染委托父 pass**——父窗口休眠则子窗内容冻结。任一浮窗开着时必须保活重绘根视口（mod.rs 250ms 节拍）。deferred 视口自驱动无此问题，但闭包要 'static——需要 &mut AppState 的窗只能用 immediate。
+3. **harness 测试看不见原生 OS 窗口内容**——视口分支执行≠内容渲染。视觉验证只能靠真机 screencapture（先查锁屏！`CGSSessionScreenIsLocked`——锁屏 capture 全黑/could not create image，不是 app bug）。
+4. **诊断方法论教训**：v0.8 的"白屏"证据全部来自首帧 dev hook 人工路径——**用非典型触发路径诊断会得出错误普遍性结论**。对照实验（deferred vs immediate × 首帧 vs 延迟）一次到位，省去两天误判。
+5. **egui 0.38 `Id::new` 弃用**——需要稳定 id 用 `Id::unique`（egui 自身 viewport 窗同款）。
 
 ## 测试基建要点
 

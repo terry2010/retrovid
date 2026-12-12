@@ -11,8 +11,8 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
     let lang = state.lang();
 
     // —— 拖入文件 → 转换队列 ——
-    // 原生视口模式下本窗有独立 input；内嵌模式（当前）拖放由主窗口统一处理——
-    // 此处处理会双重入队，必须跳过
+    // 原生视口（当前）：本窗有独立 input，拖入即入队；
+    // 若未来回退内嵌模式，拖放由主窗口统一处理——此处必须跳过防双重入队
     if !ui.ctx().embed_viewports() {
         let dropped = ui.input(|i| i.raw.dropped_files.clone());
         if !dropped.is_empty() {

@@ -617,22 +617,46 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
     };
     let path: PathBuf = dir.join(&seg);
     if !path.exists() {
-        // 未来分片挂起服务（v0.9.8）——全长预写清单的配套另一半：
-        // 清单预写了未产出分片，seek 到转码前方时请求抵达此处。
-        // 挂起等转码追上（40-60x 倍速下拖 10min≈等 10-15s）而非即 404——
-        // 404 会让播放器直接报错死亡，挂起则表现为一次较长的缓冲。
-        // 生死判定每一拍都做：ffmpeg 死/转码完成即不再等（该分片永不出现）。
+        // 未来分片挂起服务（v0.9.8）+跳转驱动转码（v0.9.9）：
+        // 近未来（gap 小）——挂起等顺序追赶，几秒收敛；
+        // 远未来（gap 大）——顺序追赶要几分钟，3DS 浏览器等不起必死。
+        // 触发 seek_restart：ffmpeg 被拉到跳转点开始转，空洞记账事后回填。
+        // 用户 2:18 跳转死因（90s 上限+顺序追 6min）的结构性根治
+        let req_seq = seg.strip_prefix("seg").and_then(|s| s.strip_suffix(".ts")).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        let waited0 = std::time::Instant::now();
+        let mut restarted = false;
+        super::transcode::slog(&format!("seg wait: item={id} {} seq={req_seq}", d.key()));
         loop {
             let (done, failed) = shared.transcoder.state_of(id, d).unwrap_or((true, true));
             if done || failed {
+                super::transcode::slog(&format!("seg 404: item={id} seq={req_seq} producer done/failed"));
                 return (StatusCode::NOT_FOUND, "segment never produced").into_response();
             }
             if std::time::Instant::now() >= deadline {
+                super::transcode::slog(&format!("seg TIMEOUT: item={id} seq={req_seq} after {:?}", waited0.elapsed()));
                 return (StatusCode::SERVICE_UNAVAILABLE, "segment wait timeout").into_response();
+            }
+            // 远 future 判定——gap 阈值 45 片（3min 内容）：
+            // 顺序追 8s+ vs 重启 2-3s+空洞代价——重启赢。
+            // 每圈重算：转码推进中 gap 动态收敛，能等到的绝不跳
+            if !restarted && req_seq > 0 {
+                let frontier = shared.transcoder.frontier_of(id, d).unwrap_or(0);
+                // 远未来（等不起）或洞内（回填计划外）——两者都跳。
+                // 回拉无害：ffmpeg 向片尾推进天然覆盖沿途（回填的另一种形态）
+                let in_hole = req_seq < frontier;
+                if in_hole || req_seq.saturating_sub(frontier) > 45 {
+                    if shared.transcoder.seek_restart(id, d, req_seq) {
+                        restarted = true;
+                        super::transcode::slog(&format!("seg jump-triggered: item={id} seq={req_seq} frontier was {frontier}"));
+                    } else {
+                        restarted = true; // 防抖/不可跳也标记——本请求不再重复尝试
+                    }
+                }
             }
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
             if path.exists() {
+                super::transcode::slog(&format!("seg served-after-wait: item={id} seq={req_seq} waited {:?}", waited0.elapsed()));
                 break;
             }
         }

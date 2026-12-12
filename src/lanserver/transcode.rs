@@ -17,6 +17,259 @@ use super::device::{self, DeviceKind};
 
 pub const SEG_SECS: u32 = 4;
 
+/// 转码命令构造（v0.9.9 提取）——ensure 首转、seek_restart 跳转、空洞回填
+/// 三处共用的单一真相源。resume=Some((seq,secs)) 时输入 seek+续号；
+/// limit_secs 为回填专用——填到洞尾即停防越界重转（洞外已产区域是资产）
+fn xcode_args(
+    prof: &device::DeviceProfile,
+    input: &Path,
+    dir: &Path,
+    resume: Option<(u32, f64)>,
+    limit_secs: Option<f64>,
+) -> Vec<std::ffi::OsString> {
+    // 缩放：装盒等比+偶数对齐——超档才缩，小的不放大
+    let vf = format!(
+        "scale='min({maxw},iw)':'min({maxh},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+        maxw = prof.max_w, maxh = prof.max_h
+    );
+    let segpat = dir.join("seg%05d.ts");
+    let playlist = dir.join("index.m3u8");
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "-hide_banner".into(), "-nostdin".into(),
+    ];
+    if prof.use_vt {
+        args.push("-hwaccel".into());
+        args.push("videotoolbox".into());
+    }
+    if let Some((_, t)) = resume {
+        args.push("-ss".into());
+        args.push(format!("{t:.3}").into());
+    }
+    args.push("-i".into());
+    args.push(input.into());
+    for a in ["-map", "0:v:0", "-map", "0:a:0?"] {
+        args.push(a.into());
+    }
+    if prof.use_vt {
+        // level 字符串 "3.2"→vt 整数 32（×10 语义，ffmpeg help 实证 1.3=13）
+        let vt_level = prof.level.replace('.', "").parse::<i32>().unwrap_or(32);
+        for a in [
+            "-c:v", "h264_videotoolbox",
+            "-b:v", prof.vt_bitrate,
+            "-profile:v", prof.vprofile,
+        ] {
+            args.push(a.into());
+        }
+        args.push("-level".into());
+        args.push(vt_level.to_string().into());
+        for a in ["-max_ref_frames", "3", "-pix_fmt", "yuv420p"] {
+            args.push(a.into());
+        }
+    } else {
+        for a in [
+            "-c:v", "libx264",
+            "-preset", "superfast",
+            "-profile:v", prof.vprofile,
+        ] {
+            args.push(a.into());
+        }
+        args.push("-level".into());
+        args.push(prof.level.into());
+        args.push("-crf".into());
+        args.push(prof.crf.to_string().into());
+        for a in ["-pix_fmt", "yuv420p"] {
+            args.push(a.into());
+        }
+        if !prof.x264_params.is_empty() {
+            args.push("-x264-params".into());
+            args.push(prof.x264_params.into());
+        }
+    }
+    args.push("-vf".into());
+    args.push(vf.into());
+    // 关键帧对齐分片边界——独立于 fps 的强制表达
+    for a in [
+        "-force_key_frames", "expr:gte(t,n_forced*4)",
+        "-c:a", "aac", "-b:a", prof.audio_bitrate, "-ac", "2",
+        "-af", "aformat=channel_layouts=stereo:sample_rates=48000,loudnorm=I=-14:TP=-1.5:LRA=11",
+        "-ar", "48000",
+        "-f", "hls",
+        "-hls_time", &SEG_SECS.to_string(),
+        "-hls_list_size", "0",
+        "-hls_playlist_type", "event",
+        "-hls_flags", "independent_segments",
+    ] {
+        args.push(a.into());
+    }
+    // 选项-值配对铁律——-hls_segment_filename 与其值不可拆散
+    // （v0.9.7 曾把 -start_number 插在中间：被吞为文件名模板，
+    // 续转从未真正工作而测试误报通过——v0.9.9 日志实证破案）
+    args.push("-hls_segment_filename".into());
+    args.push(segpat.into());
+    if let Some((n, _)) = resume {
+        args.push("-start_number".into());
+        args.push(n.to_string().into());
+    }
+    // 回填限时——洞尾即停；-t 在 input seek 后相对输出计时
+    if let Some(d) = limit_secs {
+        args.push("-t".into());
+        args.push(format!("{d:.3}").into());
+    }
+    args.push(playlist.into());
+    args
+}
+
+// ============ v0.9.9 跳转驱动转码引擎 ============
+
+/// holes.txt 读写——跳转产生的空洞区间 [start,end) 分片序号，每行一对。
+/// 空心缓存永远写不出 done.flag——回填串行收敛到无洞才算完成
+pub fn read_holes(dir: &Path) -> Vec<(u32, u32)> {
+    std::fs::read_to_string(dir.join("holes.txt"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace();
+            match (it.next(), it.next()) {
+                (Some(a), Some(b)) => match (a.parse::<u32>(), b.parse::<u32>()) {
+                    (Ok(s), Ok(e)) if e > s => Some((s, e)),
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn write_holes(dir: &Path, holes: &[(u32, u32)]) {
+    let body: String = holes.iter().map(|(s, e)| format!("{s} {e}\n")).collect();
+    if holes.is_empty() {
+        let _ = std::fs::remove_file(dir.join("holes.txt"));
+    } else {
+        let _ = std::fs::write(dir.join("holes.txt"), body);
+    }
+}
+
+/// 记账空洞——追加并合并相邻/重叠区间（防撞库膨胀）
+fn record_hole(dir: &Path, start: u32, end: u32) {
+    if end <= start {
+        return;
+    }
+    let mut holes = read_holes(dir);
+    holes.push((start, end));
+    holes.sort();
+    // 合并相邻/重叠
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (s, e) in holes {
+        if let Some(last) = merged.last_mut()
+            && s <= last.1
+        {
+            last.1 = last.1.max(e);
+            continue;
+        }
+        merged.push((s, e));
+    }
+    write_holes(dir, &merged);
+    slog(&format!("hole recorded: [{start},{end}) in {} total={}", dir.display(), merged.len()));
+}
+
+/// 归档当前 index.m3u8 为 part——世代交替的清单保全（续转/跳转/回填共用）
+fn archive_index(dir: &Path) {
+    let idx = dir.join("index.m3u8");
+    if idx.exists() {
+        let k = part_count(dir);
+        let _ = std::fs::rename(&idx, dir.join(format!("index_part{k}.m3u8")));
+    }
+}
+
+/// 通用重 spawn（锁内调用）——跳转重启与空洞回填的统一引擎：
+/// 归档现清单→构造命令（seek+续号+可选限时）→spawn→换代际→新 monitor。
+/// 调用方负责已杀旧 child（或旧 child 已自然退出）
+fn respawn_locked(sg: &mut Session, start_seq: u32, start_secs: f64, limit_secs: Option<f64>) {
+    archive_index(&sg.dir);
+    let prof = device::profile(sg.dev);
+    let args = xcode_args(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs);
+    slog(&format!(
+        "respawn: seq={start_seq} t={start_secs:.1} limit={:?} gen->{} dir={}",
+        limit_secs, sg.generation + 1, sg.dir.display()
+    ));
+    slog(&format!("  cmd: {}", args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ")));
+    let child = Command::new(sg.ffmpeg.clone())
+        .args(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    match child {
+        Ok(mut c) => {
+            if let Some(err) = c.stderr.take() {
+                let tail = sg.stderr_tail.clone();
+                std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut rdr = err;
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match rdr.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                let mut t = tail.lock().unwrap();
+                                t.push_str(&String::from_utf8_lossy(&buf[..n]));
+                                if t.len() > 4096 {
+                                    let cut = t.len() - 4096;
+                                    t.drain(..cut);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            sg.child = Some(c);
+            sg.generation += 1;
+            sg.failed = false;
+            let _ = std::fs::write(sg.dir.join("in-progress.flag"), format!("{}", std::process::id()));
+        }
+        Err(e) => {
+            slog(&format!("respawn SPAWN FAILED: {e}"));
+            sg.failed = true;
+            sg.child = None;
+        }
+    }
+}
+
+/// 回填一代——取首个洞 respawn（限时洞长），洞记账即时核销。
+/// monitor 在自然退出且无待填时才不会到此——串行收敛驱动
+fn respawn_hole_locked(sg: &mut Session) {
+    let holes = read_holes(&sg.dir);
+    let Some((s, e)) = holes.first().copied() else { return };
+    // 核销本洞（即便 spawn 失败——failed 状态上层可见，洞不丢重试交给下次 ensure）
+    let rest: Vec<(u32, u32)> = holes.iter().skip(1).copied().collect();
+    write_holes(&sg.dir, &rest);
+    let start_secs = s as f64 * SEG_SECS as f64;
+    let limit = (e - s) as f64 * SEG_SECS as f64 + SEG_SECS as f64; // +1 片余量防边界截断
+    slog(&format!("backfill spawn: hole [{s},{e}) t={start_secs:.1} limit={limit:.1}"));
+    respawn_locked(sg, s, start_secs, Some(limit));
+}
+
+/// 目录内最高分片序号+1——转码推进前沿的近似（跳转记账空洞的上界锚点）
+fn seg_frontier(dir: &Path) -> u32 {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .strip_prefix("seg")
+                        .and_then(|s| s.strip_suffix(".ts"))
+                        .and_then(|s| s.parse::<u32>().ok())
+                })
+                .max()
+                .map(|m| m + 1)
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+
+
+
 pub struct Session {
     pub dir: PathBuf,
     pub started: Instant,
@@ -27,6 +280,20 @@ pub struct Session {
     pub stderr_tail: std::sync::Arc<Mutex<String>>,
     /// 输入时长（probe 一次缓存）——进度估算分母；probe 失败为 None（降级不显示百分比）
     pub input_secs: Option<f64>,
+    /// 转码代际——每次（重）spawn 递增。monitor 按代绑定：被跳转重启替换的
+    /// 进程退出不污染 done/failed（v0.9.9 跳转驱动转码的承载结构）
+    pub generation: u64,
+    /// 重 spawn 上下文——跳转重启/空洞回填都不经 ensure，输入参数必须随会话携带
+    pub input: PathBuf,
+    pub ffmpeg: PathBuf,
+    pub stereo: super::StereoKind,
+    /// 跳转防抖——连续拖动触发密集请求，5s 内最多重启一次
+    pub last_restart: Option<Instant>,
+    /// 设备档——respawn 重建命令需要 profile（不经 ensure 的跳转/回填路径）
+    pub dev: DeviceKind,
+    /// remux 会话标记——此类会话禁止 seek_restart（copy 百倍速自然收敛，
+    /// 且 respawn 重编码命令会污染会话性质）
+    pub remux: bool,
 }
 
 impl Session {
@@ -161,8 +428,10 @@ impl TranscodeManager {
             }
         }
         if !input.exists() {
+            slog(&format!("ensure FAIL: input missing {} item={item}", input.display()));
             return Err(format!("输入不存在: {}", input.display()));
         }
+        slog(&format!("ensure: item={item} dev={} input={} secs={:?} remux={remux}", dev.key(), input.file_name().unwrap_or_default().to_string_lossy(), input_secs));
 
         let dir = cache_dir(input, dev, stereo, remux);
         // 冷命中——完成品缓存跨重启复用：零 ffmpeg 零等待，直接完成态会话。
@@ -177,6 +446,13 @@ impl TranscodeManager {
                 child: None,
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs,
+                generation: 0,
+                input: input.to_path_buf(),
+                ffmpeg: ffmpeg.to_path_buf(),
+                stereo,
+                last_restart: None,
+                dev,
+                remux,
             }));
             let mut map = self.sessions.lock().unwrap();
             if let Some(existing) = map.get(&(item, dev)) {
@@ -215,6 +491,13 @@ impl TranscodeManager {
                 child: None, // 消费端——转码进程归他方会话管
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs,
+                generation: 0,
+                input: input.to_path_buf(),
+                ffmpeg: ffmpeg.to_path_buf(),
+                stereo,
+                last_restart: None,
+                dev,
+                remux,
             }));
             let mut map = self.sessions.lock().unwrap();
             if let Some(existing) = map.get(&(item, dev)) {
@@ -269,104 +552,9 @@ impl TranscodeManager {
             }
             return self.spawn_remux(item, dev, input, ffmpeg, input_secs, &dir);
         }
-        // 缩放：装盒等比+偶数对齐——超档才缩，小的不放大
-        let vf = format!(
-            "scale='min({maxw},iw)':'min({maxh},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-            maxw = prof.max_w, maxh = prof.max_h
-        );
-        let segpat = dir.join("seg%05d.ts");
-        let playlist = dir.join("index.m3u8");
-        // 双编码器架构（v0.9.2）：
-        // - VideoToolbox（3ds/vita/pc）——编码卸载专用芯片，CPU 占用崩塌式下降，
-        //   "ffmpeg 偷偷烧满 CPU"体感根治。wall time 与 x264 superfast 相当
-        //   （1080p 输入瓶颈在解码+缩放不在编码），但 CPU 解放是结构性的。
-        //   SEI frame-packing 随软编时代退役——真机已判决（用户亲证手动选 3D）。
-        // - libx264 superfast（PSP）——vt level 全集无 2.x（Invalid argument 实证），
-        //   PSP 固件 L2.1 标签只有 x264 能表达；小分辨率软编不贵，确定性压倒收益。
-        let mut args: Vec<std::ffi::OsString> = vec![
-            "-hide_banner".into(), "-nostdin".into(),
-        ];
-        // hwaccel 解码卸载（v0.9.8——CPU 700%→100% 实证）：烧 CPU 的真凶是
-        // 1080p 软解+缩放不是编码（vt/x264 互换 CPU 几乎不变取证）。
-        // 解码上芯片后全链 CPU 崩至单核。不支持的 codec（vc1/mpeg2/10bit-h264）
-        // ffmpeg 自动回退软解——非致命降级，无需白名单
-        if prof.use_vt {
-            args.push("-hwaccel".into());
-            args.push("videotoolbox".into());
-        }
-        // 断点续转——输入 seek 到续点（重编码下输入 seek 帧精确），
-        // 输出时间戳归零重开——分片网格自洽，接缝处首帧天然 IDR
-        if let Some((_, t)) = resume_at {
-            args.push("-ss".into());
-            args.push(format!("{t:.3}").into());
-        }
-        args.push("-i".into());
-        args.push(input.into());
-        for a in ["-map", "0:v:0", "-map", "0:a:0?"] {
-            args.push(a.into());
-        }
-        if prof.use_vt {
-            // level 字符串 "3.2"→vt 整数 32（×10 语义，ffmpeg help 实证 1.3=13）
-            let vt_level = prof.level.replace('.', "").parse::<i32>().unwrap_or(32);
-            for a in [
-                "-c:v", "h264_videotoolbox",
-                "-b:v", prof.vt_bitrate,
-                "-profile:v", prof.vprofile,
-            ] {
-                args.push(a.into());
-            }
-            args.push("-level".into());
-            args.push(vt_level.to_string().into());
-            for a in ["-max_ref_frames", "3", "-pix_fmt", "yuv420p"] {
-                args.push(a.into());
-            }
-        } else {
-            for a in [
-                "-c:v", "libx264",
-                "-preset", "superfast",
-                "-profile:v", prof.vprofile,
-            ] {
-                args.push(a.into());
-            }
-            args.push("-level".into());
-            args.push(prof.level.into());
-            args.push("-crf".into());
-            args.push(prof.crf.to_string().into());
-            for a in ["-pix_fmt", "yuv420p"] {
-                args.push(a.into());
-            }
-            if !prof.x264_params.is_empty() {
-                args.push("-x264-params".into());
-                args.push(prof.x264_params.into());
-            }
-        }
-        args.push("-vf".into());
-        args.push(vf.into());
+        let args = xcode_args(&prof, input, &dir, resume_at, None);
         let _ = stereo; // SEI 时代残留——cache_key 仍含 stereo 防旧缓存错配
-        // 关键帧对齐分片边界——独立于 fps 的强制表达
-        for a in [
-            "-force_key_frames", "expr:gte(t,n_forced*4)",
-            "-c:a", "aac", "-b:a", prof.audio_bitrate, "-ac", "2",
-            // 响度归一化——对齐转换链（EBU R128 单 pass 动态模式）：
-            // 3DS/PSP 小扬声器+嘈杂环境需要响度余量；aformat 先定声道 loudnorm 测最终格式
-            "-af", "aformat=channel_layouts=stereo:sample_rates=48000,loudnorm=I=-14:TP=-1.5:LRA=11",
-            "-ar", "48000",
-            "-f", "hls",
-            "-hls_time", &SEG_SECS.to_string(),
-            "-hls_list_size", "0",
-            "-hls_playlist_type", "event",
-            "-hls_flags", "independent_segments",
-            "-hls_segment_filename",
-        ] {
-            args.push(a.into());
-        }
-        // 续号——分片文件名/序号接续前次（断点续转的拼接锚点）
-        if let Some((n, _)) = resume_at {
-            args.push("-start_number".into());
-            args.push(n.to_string().into());
-        }
-        args.push(segpat.into());
-        args.push(playlist.into());
+
 
         let mut child = Command::new(ffmpeg)
             .args(&args)
@@ -409,9 +597,19 @@ impl TranscodeManager {
             child: Some(child),
             stderr_tail,
             input_secs,
+            generation: 1,
+            input: input.to_path_buf(),
+            ffmpeg: ffmpeg.to_path_buf(),
+            stereo,
+            last_restart: None,
+            dev,
+            remux: false,
         }));
 
-        // 监控线程——wait 标记 done/failed
+        // 监控线程——代际绑定（v0.9.9）：捕获 spawn 代际，被跳转重启替换的
+        // 进程退出不污染状态（旧代 monitor 静默退场）；自然成功退出时检查
+        // holes——非空触发回填 spawn 而不是写 done.flag（空心缓存永不"完成"，
+        // 回填串行收敛直到无洞才写完成证据）
         let ffmpeg_path = ffmpeg.to_path_buf();
         let sess_weak = std::sync::Arc::downgrade(&sess);
         std::thread::spawn(move || {
@@ -419,16 +617,26 @@ impl TranscodeManager {
                 std::thread::sleep(Duration::from_millis(300));
                 let Some(s) = sess_weak.upgrade() else { break };
                 let mut sg = s.lock().unwrap();
+                // 永驻监控（v0.9.9）：kill-respawn 在调用方锁内原子完成——
+                // monitor 拿锁时 child 已是新代，旧退出事件天然不可见，
+                // 无需代际比对。回填 respawn 后继续 loop 监控新 child
                 if let Some(c) = sg.child.as_mut() {
                     match c.try_wait() {
                         Ok(Some(st)) => {
-                            sg.done = st.success();
-                            sg.failed = !st.success();
-                            sg.child = None;
-                            let _ = std::fs::remove_file(sg.dir.join("in-progress.flag"));
                             if st.success() {
+                                // 洞检查——回填链式收敛的驱动点
+                                let holes = read_holes(&sg.dir);
+                                if !holes.is_empty() {
+                                    slog(&format!("backfill: {} holes remain in {}", holes.len(), sg.dir.display()));
+                                    respawn_hole_locked(&mut sg);
+                                    continue; // 监控新 child——回填世代
+                                }
+                                sg.done = true;
+                                sg.child = None;
+                                let _ = std::fs::remove_file(sg.dir.join("in-progress.flag"));
                                 // 持久缓存完成证据——冷命中的判定锚点（v0.9.2）
                                 let _ = std::fs::write(sg.dir.join("done.flag"), b"ok");
+                                slog(&format!("transcode done: {}", sg.dir.display()));
                                 // remux faststart vod——独立线程，失败不致命（维持 HLS 桥）
                                 let (ff, pl, vod, tmp) = (ffmpeg_path.clone(), sg.playlist(), sg.vod(), sg.dir.join("vod.tmp.mp4"));
                                 std::thread::spawn(move || {
@@ -436,6 +644,12 @@ impl TranscodeManager {
                                         tracing::warn!("vod remux 失败（HLS 桥维持）: {e}");
                                     }
                                 });
+                            } else {
+                                sg.failed = true;
+                                sg.child = None;
+                                let tail = sg.stderr_tail.lock().unwrap().clone();
+                                slog(&format!("transcode FAILED: {} tail: {}", sg.dir.display(), tail.chars().rev().take(200).collect::<String>().chars().rev().collect::<String>()));
+                                let _ = std::fs::remove_file(sg.dir.join("in-progress.flag"));
                             }
                             break;
                         }
@@ -452,6 +666,8 @@ impl TranscodeManager {
             }
         });
 
+        slog(&format!("spawned: item={item} dev={} gen=1 dir={}", dev.key(), sess.lock().unwrap().dir.display()));
+        slog(&format!("  cmd: {}", args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ")));
         let mut map = self.sessions.lock().unwrap();
         // 竞态收口：双人同时 ensure——后到者杀掉自己的，用先到者
         if let Some(existing) = map.get(&(item, dev)) {
@@ -543,6 +759,13 @@ impl TranscodeManager {
             child: Some(child),
             stderr_tail,
             input_secs,
+            generation: 1,
+            input: input.to_path_buf(),
+            ffmpeg: ffmpeg.to_path_buf(),
+            stereo: super::StereoKind::None,
+            last_restart: None,
+            dev,
+            remux: true,
         }));
 
         // 监控线程——同款 wait 标记（remux 模式不产 vod.mp4：源即 mp4 无须复制）
@@ -696,12 +919,68 @@ impl TranscodeManager {
         Some(n)
     }
 
+    /// 生产前沿——当前 ffmpeg 推进位置（最高分片序号+1）。
+    /// 跳转触发判定的正确锚点：总分片数在多世代下语义错误
+    /// （seg0-100+seg2070-2100 总 130 但前沿是 2101）
+    pub fn frontier_of(&self, item: u64, dev: DeviceKind) -> Option<u32> {
+        let map = self.sessions.lock().unwrap();
+        let sg = map.get(&(item, dev))?.lock().unwrap();
+        Some(seg_frontier(&sg.dir))
+    }
+
     /// 会话目录查询——分片/vod 文件服务的唯一正确来源。
     /// v0.9.2 缓存时代目录名是内容 hash——任何"按规则重建路径"的
     /// 尝试都是错配（分片 404 事故就是旧 pid-temp 规则重建的残骸）
     pub fn dir_of(&self, item: u64, dev: DeviceKind) -> Option<PathBuf> {
         let map = self.sessions.lock().unwrap();
         map.get(&(item, dev)).map(|s| s.lock().unwrap().dir.clone())
+    }
+
+    /// 跳转驱动转码（v0.9.9 核心）——远未来分片请求触发：
+    /// kill 当前 ffmpeg，从 target 分片对应时间点重启。跳过区间记账 holes，
+    /// 到片尾后 monitor 自动回填收敛。用户在 2:18 按下=ffmpeg 2s 内转 2:18，
+    /// 而非顺序追赶 6 分钟（3DS 浏览器等不起的结构性死亡）
+    /// 返回 true=已触发重启；false=无需/不可（无 session/无 child/防抖中/remux）
+    pub fn seek_restart(&self, item: u64, dev: DeviceKind, target_seq: u32) -> bool {
+        let map = self.sessions.lock().unwrap();
+        let Some(s) = map.get(&(item, dev)).cloned() else {
+            return false;
+        };
+        drop(map);
+        let mut sg = s.lock().unwrap();
+        // remux 会话不跳——copy 路径秒级完成，跳转复杂度无收益
+        // （判据：remux 无 hwaccel/xcode 参数体系，dir 命名含 remux 标记难可靠，
+        //  用 input_secs 与生成速度推断不靠谱——索性看 session 结构：remux 无部分续转。
+        //  v1 简化：跳转重启仅服务重编码会话。remux 等待自然追上）
+        // 防抖——连续拖动密集触发，5s 内最多一次
+        if let Some(lr) = sg.last_restart
+            && lr.elapsed() < Duration::from_secs(5)
+        {
+            return false;
+        }
+        // 无 child 不可跳（消费端/已完成/已失败）；remux 会话不跳——
+        // copy 百倍速挂起自然收敛，且 respawn 重编码命令会污染会话性质
+        if sg.child.is_none() || sg.done || sg.failed || sg.remux {
+            return false;
+        }
+        let frontier = seg_frontier(&sg.dir);
+        if target_seq == frontier {
+            return false; // 目标即当前位置——无意义空跳
+        }
+        slog(&format!(
+            "seek-restart: item={item} dev={} target=seg{target_seq} frontier={frontier} gap={}",
+            dev.key(), target_seq - frontier
+        ));
+        // 锁内原子：kill→wait→记账→respawn。monitor 拿锁时 child 已是新代
+        if let Some(mut c) = sg.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        record_hole(&sg.dir, frontier, target_seq);
+        let t = target_seq as f64 * SEG_SECS as f64;
+        respawn_locked(&mut sg, target_seq, t, None);
+        sg.last_restart = Some(Instant::now());
+        true
     }
 
     /// (done, failed) 轻量状态——挂起服务的生死判定（v0.9.8）
@@ -775,6 +1054,34 @@ fn dir_size(d: &Path) -> u64 {
 /// 2.5h 长片重编码 15-30 分钟，用户从未有哪个会话活到过完成
 /// （"永远转码中"谜团的真根因）。持久缓存让每部片一生只转一次。
 /// RETROVID_HLS_CACHE 可覆盖（测试隔离用）
+/// 服务器日志（v0.9.9）——cache_root/server.log，用户可读的排障证据链。
+/// 全链路关键事件打点：会话/转码/分片服务/跳转/回填。
+/// >4MB 单代 rotation（.old）——长会话不爆盘。写失败静默——日志永不阻业务
+pub fn slog(msg: &str) {
+    let path = cache_root().join("server.log");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // rotation——超 4MB 改名单代备份
+    if let Ok(meta) = std::fs::metadata(&path)
+        && meta.len() > 4 * 1024 * 1024
+    {
+        let _ = std::fs::rename(&path, path.with_extension("log.old"));
+    }
+    let ts = {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let s = now.as_secs();
+        // 本地时分秒——日志给人看，UTC 偏移心算成本不值得精确时区库
+        format!("{:02}:{:02}:{:02}.{:03}", (s / 3600) % 24, (s / 60) % 60, s % 60, now.subsec_millis())
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
 pub fn cache_root() -> PathBuf {
     // env 每次读——OnceLock 缓存会让测试的进程级隔离失效
     // （parallel test 同进程竞争 OnceLock 初始化，后设 env 全变哑弹）
@@ -841,33 +1148,42 @@ pub fn merged_playlist(dir: &Path) -> Option<String> {
     }
     parts.sort_by_key(|(k, _)| *k);
     let cur = std::fs::read_to_string(&index).ok()?;
-    // 条目提取——EXTINF+seg 成对直通，其余全剔（含 part 里的 ENDLIST/头）
-    fn entries_of(text: &str) -> String {
-        let mut out = String::new();
+    // 条目提取——(序号, EXTINF, seg行) 结构化。EXTINF+seg 成对，其余全剔
+    fn entries_of(text: &str) -> Vec<(u32, String, String)> {
+        let mut out = Vec::new();
         let mut pending: Option<&str> = None;
         for line in text.lines() {
             if line.starts_with("#EXTINF") {
                 pending = Some(line);
             } else if line.starts_with("seg") {
                 if let Some(e) = pending.take() {
-                    out.push_str(e);
-                    out.push('\n');
+                    let seq = line.trim_start_matches("seg").trim_end_matches(".ts").parse::<u32>().unwrap_or(0);
+                    out.push((seq, e.to_string(), line.to_string()));
                 }
-                out.push_str(line);
-                out.push('\n');
             } else if !line.starts_with('#') {
                 pending = None;
             }
         }
         out
     }
-    let mut entries = String::new();
+    // 跨世代汇总——按分片序号排序去重：续转世代天然单调（排序恒等），
+    // 跳转+回填的乱序世代靠此处恢复时间线性（v0.9.9 核心不变量）
+    let mut all: Vec<(u32, String, String)> = Vec::new();
     for (_, p) in &parts {
         if let Ok(t) = std::fs::read_to_string(p) {
-            entries.push_str(&entries_of(&t));
+            all.extend(entries_of(&t));
         }
     }
-    entries.push_str(&entries_of(&cur));
+    all.extend(entries_of(&cur));
+    all.sort_by_key(|(seq, _, _)| *seq);
+    all.dedup_by_key(|(seq, _, _)| *seq);
+    let mut entries = String::new();
+    for (_, extinf, segline) in &all {
+        entries.push_str(extinf);
+        entries.push('\n');
+        entries.push_str(segline);
+        entries.push('\n');
+    }
     // 头部——当前 index 首条 EXTINF 之前的一切（含版本/SEQUENCE/TYPE/独立分片标签）
     let mut out = String::new();
     let mut in_head = true;
@@ -944,6 +1260,114 @@ fn cache_complete(dir: &Path) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// holes 记账——追加合并相邻/重叠区间（跳转驱动的收敛不变量）
+    #[test]
+    fn holes_merge_adjacent_and_overlap() {
+        let dir = std::env::temp_dir().join(format!("holes-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        record_hole(&dir, 100, 200);
+        record_hole(&dir, 150, 250); // 重叠——应合并 [100,250)
+        let h = read_holes(&dir);
+        assert_eq!(h, vec![(100, 250)], "重叠合并: {h:?}");
+        record_hole(&dir, 250, 300); // 相邻——应合并 [100,300)
+        let h = read_holes(&dir);
+        assert_eq!(h, vec![(100, 300)], "相邻合并: {h:?}");
+        record_hole(&dir, 500, 600); // 分离——独立区间
+        let h = read_holes(&dir);
+        assert_eq!(h, vec![(100, 300), (500, 600)], "分离并存: {h:?}");
+        // 核销——write_holes 空即删档（完成态信号）
+        write_holes(&dir, &[]);
+        assert!(read_holes(&dir).is_empty());
+        assert!(!dir.join("holes.txt").exists(), "空即删档");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// seek_restart 闭环实证（v0.9.9 核心机制）——60s 资产起转后即跳 40s：
+    /// holes 记账、代际递增、ffmpeg 从跳转点产出 seg00010+。
+    /// 长资产合成数秒成本换机制正确性的端到端铁证
+    #[test]
+    fn seek_restart_jump_produces_target_segments() {
+        let Some((ff, _fp)) = test_bins() else { return };
+        // 60s 合成资产——一次性，已存在即复用
+        let asset = std::env::temp_dir().join("retrovid-e2e-assets").join("long60.mkv");
+        if !asset.exists() {
+            std::fs::create_dir_all(asset.parent().unwrap()).ok();
+            let st = std::process::Command::new(&ff)
+                .args([
+                    "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=60",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=60",
+                    "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "28", "-preset", "veryfast", "-c:a", "aac",
+                    asset.to_str().unwrap(),
+                ])
+                .output().expect("gen long asset");
+            assert!(st.status.success(), "长资产生成失败");
+        }
+        // 路径唯一化隔离——cache key=路径 hash，输入路径唯一则缓存槽位唯一。
+        // 绝不碰 RETROVID_HLS_CACHE env——并行测试共享进程，env 污染会
+        // 击穿别的测试的缓存前提（live_session 冷命中误伤事故实证）
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let uniq = std::env::temp_dir().join(format!("sr-input-{}-{}", std::process::id(), CNT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&uniq).ok();
+        let input = uniq.join("long60.mkv");
+        if !input.exists() {
+            std::fs::copy(&asset, &input).expect("copy asset");
+        }
+        let tc = TranscodeManager::new();
+        let sess = tc.ensure(555, DeviceKind::N3ds, &input, &ff, crate::lanserver::StereoKind::None, Some(60.0)).expect("ensure");
+        // 立即跳转 40s=seg10——frontier 0-1 记洞 [f,10)
+        assert!(tc.seek_restart(555, DeviceKind::N3ds, 10), "seek_restart 应触发");
+        {
+            let sg = sess.lock().unwrap();
+            assert!(sg.generation >= 2, "代际递增: {}", sg.generation);
+            assert!(sg.child.is_some(), "新 ffmpeg 在跑");
+        }
+        let dir = sess.lock().unwrap().dir.clone();
+        let holes = read_holes(&dir);
+        assert!(!holes.is_empty(), "洞已记账: {holes:?}");
+        assert!(holes.iter().any(|(_s, e)| *e == 10), "洞尾=跳转点: {holes:?}");
+        // 等 seg00010 产出——vt/hwaccel 下 40s 起转首片 2-5s
+        let target = dir.join("seg00010.ts");
+        let mut ok = false;
+        for _ in 0..100 {
+            if target.exists() && std::fs::metadata(&target).map(|m| m.len() > 1000).unwrap_or(false) {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        assert!(ok, "跳转点分片 seg00010 应产出（20s 上限）——dir: {}", dir.display());
+        // merged 清单含跳转点分片——用户可观察闭环的终极断言：
+        // 无论首代清单归档与否（启动竞态良性），seg00010 必须在服务清单里
+        let merged = merged_playlist(&dir).expect("merged playlist");
+        assert!(merged.contains("seg00010.ts"), "merged 含跳转点分片: {merged}");
+        tc.kill_all();
+        let _ = std::fs::remove_dir_all(&uniq);
+    }
+
+    /// merged_playlist 乱序世代排序——跳转+回填后 part 世代乱序，
+    /// 合并输出必须按分片序号恢复时间线性（v0.9.9 核心不变量）
+    #[test]
+    fn merged_playlist_sorts_scrambled_generations() {
+        let dir = std::env::temp_dir().join(format!("mps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // gen1 顺序转 seg0-1（归档 part0）
+        std::fs::write(dir.join("index_part0.m3u8"), "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\nseg00000.ts\n#EXTINF:4.0,\nseg00001.ts\n").unwrap();
+        // gen2 跳到 seg100（归档 part1）
+        std::fs::write(dir.join("index_part1.m3u8"), "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:4.0,\nseg00100.ts\n#EXTINF:4.0,\nseg00101.ts\n").unwrap();
+        // gen3 回填 seg2-99 中（当前 index）
+        std::fs::write(dir.join("index.m3u8"), "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:2\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4.0,\nseg00002.ts\n#EXTINF:4.0,\nseg00003.ts\n").unwrap();
+        let out = merged_playlist(&dir).unwrap();
+        // 序号秩序恢复：0,1,2,3,100,101——串联拼接会是 0,1,100,101,2,3（时间倒流）
+        let seqs: Vec<u32> = out.lines()
+            .filter(|l| l.starts_with("seg"))
+            .map(|l| l.trim_start_matches("seg").trim_end_matches(".ts").parse().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![0, 1, 2, 3, 100, 101], "乱序世代必须排序: {seqs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 测试用 bins——与 e2e 同语义：bundled 优先，找不到就跳过（None）
     fn test_bins() -> Option<(PathBuf, PathBuf)> {
         crate::ffmpeg::locate(None).ok().map(|b| (b.ffmpeg, b.ffprobe))

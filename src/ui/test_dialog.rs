@@ -973,7 +973,7 @@ impl TestDialogState {
         });
     }
 
-    fn shutdown(&mut self) {
+    pub fn shutdown(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.src_player.stop();
         self.out_player.stop();

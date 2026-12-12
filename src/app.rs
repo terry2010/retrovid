@@ -465,6 +465,19 @@ impl AppState {
     }
 
     /// 移除任务（运行中不可移除）
+    /// 应用退出时终止进行中的转换（v0.5.4 审计五轮）——
+    /// 否则 ffmpeg 子进程成孤儿继续烧 CPU（父死不归 unix 管）
+    pub fn shutdown_conversions(&self) {
+        if self.running_job.is_some() {
+            self.cancel_flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// 是否有进行中的转换（on_exit 宽限判断用）
+    pub fn is_converting(&self) -> bool {
+        self.running_job.is_some()
+    }
+
     pub fn remove_job(&mut self, id: u64) {
         if self.queue.remove(id) {
             self.probes.remove(&id);

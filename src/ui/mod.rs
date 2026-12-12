@@ -31,6 +31,21 @@ impl eframe::App for RetroVidApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         show(ui, &mut self.state, &mut self.test_dialog);
     }
+
+    /// v0.5.4 审计五轮：退出时终止 ffmpeg 子进程——否则成孤儿继续转换
+    /// （用户以为已取消，实际后台烧 CPU 写文件到完成）
+    fn on_exit(&mut self) {
+        let converting = self.state.is_converting();
+        self.state.shutdown_conversions();
+        if let Some(dlg) = &mut self.test_dialog {
+            dlg.shutdown();
+        }
+        if converting {
+            // 宽限：worker 读循环检查 cancel 即 kill（SIGKILL 瞬死）——
+            // ffmpeg 进度输出连续，正常 <100ms 反应；给 400ms 上限保 quit 体验
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    }
 }
 
 /// 主面板组合——与 eframe 解耦，可在 kittest 中直接驱动

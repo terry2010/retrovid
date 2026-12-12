@@ -2,7 +2,7 @@ use crate::ffmpeg::command::{build_args, ConvertSpec};
 use crate::ffmpeg::probe::{self, ProbeResult};
 use crate::ffmpeg::progress::{calc_eta, calc_progress, ProgressParser};
 use crate::ffmpeg::FFmpegBins;
-use crate::input3d::{content_hint, ContentHint, Input3DFormat};
+use crate::input3d::{ContentHint, Input3DFormat};
 use crate::presets::Preset;
 use crate::queue::Job;
 use crate::subtitles::ass_generate::generate_for_job;
@@ -108,7 +108,8 @@ impl Converter {
         let pixels = &out.stdout[..w * h];
         let half_corr = horizontal_half_correlation(pixels, w, h);
         let vert_corr = vertical_half_correlation(pixels, w, h);
-        match content_hint(probe.width, probe.height, half_corr, vert_corr) {
+        let energy = texture_energy(pixels, w, h);
+        match crate::input3d::content_hint_textured(probe.width, probe.height, half_corr, vert_corr, energy) {
             ContentHint::SbsLike { half: true } => Some(Input3DFormat::SbsHalf),
             ContentHint::SbsLike { half: false } => Some(Input3DFormat::Sbs),
             ContentHint::OuLike { half: true } => Some(Input3DFormat::OuHalf),
@@ -361,6 +362,22 @@ pub fn horizontal_half_correlation(gray: &[u8], w: usize, h: usize) -> f32 {
         }
     }
     pearson(sum_x, sum_y, sum_xy, sum_x2, sum_y2, n)
+}
+
+/// 纹理能量：平均绝对水平梯度（v0.5.4——低纹理画面弃权 3D 识别用）
+pub fn texture_energy(gray: &[u8], w: usize, h: usize) -> f32 {
+    if w < 4 || h < 4 {
+        return 0.0;
+    }
+    let mut sum = 0f64;
+    let mut n = 0f64;
+    for y in (0..h).step_by(2) {
+        for x in 1..w {
+            sum += (gray[y * w + x] as f64 - gray[y * w + x - 1] as f64).abs();
+            n += 1.0;
+        }
+    }
+    if n == 0.0 { 0.0 } else { (sum / n) as f32 }
 }
 
 /// 上下半幅相关性

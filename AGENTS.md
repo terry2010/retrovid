@@ -61,3 +61,13 @@ open target/release/RetroVid.app # 实机验证打包品
 - [ ] 覆盖率整体+关键模块达标
 - [ ] `bash scripts/package_macos.sh` 成功
 - [ ] `open` 实机启动 + `--version` 报告捆绑 ffmpeg
+
+## LAN 串流缓存架构事实（v0.9.2 起）
+
+- **HLS 转码产物持久缓存在 `~/Library/Caches/retrovid-hls/`**——key=输入路径 canonical+size+mtime+设备+stereo+remux 的 hash。**改任何影响输出的参数必须 bump cache_key 里的版本号字符串**（当前 "v1"），否则旧缓存错配。
+- **完成品证据=done.flag+ENDLIST 双条件**；in-progress.flag 是抢占协议（mtime<120s=他方活跃）。转码一旦开始不杀（跑完=永久资产）；只有 failed 会话被内存驱逐。
+- **绝对不要"按规则重建"会话目录路径**——hash 不可重建，只能 `transcoder.dir_of()` 查询（分片 404 事故的教训）。
+- **VideoToolbox 的 level 全集是 1.3/3.0/3.1/3.2/4.x/5.x——没有 1.x/2.x**（Invalid argument）。PSP 必须留在 libx264。
+- vt 编码尊重 force_key_frames，分片精确 4s 已实证；vt 不支持 x264-params/SEI 注入。
+- **测试基建**：lanserver_it 的输入必须 `test_video_isolated`（pid+counter 唯一目录——跨轮缓存误命中与并行互删的解法）；http_get 有 20s 读超时；禁止 purge_cache_for 之类的跨测试核武。
+- diag 资产目录借用 retrovid-live 名字是历史残留，与缓存无关。

@@ -321,7 +321,7 @@ fn player_injects_upgrade_poll_when_live() {
     assert_eq!(st, 200);
     let text = String::from_utf8_lossy(&body);
     let parts: Vec<&str> = text.split('|').collect();
-    assert_eq!(parts.len(), 3, "livestat 三字段: {text}");
+    assert_eq!(parts.len(), 4, "livestat 四字段（含总量）: {text}");
     assert!(parts[0].parse::<u32>().is_ok(), "已产秒数字: {text}");
     assert!(parts[1] == "0" || parts[1] == "1", "done 布尔: {text}");
     srv.stop();

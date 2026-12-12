@@ -172,12 +172,13 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     // 用户拖动后 8s 内不打扰。jumpTo 全局暴露给 jump 链接：窗内秒跳窗外扩窗。
     let upgrade_js = upgrade
         .map(|u| format!(
-            "<div style=\"padding:6px 8px;background:#332;color:#fd8;font-size:12px\">\
+            "<div id=\"tcbar\" style=\"padding:6px 8px;background:#332;color:#fd8;font-size:12px\">\
              transcoding — seek bar works within produced part, grows automatically<br>\
              変換中——シークバーは生成済み部分でドラッグ可、自動で伸びます</div>\
              <script>(function(){{\
              var v=document.getElementById('v');if(!v)return;\
              var PL='{pl}';var ST='{st}';\
+             function fmtT(s){{s=Math.floor(s);var h=Math.floor(s/3600),m=Math.floor((s%3600)/60),x=s%60;var mm=(x<10?'0':'')+x;if(h>0)return h+':'+(m<10?'0':'')+m+':'+mm;return m+':'+mm;}}\
              var loadedEnd=0,lastReload=0,doneSeen=false,lastUserSeek=0;\
              v.addEventListener('loadedmetadata',function(){{if(v.duration>0)loadedEnd=v.duration;}},true);\
              v.addEventListener('seeking',function(){{lastUserSeek=Date.now();}},true);\
@@ -214,6 +215,12 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              var dn=(p[1]=='1');\
              var now=Date.now();\
              var busy=(now-lastUserSeek)<8000;\
+             var bar=document.getElementById('tcbar');\
+             if(bar&&p.length>3){{\
+             var tot=parseInt(p[3],10)||0;\
+             if(dn){{bar.style.display='none';}}\
+             else if(tot>0){{bar.innerHTML='transcoding '+fmtT(prod)+' / '+fmtT(tot)+' — bar draggable, grows automatically<br>変換中 '+fmtT(prod)+' / '+fmtT(tot)+'——シーク可、自動で伸びる';}}\
+             }}\
              if(dn&&!doneSeen){{\
              if(prod-loadedEnd<2){{doneSeen=true;}}else if(!busy){{doneSeen=true;reloadAt(v.currentTime||0);}}\
              }}else if(!dn&&!doneSeen&&prod-loadedEnd>=45&&(now-lastReload)>=45000&&!busy){{\

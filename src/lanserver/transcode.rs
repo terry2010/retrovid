@@ -192,10 +192,19 @@ impl TranscodeManager {
         // 他方活跃转码中（flag mtime 新鲜）→ 不重转，建"消费端会话"共享产物；
         // flag 老化（孤儿残骸——进程崩死）→ 视为死转码，清零重开。
         let ipf = dir.join("in-progress.flag");
+        // pid 存活验证——flag 内容是写入方的 pid。mtime 只是粗略代理，
+        // 真判据是进程活着：死亡进程的 flag 无论多新鲜都是孤儿（app 退出
+        // 立即重开场景——120s 内的误consumer化曾实证阻塞续转）
+        let ipf_owner_alive = std::fs::read_to_string(&ipf)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .map(|pid| unsafe { libc::kill(pid as i32, 0) == 0 })
+            .unwrap_or(false);
         if dir.exists() && !cache_complete(&dir)
             && let Ok(meta) = std::fs::metadata(&ipf)
             && let Ok(mtime) = meta.modified()
             && mtime.elapsed().map(|e| e < Duration::from_secs(120)).unwrap_or(false)
+            && ipf_owner_alive
         {
             let sess = std::sync::Arc::new(Mutex::new(Session {
                 dir: dir.clone(),
@@ -216,14 +225,48 @@ impl TranscodeManager {
             tracing::info!("HLS 转码他方进行中——共享产物: {}", dir.display());
             return Ok(sess);
         }
-        // 半成品（前次中断/杀掉的残骸）——ffmpeg 无法续转，清零重来
-        let _ = std::fs::remove_dir_all(&dir);
+        // 半成品（前次中断/杀掉的残骸）——断点续转（v0.9.7 根治 doom loop）：
+        // 已产分片是资产不是垃圾——旧 playlist 归档为 part，ffmpeg -ss 续点
+        // +start_number 续号重开，serve 时按代际拼接。用户测试几分钟就关的
+        // 使用模式下，长片转码从此跨会话累积推进而不是永远清零重来
+        let mut resume_at: Option<(u32, f64)> = None;
+        if dir.exists()
+            && let Ok(text) = std::fs::read_to_string(dir.join("index.m3u8"))
+        {
+            let (n, t) = parse_playlist_segs(&text);
+            if n >= 1 && t >= 1.0 {
+                let k = part_count(&dir);
+                if std::fs::rename(dir.join("index.m3u8"), dir.join(format!("index_part{k}.m3u8"))).is_ok() {
+                    // 清单外孤儿分片（写一半被杀的）按清单为准清掉
+                    if let Ok(rd) = std::fs::read_dir(&dir) {
+                        for e in rd.flatten() {
+                            let name = e.file_name().to_string_lossy().to_string();
+                            if let Some(num) = name.strip_prefix("seg").and_then(|s| s.strip_suffix(".ts")).and_then(|s| s.parse::<u32>().ok())
+                                && num >= n
+                            {
+                                let _ = std::fs::remove_file(e.path());
+                            }
+                        }
+                    }
+                    resume_at = Some((n, t));
+                    tracing::info!("HLS 断点续转: 从分片 {n}（{t:.1}s）接续 {}", dir.display());
+                }
+            }
+        }
+        if resume_at.is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
         // 抢占标记——心跳由监控线程刷新（防长转码被误判孤儿）
         let _ = std::fs::write(&ipf, format!("{}", std::process::id()));
 
         let prof = device::profile(dev);
         if remux {
+            // remux 不续转——copy 路径秒级完成无中断场景；半成品直接重切（cheap）
+            if resume_at.is_some() {
+                let _ = std::fs::remove_dir_all(&dir);
+                let _ = std::fs::create_dir_all(&dir);
+            }
             return self.spawn_remux(item, dev, input, ffmpeg, input_secs, &dir);
         }
         // 缩放：装盒等比+偶数对齐——超档才缩，小的不放大
@@ -242,9 +285,18 @@ impl TranscodeManager {
         //   PSP 固件 L2.1 标签只有 x264 能表达；小分辨率软编不贵，确定性压倒收益。
         let mut args: Vec<std::ffi::OsString> = vec![
             "-hide_banner".into(), "-nostdin".into(),
-            "-i".into(), input.into(),
-            "-map".into(), "0:v:0".into(), "-map".into(), "0:a:0?".into(),
         ];
+        // 断点续转——输入 seek 到续点（重编码下输入 seek 帧精确），
+        // 输出时间戳归零重开——分片网格自洽，接缝处首帧天然 IDR
+        if let Some((_, t)) = resume_at {
+            args.push("-ss".into());
+            args.push(format!("{t:.3}").into());
+        }
+        args.push("-i".into());
+        args.push(input.into());
+        for a in ["-map", "0:v:0", "-map", "0:a:0?"] {
+            args.push(a.into());
+        }
         if prof.use_vt {
             // level 字符串 "3.2"→vt 整数 32（×10 语义，ffmpeg help 实证 1.3=13）
             let vt_level = prof.level.replace('.', "").parse::<i32>().unwrap_or(32);
@@ -299,6 +351,11 @@ impl TranscodeManager {
             "-hls_segment_filename",
         ] {
             args.push(a.into());
+        }
+        // 续号——分片文件名/序号接续前次（断点续转的拼接锚点）
+        if let Some((n, _)) = resume_at {
+            args.push("-start_number".into());
+            args.push(n.to_string().into());
         }
         args.push(segpat.into());
         args.push(playlist.into());
@@ -642,6 +699,12 @@ impl TranscodeManager {
     /// 单会话进度查询——(done, pct)；无会话 None。
     /// 消费端会话（他方转码共享）惰性检测 done.flag——
     /// 没有监控线程的会话靠查询驱动状态翻转，否则升级按钮永暗
+    /// 输入时长探测——livestat 总量字段（扩窗进度的分母）
+    pub fn input_secs_of(&self, item: u64, dev: DeviceKind) -> Option<f64> {
+        let map = self.sessions.lock().unwrap();
+        map.get(&(item, dev))?.lock().unwrap().input_secs
+    }
+
     pub fn progress_of(&self, item: u64, dev: DeviceKind) -> Option<(bool, Option<u32>)> {
         let map = self.sessions.lock().unwrap();
         let s = map.get(&(item, dev))?;
@@ -670,11 +733,15 @@ fn drop_session(s: std::sync::Arc<Mutex<Session>>) {
     if let Some(mut c) = sg.child.take() {
         let _ = c.kill();
         let _ = c.wait();
+        // flag 尸体必须清——监控线程在 session 死后 upgrade 失败不会清，
+        // 残留新鲜 flag 会让下个会话误判"他方活跃"变纯消费者（实证 bug：
+        // 续转被抢占协议阻塞，永远等一个不存在的生产者）
+        let _ = std::fs::remove_file(sg.dir.join("in-progress.flag"));
     }
-    // 完成品目录不删——持久缓存资产（v0.9.2）；半成品（中断残骸）清掉防占位
-    if !cache_complete(&sg.dir) {
-        let _ = std::fs::remove_dir_all(&sg.dir);
-    }
+    // 半成品也不删——断点续转资产（v0.9.7）：app 退出杀掉 ffmpeg 后
+    // 已产分片留在缓存里，下次播放从续点接续而不是清零重来。
+    // 占位空间由 LRU 8GB 帽统一兜底，无需此处激进清理
+    let _ = &sg.dir;
 }
 
 fn dir_size(d: &Path) -> u64 {
@@ -708,6 +775,102 @@ pub fn cache_root() -> PathBuf {
 
 /// 缓存 key——输入身份+全部影响输出的参数的指纹。
 /// 漏任何一个参数=缓存错配事故（换了设备档却命中旧档产物）
+/// playlist 分片条目解析——(完整条目数, 累计时长秒)。
+/// 只认 EXTINF+seg 成对的完整条目——写一半被杀的尾巴不计入续点
+fn parse_playlist_segs(text: &str) -> (u32, f64) {
+    let mut n = 0u32;
+    let mut t = 0.0f64;
+    let mut pending: Option<f64> = None;
+    for line in text.lines() {
+        if let Some(x) = line.strip_prefix("#EXTINF:") {
+            pending = x.trim_end_matches(',').trim().parse().ok();
+        } else if line.starts_with("seg") {
+            n += 1;
+            t += pending.take().unwrap_or(SEG_SECS as f64);
+        }
+    }
+    (n, t)
+}
+
+/// part 归档数——断点续转的代际计数（index_part0/1/2…）
+fn part_count(dir: &Path) -> u32 {
+    std::fs::read_dir(dir)
+        .map(|rd| rd.flatten().filter(|e| {
+            e.file_name().to_string_lossy().starts_with("index_part")
+        }).count() as u32)
+        .unwrap_or(0)
+}
+
+/// 合并播放列表（v0.9.7 断点续转核心）——part 归档+当前 index 按代际拼接。
+/// 无 part 时直通当前 index（快路径）；有 part 时：
+/// 头部以当前 index 为准（最新 muxer 状态），条目按代际顺序拼接——
+/// 分片号经 -start_number 续号天然连续，ENDLIST 只认当前 index
+pub fn merged_playlist(dir: &Path) -> Option<String> {
+    let index = dir.join("index.m3u8");
+    let mut parts: Vec<(u32, PathBuf)> = std::fs::read_dir(dir).ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.strip_prefix("index_part")
+                .and_then(|s| s.strip_suffix(".m3u8"))
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(|k| (k, e.path()))
+        })
+        .collect();
+    if parts.is_empty() {
+        return std::fs::read_to_string(&index).ok();
+    }
+    parts.sort_by_key(|(k, _)| *k);
+    let cur = std::fs::read_to_string(&index).ok()?;
+    // 条目提取——EXTINF+seg 成对直通，其余全剔（含 part 里的 ENDLIST/头）
+    fn entries_of(text: &str) -> String {
+        let mut out = String::new();
+        let mut pending: Option<&str> = None;
+        for line in text.lines() {
+            if line.starts_with("#EXTINF") {
+                pending = Some(line);
+            } else if line.starts_with("seg") {
+                if let Some(e) = pending.take() {
+                    out.push_str(e);
+                    out.push('\n');
+                }
+                out.push_str(line);
+                out.push('\n');
+            } else if !line.starts_with('#') {
+                pending = None;
+            }
+        }
+        out
+    }
+    let mut entries = String::new();
+    for (_, p) in &parts {
+        if let Ok(t) = std::fs::read_to_string(p) {
+            entries.push_str(&entries_of(&t));
+        }
+    }
+    entries.push_str(&entries_of(&cur));
+    // 头部——当前 index 首条 EXTINF 之前的一切（含版本/SEQUENCE/TYPE/独立分片标签）
+    let mut out = String::new();
+    let mut in_head = true;
+    for line in cur.lines() {
+        if in_head && line.starts_with("#EXTINF") {
+            in_head = false;
+        }
+        if in_head
+            && !line.starts_with("seg")
+            && !line.starts_with("#EXT-X-ENDLIST")
+        {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str(&entries);
+    if cur.contains("#EXT-X-ENDLIST") {
+        out.push_str("#EXT-X-ENDLIST\n");
+    }
+    Some(out)
+}
+
 fn cache_key(input: &Path, dev: DeviceKind, stereo: super::StereoKind, remux: bool) -> String {
     use std::hash::{Hash, Hasher};
     let canonical = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
@@ -765,6 +928,43 @@ mod tests {
     /// 测试用 bins——与 e2e 同语义：bundled 优先，找不到就跳过（None）
     fn test_bins() -> Option<(PathBuf, PathBuf)> {
         crate::ffmpeg::locate(None).ok().map(|b| (b.ffmpeg, b.ffprobe))
+    }
+
+    #[test]
+    fn parse_playlist_segs_counts_complete_pairs() {
+        let text = "#EXTM3U\n#EXT-X-VERSION:6\n#EXTINF:4.000000,\nseg00000.ts\n#EXTINF:4.000000,\nseg00001.ts\n#EXTINF:1.500000,\nseg00002.ts\n";
+        let (n, t) = parse_playlist_segs(text);
+        assert_eq!(n, 3);
+        assert!((t - 9.5).abs() < 0.01, "累计时长: {t}");
+    }
+
+    #[test]
+    fn merged_playlist_stitches_parts_in_order() {
+        // 断点续转两代产物：part0=分片0-1，当前=分片2-3+ENDLIST——
+        // 合并必须连续编号、头部取当前、ENDLIST 收尾
+        let dir = std::env::temp_dir().join(format!("mplx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index_part0.m3u8"),
+            "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4.0,\nseg00000.ts\n#EXTINF:4.0,\nseg00001.ts\n").unwrap();
+        std::fs::write(dir.join("index.m3u8"),
+            "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4.0,\nseg00002.ts\n#EXTINF:1.5,\nseg00003.ts\n#EXT-X-ENDLIST\n").unwrap();
+        let out = merged_playlist(&dir).unwrap();
+        // 四个分片按序齐全
+        for s in ["seg00000", "seg00001", "seg00002", "seg00003"] {
+            assert!(out.contains(s), "缺 {s}: {out}");
+        }
+        // 顺序正确——part 在前当前在后
+        let p0 = out.find("seg00000").unwrap();
+        let p2 = out.find("seg00002").unwrap();
+        assert!(p0 < p2, "代际顺序: {out}");
+        assert!(out.trim_end().ends_with("#EXT-X-ENDLIST"), "ENDLIST 收尾: {out}");
+        assert_eq!(out.matches("#EXT-X-ENDLIST").count(), 1, "ENDLIST 唯一: {out}");
+        // 无 part 快路径直通
+        let dir2 = std::env::temp_dir().join(format!("mplx2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir2).unwrap();
+        std::fs::write(dir2.join("index.m3u8"), "#EXTM3U\n#EXTINF:4.0,\nseg00000.ts\n").unwrap();
+        let out2 = merged_playlist(&dir2).unwrap();
+        assert!(out2.contains("seg00000"), "直通: {out2}");
     }
 
     #[test]

@@ -271,7 +271,12 @@ async fn player_page(
     } else {
         Vec::new()
     };
-    Html(pages::player(&item.name, &src, dev, track.as_deref(), upgrade.as_ref(), stereo, &jumps)).into_response()
+    // no-store 必须显式——Html 裸响应不含缓存头，3DS 会缓存旧版本页面
+    // （扩窗引擎永远到不了设备的死里逃生路径——v0.9.6 嫌犯）
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache, no-store")],
+        pages::player(&item.name, &src, dev, track.as_deref(), upgrade.as_ref(), stereo, &jumps),
+    ).into_response()
 }
 
 /// 跳转刻度链接生成——player 页静态渲染与 /jumpbar 动态刷新的单一逻辑来源
@@ -302,7 +307,8 @@ async fn livestat(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64,
     let d = parse_dev(&dev);
     let segs = shared.transcoder.seg_count_of(id, d).unwrap_or(0);
     let done = shared.transcoder.progress_of(id, d).map(|(dn, _)| dn).unwrap_or(false);
-    let body = format!("{}|{}|{}", segs * super::transcode::SEG_SECS, if done { 1 } else { 0 }, segs);
+    let total = shared.transcoder.input_secs_of(id, d).unwrap_or(0.0) as u32;
+    let body = format!("{}|{}|{}|{}", segs * super::transcode::SEG_SECS, if done { 1 } else { 0 }, segs, total);
     (
         [(header::CONTENT_TYPE, "text/plain"), (header::CACHE_CONTROL, "no-cache, no-store")],
         body,
@@ -540,9 +546,11 @@ async fn hls_playlist(
     // 从第一分钟可拖。全设备统一：JS 死亡平台的退化代价仅是停在窗边（ended
     // 前内容无损），而 event 锁死是确定性的零收益——统一形态维护性压倒
     let fake_vod = true;
+    let merged = pl.parent().and_then(super::transcode::merged_playlist);
     if let Some(n) = params.get("seg").and_then(|s| s.parse::<u32>().ok())
         && n > 0
-        && let Some(rewritten) = rewrite_playlist_from(&pl, n)
+        && let Some(mt) = merged.as_deref()
+        && let Some(rewritten) = rewrite_playlist_text(mt, n)
     {
         let body = if fake_vod { vodify(&rewritten) } else { rewritten };
         return (
@@ -552,7 +560,8 @@ async fn hls_playlist(
         ).into_response();
     }
     if fake_vod
-        && let Ok(text) = std::fs::read_to_string(&pl)
+        && let Some(dir) = pl.parent()
+        && let Some(text) = super::transcode::merged_playlist(dir)
     {
         return (
             StatusCode::OK,
@@ -628,8 +637,8 @@ pub(crate) fn vodify(text: &str) -> String {
 /// playlist 手术——从第 N 分片起重写（pseudo-streaming 古典伎巧）：
 /// 3DS 的 live 流无 seek 能力是平台死穴，但播放器不介意 playlist 从中间开始——
 /// 服务器端重写即变相实现"跳转到任意点"，转码未完成时同样可用（v0.9.1 核心）
-pub(crate) fn rewrite_playlist_from(pl: &std::path::Path, start_seg: u32) -> Option<String> {
-    let text = std::fs::read_to_string(pl).ok()?;
+pub(crate) fn rewrite_playlist_text(text: &str, start_seg: u32) -> Option<String> {
+    let text = text.to_string();
     let mut out = String::new();
     let lines = text.lines();
     // 头部直通到 MEDIA-SEQUENCE（含），sequence 改为起点
@@ -702,7 +711,7 @@ mod tests {
         let pl = dir.join("index.m3u8");
         std::fs::write(&pl, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4.0,\nseg00000.ts\n#EXTINF:4.0,\nseg00001.ts\n#EXTINF:2.0,\nseg00002.ts\n#EXT-X-ENDLIST\n").unwrap();
         // 中段起播
-        let out = super::rewrite_playlist_from(&pl, 1).unwrap();
+        let out = super::rewrite_playlist_text(&std::fs::read_to_string(&pl).unwrap(), 1).unwrap();
         assert!(out.contains("#EXT-X-MEDIA-SEQUENCE:1"), "sequence 改写: {out}");
         assert!(!out.contains("seg00000"), "起点前剔除: {out}");
         assert!(out.contains("seg00001") && out.contains("seg00002"), "起点后保留: {out}");
@@ -710,10 +719,10 @@ mod tests {
         assert!(out.contains("#EXT-X-PLAYLIST-TYPE:VOD"), "类型标签保留: {out}");
         assert_eq!(out.matches("#EXTINF").count(), 2, "EXTINF 与分片配对: {out}");
         // 越界——全剔除但结构完整
-        let out2 = super::rewrite_playlist_from(&pl, 99).unwrap();
+        let out2 = super::rewrite_playlist_text(&std::fs::read_to_string(&pl).unwrap(), 99).unwrap();
         assert!(!out2.contains("seg0000"), "越界全剔");
         // 0=不手术
-        let out3 = super::rewrite_playlist_from(&pl, 0).unwrap();
+        let out3 = super::rewrite_playlist_text(&std::fs::read_to_string(&pl).unwrap(), 0).unwrap();
         assert!(out3.contains("seg00000"), "seg0 全保留");
     }
 

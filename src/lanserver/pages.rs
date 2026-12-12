@@ -1,0 +1,164 @@
+//! 设备索引页/播放页 HTML 生成——纯函数，零框架手写
+//!
+//! 各设备怪癖规避（docs/LAN_STREAMING.md §4.2）：
+//! - Vita：video 标签带 onclick="this.play()" 起播 hack
+//! - PSP/Tilefinch：自研布局引擎——禁 flex/grid/复杂 CSS，纯流式
+//! - 3DS：大触控目标+直链双保险（直链触发浏览器原生播放）
+//! - 全部：文件名 URL 编码 + HTML 转义（XSS/中文名双防）
+
+use super::device::DeviceKind;
+
+/// 列表条目渲染输入——决策（直发/转码）已在 http 层完成
+pub struct Row {
+    pub id: u64,
+    pub name: String,
+    /// 播放器页 URL
+    pub player_url: String,
+    /// 状态徽章文本（"转码" "HD" 等——英文机器稳定词，页面无需三语）
+    pub badge: &'static str,
+    /// 转换中进度（Some 时显示 % 替代播放链接语义）
+    pub converting_pct: Option<u8>,
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// URL 路径段编码——中文文件名刚需（percent-encode 非 ASCII/保留字符）
+pub fn urlenc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 索引页——rows 已按库顺序排好
+pub fn index(dev: DeviceKind, rows: &[Row], server_url: &str) -> String {
+    let head = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>RetroVid</title></head><body style=\"margin:8px;font-family:sans-serif;background:#111;color:#eee\">";
+    let mut body = String::new();
+    match dev {
+        DeviceKind::Psp => {
+            // Tilefinch 自研布局引擎——最朴素的流式 HTML，无 CSS 布局依赖
+            body.push_str("<b>RetroVid</b><hr>");
+            for r in rows {
+                body.push_str(&row_html(r, dev, true));
+            }
+            if rows.is_empty() {
+                body.push_str("<p>No videos yet.</p>");
+            }
+        }
+        _ => {
+            body.push_str(&format!(
+                "<h3 style=\"margin:4px 0\">RetroVid <small style=\"color:#888\">{}</small></h3>",
+                dev.label()
+            ));
+            for r in rows {
+                body.push_str(&row_html(r, dev, false));
+            }
+            if rows.is_empty() {
+                body.push_str("<p style=\"color:#888\">Drag videos into the RetroVid stream window.</p>");
+            }
+            // 手动设备入口——UA 嗅探失败的逃生门，全部设备路径平铺
+            body.push_str("<hr><div style=\"font-size:12px;color:#777\">manual: ");
+            for d in [DeviceKind::N3ds, DeviceKind::Vita, DeviceKind::Psp] {
+                body.push_str(&format!(
+                    "<a style=\"color:#69f\" href=\"{}/{}\">{}</a> ",
+                    server_url, d.key(), d.key()
+                ));
+            }
+            body.push_str("</div>");
+        }
+    }
+    format!("{head}{body}</body></html>")
+}
+
+fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
+    let name = esc(&r.name);
+    if let Some(pct) = r.converting_pct {
+        return if minimal {
+            format!("<div>&#8987; {name} ({pct}%)</div>")
+        } else {
+            format!("<div style=\"padding:10px;margin:6px 0;background:#222;border-radius:8px;color:#777\">&#8987; {name} — {pct}%</div>")
+        };
+    }
+    let url = esc(&r.player_url);
+    if minimal {
+        format!("<div><a href=\"{url}\">&#9654; {name}</a> <small>{}</small></div>", r.badge)
+    } else {
+        // 大触控目标——3DS 下屏 320px 宽/ Vita 触屏
+        format!(
+            "<a href=\"{url}\" style=\"display:block;padding:14px;margin:8px 0;background:#234;color:#9cf;\
+             border-radius:8px;text-decoration:none;font-size:18px\">&#9654; {name}\
+             <small style=\"color:#688;margin-left:8px\">{}</small></a>",
+            r.badge
+        )
+    }
+    .replace("{name}", &name)
+}
+
+/// 播放器页——video 标签+直链双保险
+/// src_is_hls: Vita/3DS 浏览器对 m3u8 的处理依赖 video 标签 src 直给
+pub fn player(name: &str, src_url: &str, dev: DeviceKind) -> String {
+    let name_e = esc(name);
+    let src = esc(src_url);
+    // Vita 起播怪癖实证规避：onclick this.play()
+    let onclick = if dev == DeviceKind::Vita { " onclick=\"this.play()\"" } else { "" };
+    let video = format!(
+        "<video controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\"></video>"
+    );
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{name_e}</title></head>\
+         <body style=\"margin:0;background:#000\">{video}\
+         <div style=\"padding:8px\"><a style=\"color:#69f\" href=\"{src}\">{name_e}</a></div>\
+         </body></html>"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: u64, name: &str) -> Row {
+        Row { id, name: name.into(), player_url: format!("/player/{id}"), badge: "HD", converting_pct: None }
+    }
+
+    #[test]
+    fn urlenc_chinese() {
+        assert_eq!(urlenc("abc-def_1.2~x"), "abc-def_1.2~x");
+        let enc = urlenc("我的电影.mp4");
+        assert!(enc.starts_with("%E6%88%91"), "中文必须编码: {enc}");
+        assert!(enc.ends_with(".mp4"));
+    }
+
+    #[test]
+    fn vita_player_has_onclick_hack() {
+        let html = player("x", "/f/1", DeviceKind::Vita);
+        assert!(html.contains("onclick=\"this.play()\""), "Vita 起播 hack 必须在");
+        let html2 = player("x", "/f/1", DeviceKind::Psp);
+        assert!(!html2.contains("onclick"), "其他设备不画蛇添足");
+    }
+
+    #[test]
+    fn psp_index_is_minimal() {
+        let html = index(DeviceKind::Psp, &[row(1, "a<b>\"’")], "http://x");
+        assert!(!html.contains("flex") && !html.contains("grid"), "PSP 页禁现代布局");
+        assert!(html.contains("a&lt;b&gt;"), "HTML 转义必须生效");
+    }
+
+    #[test]
+    fn converting_row_shows_progress() {
+        let mut r = row(1, "film");
+        r.converting_pct = Some(42);
+        let html = index(DeviceKind::N3ds, &[r], "http://x");
+        assert!(html.contains("42%"), "转换中进度应显示");
+        assert!(!html.contains("&#9654;"), "转换中不显示播放按钮");
+    }
+}

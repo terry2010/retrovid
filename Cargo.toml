@@ -1,6 +1,6 @@
 [package]
 name = "retrovid"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 description = "One-click video converter for Nintendo 3DS (3D SBS), PSP and PS Vita, with bundled ffmpeg, hardcoded subtitles and batch queue"
 repository = "https://github.com/terry2010/retrovid"
@@ -11,6 +11,7 @@ categories = ["multimedia::video", "multimedia::encoding", "gui"]
 
 [dependencies]
 anyhow = "1.0.105"
+axum = "0.8"
 chardetng = "1.0.0"
 eframe = "0.38.0"
 egui = "0.38.0"
@@ -18,13 +19,17 @@ egui-phosphor = "0.15.0"
 encoding_rs = "0.8.44"
 ffmpeg-sidecar = "2.7.1"
 libc = "0.2.172"
+qrcode = "0.14"
 rfd = "0.18.0"
 rodio = "0.23.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sys-locale = "0.3.2"
 thiserror = "2.0.21"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
 toml = "1.2.3"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 

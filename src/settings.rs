@@ -20,6 +20,9 @@ pub struct Settings {
     pub language: String,          // auto | en | zh | ja
     #[serde(default = "default_theme")]
     pub theme: String,             // dark | light
+    /// LAN 串流端口（v0.8）——固定短端口掌机手输友好
+    #[serde(default = "default_lan_port")]
+    pub lan_port: u16,
     /// 用户自定义字幕样式预设（命名保存）
     #[serde(default)]
     pub custom_subtitle_styles: Vec<SubtitleStylePreset>,
@@ -34,6 +37,7 @@ impl Default for Settings {
             ffmpeg_custom_path: String::new(),
             language: "auto".into(),
             theme: default_theme(),
+            lan_port: default_lan_port(),
             custom_subtitle_styles: Vec::new(),
         }
     }
@@ -41,6 +45,10 @@ impl Default for Settings {
 
 fn default_theme() -> String {
     "dark".to_string()
+}
+
+fn default_lan_port() -> u16 {
+    8741
 }
 
 pub fn default_output_dir() -> PathBuf {

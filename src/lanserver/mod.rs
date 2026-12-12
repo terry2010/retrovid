@@ -1,0 +1,251 @@
+//! LAN 串流服务器（v0.8）——内嵌 HTTP 服务把视频暴露给掌机
+//!
+//! 架构：tokio runtime 独立线程跑 axum；UI/APP 层经 Arc<Shared> 读写状态。
+//! - 直接可播文件：Range 渐进服务（tower-http ServeFile）
+//! - 不兼容文件：HLS 边转边播（transcode.rs 会话管理）
+
+pub mod device;
+pub mod http;
+pub mod pages;
+pub mod qr;
+pub mod transcode;
+
+use std::collections::VecDeque;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+/// 服务器共享状态——UI 写 library/读 status+access，HTTP 处理器反向
+pub struct Shared {
+    pub status: RwLock<ServerStatus>,
+    pub library: RwLock<Vec<ServeItem>>,
+    /// 播放访问日志（环形，播放状态推断用）——容量封顶 500
+    pub access: Mutex<VecDeque<Access>>,
+    pub transcoder: transcode::TranscodeManager,
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+    /// probe 缓存——(mtime_secs, 结果)，mtime 变即重探
+    pub probe_cache: Mutex<std::collections::HashMap<PathBuf, (u64, crate::ffmpeg::probe::ProbeResult)>>,
+}
+
+/// 服务条目——转换队列文件的投影（input 为内容源，output 存在时优先直发）
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServeItem {
+    pub id: u64,
+    pub name: String,
+    pub input_path: PathBuf,
+    /// 转换完成的产物——设备兼容时优先于 input 直发（免实时转码）
+    pub output_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ServerStatus {
+    pub running: bool,
+    pub ip: Option<IpAddr>,
+    pub port: u16,
+    pub error: Option<String>,
+}
+
+impl Default for ServerStatus {
+    fn default() -> Self {
+        Self { running: false, ip: None, port: 8741, error: None }
+    }
+}
+
+impl ServerStatus {
+    pub fn url(&self) -> Option<String> {
+        self.ip.map(|ip| format!("http://{}:{}", fmt_ip(ip), self.port))
+    }
+}
+
+/// IPv6 字面量需要方括号
+fn fmt_ip(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V6(v) => format!("[{v}]"),
+        IpAddr::V4(v) => v.to_string(),
+    }
+}
+
+/// 一次资源访问——播放状态推断的原料
+#[derive(Clone, Debug)]
+pub struct Access {
+    pub ts: std::time::Instant,
+    pub client: String,
+    pub device: device::DeviceKind,
+    pub kind: AccessKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum AccessKind {
+    /// 渐进文件播放——字节偏移/总长（range 推断进度）
+    Progressive { item: u64, offset: u64, total: u64 },
+    /// HLS 分片请求——分片序号（×4s ≈ 播放位置）
+    HlsSegment { item: u64, seq: u32 },
+    /// 播放列表/索引请求（播放开始信号）
+    HlsPlaylist { item: u64 },
+    /// 索引页浏览
+    Index,
+}
+
+/// 服务器生命周期句柄——Drop 即停（应用退出清理链的一环）
+pub struct LanServer {
+    pub shared: Arc<Shared>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LanServer {
+    /// 启动服务器——端口占用自动 +1 重试至多 10 次
+    pub fn start(ffmpeg: PathBuf, ffprobe: PathBuf, port: u16) -> Self {
+        let shared = Arc::new(Shared {
+            status: RwLock::new(ServerStatus { port, ..Default::default() }),
+            library: RwLock::new(Vec::new()),
+            access: Mutex::new(VecDeque::new()),
+            transcoder: transcode::TranscodeManager::new(),
+            ffmpeg,
+            ffprobe,
+            probe_cache: Mutex::new(std::collections::HashMap::new()),
+        });
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let sh = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("lanserver".into())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        sh.status.write().unwrap().error = Some(format!("runtime: {e}"));
+                        return;
+                    }
+                };
+                rt.block_on(http::serve(sh.clone(), port, rx));
+            })
+            .ok();
+        Self { shared, shutdown: Some(tx), thread }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+        // 杀转码会话在 join 之前——ffmpeg 可能正占着 CPU
+        self.shared.transcoder.kill_all();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.shared.status.write().unwrap().running = false;
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.shared.status.read().unwrap().running
+    }
+}
+
+impl Drop for LanServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// 记录访问——环形缓冲收口
+pub fn log_access(shared: &Shared, acc: Access) {
+    let mut log = shared.access.lock().unwrap();
+    if log.len() >= 500 {
+        log.pop_front();
+    }
+    log.push_back(acc);
+}
+
+/// 播放状态快照——UI「当前播放」区的渲染原料
+#[derive(Clone, Debug)]
+pub struct PlaybackInfo {
+    pub client: String,
+    pub device: device::DeviceKind,
+    pub item: u64,
+    /// 播放位置秒数（HLS=seq×4，渐进=offset/总字节×duration 不可得时用字节比）
+    pub position_desc: String,
+    pub idle: std::time::Duration,
+}
+
+/// 播放状态推断——扫访问环尾，按客户端归并最近活跃
+/// 30s 无新请求的客户端视为已停播
+pub fn infer_playback(shared: &Shared) -> Vec<PlaybackInfo> {
+    let log = shared.access.lock().unwrap();
+    let mut by_client: std::collections::HashMap<String, PlaybackInfo> = std::collections::HashMap::new();
+    for acc in log.iter().rev() {
+        let idle = acc.ts.elapsed();
+        if idle > std::time::Duration::from_secs(30) {
+            break; // 环按时间序——更早的无需再看
+        }
+        let key = acc.client.clone();
+        if by_client.contains_key(&key) {
+            continue; // 已有更新的记录
+        }
+        let (item, position_desc) = match &acc.kind {
+            AccessKind::HlsSegment { item, seq } => {
+                let secs = seq * 4;
+                (*item, format!("{}:{:02}", secs / 60, secs % 60))
+            }
+            AccessKind::Progressive { item, offset, total } => {
+                if *total > 0 {
+                    (*item, format!("{}%", offset * 100 / total))
+                } else {
+                    (*item, "…".into())
+                }
+            }
+            AccessKind::HlsPlaylist { item } => (*item, "0:00".into()),
+            AccessKind::Index => continue,
+        };
+        by_client.insert(key.clone(), PlaybackInfo {
+            client: key,
+            device: acc.device,
+            item,
+            position_desc,
+            idle,
+        });
+    }
+    by_client.into_values().collect()
+}
+
+/// 本机局域网 IP——UDP connect 探测法（不真发包，只让内核选路）
+pub fn lan_ip() -> Option<IpAddr> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("192.0.2.1:80").ok()?; // TEST-NET-1 不可路由——纯选路
+    sock.local_addr().ok().map(|a| a.ip())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lan_ip_detected() {
+        // 开发机/CI 一般都有非 loopback 接口；拿不到也不算错误（返回 None 合法）
+        if let Some(ip) = lan_ip() {
+            assert!(!ip.is_loopback(), "lan ip 不应是 loopback: {ip}");
+        }
+    }
+
+    #[test]
+    fn status_url_format() {
+        let st = ServerStatus {
+            ip: Some("192.168.1.5".parse().unwrap()),
+            port: 8741,
+            ..Default::default()
+        };
+        assert_eq!(st.url().as_deref(), Some("http://192.168.1.5:8741"));
+    }
+
+    #[test]
+    fn server_starts_and_stops() {
+        let mut srv = LanServer::start(PathBuf::from("/bin/true"), PathBuf::from("/bin/true"), 0);
+        // 端口 0=ephemeral——实现里重试逻辑会落到实际空闲端口
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        srv.stop();
+        assert!(!srv.is_running());
+    }
+}

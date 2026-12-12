@@ -493,6 +493,9 @@ pub mod icons {
     pub const FAILED: &str = ph::X_CIRCLE;
     pub const WARN: &str = ph::WARNING_CIRCLE;
     pub const FILE_VIDEO: &str = ph::FILE_VIDEO;
+    pub const BROADCAST: &str = ph::BROADCAST;
+    pub const COPY: &str = ph::COPY;
+    pub const DEVICES: &str = ph::DEVICES;
     pub const LAYOUT: &str = ph::ARROWS_VERTICAL;
     pub const LANGUAGE: &str = ph::TRANSLATE;
     pub const SAVING: &str = ph::CLOUD_ARROW_DOWN;

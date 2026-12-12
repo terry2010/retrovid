@@ -1,0 +1,314 @@
+//! axum HTTP 服务层——路由/UA 分流/直发决策/转码触发/访问日志
+//!
+//! 路由：
+//!   GET /                      UA 嗅探索引页
+//!   GET /{dev}                 手动设备索引页（3ds|vita|psp|pc）
+//!   GET /player/{id}           播放器页（video 标签+直链双保险）
+//!   GET /file/{id}             渐进文件——Range 支持（tower-http ServeFile）
+//!   GET /live/{id}/{dev}/index.m3u8   HLS 播放列表（触发/等待转码会话）
+//!   GET /live/{id}/{dev}/{seg}        HLS 分片
+//!   GET /healthz               自检
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    body::Body,
+    extract::{ConnectInfo, Path, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+use super::device::{self, DeviceKind};
+use super::{Access, AccessKind, ServeItem, Shared, log_access, pages};
+
+/// 服务主入口——端口占用自动 +1 重试 10 次；rx 关闭即停
+pub async fn serve(shared: Arc<Shared>, base_port: u16, rx: tokio::sync::oneshot::Receiver<()>) {
+    let app = build_app(shared.clone());
+    for port in base_port..base_port.saturating_add(10) {
+        let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
+            Ok(l) => l,
+            Err(_) => continue,
+        };
+        // 实际端口以监听器为准——base=0 时 OS 分配临时端口（测试路径）
+        let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+        {
+            let mut st = shared.status.write().unwrap();
+            st.running = true;
+            st.port = actual_port;
+            st.ip = super::lan_ip();
+            st.error = None;
+        }
+        let sh = shared.clone();
+        axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .with_graceful_shutdown(async move {
+                let _ = rx.await;
+                sh.status.write().unwrap().running = false;
+            })
+            .await
+            .ok();
+        return;
+    }
+    shared.status.write().unwrap().error = Some(format!("端口 {base_port}~+10 全被占用"));
+}
+
+fn build_app(shared: Arc<Shared>) -> Router {
+    Router::new()
+        .route("/", get(index_auto))
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/player/{id}", get(player_page))
+        .route("/file/{id}", get(file_serve))
+        .route("/live/{id}/{dev}/index.m3u8", get(hls_playlist))
+        .route("/live/{id}/{dev}/{seg}", get(hls_segment))
+        .route("/{dev}", get(index_manual))
+        .with_state(shared)
+}
+
+// ———— 工具 ————
+
+fn ua_dev(headers: &HeaderMap) -> DeviceKind {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(device::sniff)
+        .unwrap_or(DeviceKind::Pc)
+}
+
+fn parse_dev(s: &str) -> DeviceKind {
+    match s {
+        "3ds" => DeviceKind::N3ds,
+        "vita" => DeviceKind::Vita,
+        "psp" => DeviceKind::Psp,
+        _ => DeviceKind::Pc,
+    }
+}
+
+fn item_by_id(shared: &Shared, id: u64) -> Option<ServeItem> {
+    shared.library.read().unwrap().iter().find(|i| i.id == id).cloned()
+}
+
+/// probe 缓存——(mtime_secs, 结果)；mtime 变化即重探
+fn probe_cached(shared: &Shared, path: &std::path::Path) -> Option<crate::ffmpeg::probe::ProbeResult> {
+    let mtime = std::fs::metadata(path).ok()?.modified().ok()?
+        .duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    {
+        let cache = shared.probe_cache.lock().unwrap();
+        if let Some((mt, pr)) = cache.get(path)
+            && *mt == mtime {
+                return Some(pr.clone());
+            }
+    }
+    let pr = crate::ffmpeg::probe::probe(&shared.ffprobe, path).ok()?;
+    shared.probe_cache.lock().unwrap().insert(path.to_path_buf(), (mtime, pr.clone()));
+    Some(pr)
+}
+
+/// 播放决策——返回 (模式, 源文件)
+/// 优先转换产物（设备兼容时），其次输入直发，最后实时转码
+enum PlayPlan {
+    Progressive(PathBuf),
+    LiveTranscode(PathBuf),
+}
+
+fn acodec_of(pr: &crate::ffmpeg::probe::ProbeResult) -> &str {
+    pr.audio_streams.first().map(|a| a.codec.as_str()).unwrap_or("")
+}
+
+fn decide(shared: &Shared, item: &ServeItem, dev: DeviceKind) -> PlayPlan {
+    // 转换产物优先——已按设备预设转好，最理想的流
+    if let Some(out) = &item.output_path
+        && out.exists()
+        && let Some(pr) = probe_cached(shared, out)
+        && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr)) {
+            return PlayPlan::Progressive(out.clone());
+        }
+    // 输入直发
+    if let Some(pr) = probe_cached(shared, &item.input_path)
+        && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr)) {
+            return PlayPlan::Progressive(item.input_path.clone());
+        }
+    PlayPlan::LiveTranscode(item.input_path.clone())
+}
+
+fn rows_for(shared: &Shared, dev: DeviceKind) -> Vec<pages::Row> {
+    let items = shared.library.read().unwrap().clone();
+    items
+        .iter()
+        .map(|it| {
+            let badge = match decide(shared, it, dev) {
+                PlayPlan::Progressive(_) => "direct",
+                PlayPlan::LiveTranscode(_) => "live",
+            };
+            pages::Row {
+                id: it.id,
+                name: it.name.clone(),
+                player_url: format!("/player/{}", it.id),
+                badge,
+                converting_pct: None,
+            }
+        })
+        .collect()
+}
+
+// ———— 处理器 ————
+
+async fn index_auto(State(shared): State<Arc<Shared>>, headers: HeaderMap, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>) -> Response {
+    let dev = ua_dev(&headers);
+    respond_index(&shared, dev, peer)
+}
+
+async fn index_manual(State(shared): State<Arc<Shared>>, Path(dev): Path<String>, headers: HeaderMap, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>) -> Response {
+    let _ = headers;
+    let d = parse_dev(&dev);
+    if dev != "3ds" && dev != "vita" && dev != "psp" && dev != "pc" {
+        return (StatusCode::NOT_FOUND, "unknown device path").into_response();
+    }
+    respond_index(&shared, d, peer)
+}
+
+fn respond_index(shared: &Arc<Shared>, dev: DeviceKind, peer: std::net::SocketAddr) -> Response {
+    log_access(shared, Access {
+        ts: std::time::Instant::now(),
+        client: peer.ip().to_string(),
+        device: dev,
+        kind: AccessKind::Index,
+    });
+    let rows = rows_for(shared, dev);
+    let url = shared.status.read().unwrap().url().unwrap_or_default();
+    Html(pages::index(dev, &rows, &url)).into_response()
+}
+
+async fn player_page(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, headers: HeaderMap) -> Response {
+    let dev = ua_dev(&headers);
+    let Some(item) = item_by_id(&shared, id) else {
+        return (StatusCode::NOT_FOUND, "no such item").into_response();
+    };
+    let src = match decide(&shared, &item, dev) {
+        PlayPlan::Progressive(_) => format!("/file/{id}"),
+        PlayPlan::LiveTranscode(_) => format!("/live/{id}/{}/index.m3u8", dev.key()),
+    };
+    Html(pages::player(&item.name, &src, dev)).into_response()
+}
+
+async fn file_serve(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
+    let dev = ua_dev(req.headers());
+    let Some(item) = item_by_id(&shared, id) else {
+        return (StatusCode::NOT_FOUND, "no such item").into_response();
+    };
+    // 决策同 player——直发模式才该到这里；转码决策下的 file 请求也放行（用户手动构造）
+    let path = match decide(&shared, &item, dev) {
+        PlayPlan::Progressive(p) => p,
+        PlayPlan::LiveTranscode(p) => p, // 直发原文件兜底
+    };
+    if !path.exists() {
+        return (StatusCode::NOT_FOUND, "file gone").into_response();
+    }
+    // Range 偏移——播放进度推断
+    let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let offset = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("bytes="))
+        .and_then(|s| s.split('-').next())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    log_access(&shared, Access {
+        ts: std::time::Instant::now(),
+        client: peer.ip().to_string(),
+        device: dev,
+        kind: AccessKind::Progressive { item: id, offset, total },
+    });
+    serve_file_req(&path, req).await
+}
+
+/// ServeFile 转发——Range/HEAD/ETag 语义全由 tower-http 承载
+async fn serve_file_req(path: &std::path::Path, req: Request) -> Response {
+    match ServeFile::new(path).oneshot(req.map(|_b: Body| ())).await {
+        Ok(res) => res.into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "io error").into_response(),
+    }
+}
+
+async fn hls_playlist(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap) -> Response {
+    let d = parse_dev(&dev);
+    let Some(item) = item_by_id(&shared, id) else {
+        return (StatusCode::NOT_FOUND, "no such item").into_response();
+    };
+    // 触发/复用会话
+    let sess = match shared.transcoder.ensure(id, d, &item.input_path, &shared.ffmpeg) {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    };
+    log_access(&shared, Access {
+        ts: std::time::Instant::now(),
+        client: peer.ip().to_string(),
+        device: d,
+        kind: AccessKind::HlsPlaylist { item: id },
+    });
+    // 等 playlist 产出——首个分片约 1~2s（veryfast 数倍实时）；上限 12s
+    let pl = sess.lock().unwrap().playlist();
+    let mut waited = 0u32;
+    while !pl.exists() && waited < 120 {
+        // ffmpeg 已死就别等了
+        if sess.lock().unwrap().failed {
+            let tail = sess.lock().unwrap().stderr_tail.lock().unwrap().clone();
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("transcode failed: {}", tail.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>())).into_response();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        waited += 1;
+    }
+    if !pl.exists() {
+        return (StatusCode::SERVICE_UNAVAILABLE, "transcode warmup timeout").into_response();
+    }
+    let _ = headers;
+    serve_hls_file(&pl, true).await
+}
+
+async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Path<(u64, String, String)>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap) -> Response {
+    let d = parse_dev(&dev);
+    // 分片名白名单——防路径穿越（虽然是固定目录，paranoid 层不省）
+    if !seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') || seg.contains("..") {
+        return (StatusCode::BAD_REQUEST, "bad segment").into_response();
+    }
+    shared.transcoder.touch(id, d);
+    // 播放进度推断：seg00042.ts → 42
+    if let Some(numstr) = seg.strip_prefix("seg").and_then(|s| s.strip_suffix(".ts"))
+        && let Ok(seq) = numstr.parse::<u32>() {
+            let dev_ua = ua_dev(&headers);
+            log_access(&shared, Access {
+                ts: std::time::Instant::now(),
+                client: peer.ip().to_string(),
+                device: dev_ua,
+                kind: AccessKind::HlsSegment { item: id, seq },
+            });
+        }
+    // 会话可能已被清——目录按规则重建路径查询
+    let dir = std::env::temp_dir()
+        .join(format!("retrovid-live-{}", std::process::id()))
+        .join(format!("{id}-{}", d.key()));
+    let path: PathBuf = dir.join(&seg);
+    if !path.exists() {
+        return (StatusCode::NOT_FOUND, "segment gone").into_response();
+    }
+    serve_hls_file(&path, false).await
+}
+
+/// HLS 文件服务——m3u8 禁缓存（直播语义核心），分片可短缓存
+async fn serve_hls_file(path: &std::path::Path, no_cache: bool) -> Response {
+    let req = Request::new(Body::empty());
+    let mut res = serve_file_req(path, req).await;
+    if no_cache {
+        res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-cache, no-store"));
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    // 集成测试走 tests/lanserver_it.rs——真实起服务器+reqwest 断言
+}

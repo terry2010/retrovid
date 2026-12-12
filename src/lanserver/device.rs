@@ -1,0 +1,139 @@
+//! 设备嗅探与设备能力档——UA 子串匹配（4 族，无依赖）
+
+/// 设备类别——决定索引页形态与转码档
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceKind {
+    /// Nintendo 3DS 全系（New 才能浏览器播放；老的输网址也无害）
+    N3ds,
+    /// PS Vita 浏览器（NetStream 等 homebrew 直取文件 URL，不经索引页）
+    Vita,
+    /// PSP Tilefinch 浏览器
+    Psp,
+    /// 桌面/未知——全功能页
+    Pc,
+}
+
+impl DeviceKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::N3ds => "3ds",
+            Self::Vita => "vita",
+            Self::Psp => "psp",
+            Self::Pc => "pc",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::N3ds => "3DS",
+            Self::Vita => "PS Vita",
+            Self::Psp => "PSP",
+            Self::Pc => "PC",
+        }
+    }
+}
+
+/// UA 嗅探——宁缺毋滥：拿不准归 Pc（全功能页含手动入口，不会错伤）
+pub fn sniff(ua: &str) -> DeviceKind {
+    let ua = ua.to_ascii_lowercase();
+    if ua.contains("tilefinch") {
+        return DeviceKind::Psp;
+    }
+    if ua.contains("playstation vita") || ua.contains("psvita") {
+        return DeviceKind::Vita;
+    }
+    if ua.contains("nintendo 3ds") {
+        return DeviceKind::N3ds;
+    }
+    DeviceKind::Pc
+}
+
+/// 设备转码档——HLS 边转边播的编码参数
+/// 约束来源见 docs/LAN_STREAMING.md §1（PSP 固件解码≤3ref/无B帧金字塔等硬约束）
+pub struct DeviceProfile {
+    pub max_w: u32,
+    pub max_h: u32,
+    pub vprofile: &'static str,
+    pub level: &'static str,
+    /// x264 私有参数——PSP 的 ref/bpyramid 保险在这里
+    pub x264_params: &'static str,
+    pub audio_bitrate: &'static str,
+    pub crf: u8,
+}
+
+pub fn profile(dev: DeviceKind) -> DeviceProfile {
+    match dev {
+        // PSP 固件解码器：Baseline/Main、≤3 参考帧、禁 B 帧金字塔、AAC-LC
+        // baseline 在 x264 中自动无 B 帧——显式声明防默认漂移
+        DeviceKind::Psp => DeviceProfile {
+            max_w: 480, max_h: 272,
+            vprofile: "baseline", level: "2.1",
+            x264_params: "ref=3:bframes=0",
+            audio_bitrate: "96k", crf: 23,
+        },
+        // New 3DS 浏览器：H.264 上限 854×480@L3.2，HLS 支持实证
+        DeviceKind::N3ds => DeviceProfile {
+            max_w: 854, max_h: 480,
+            vprofile: "main", level: "3.2",
+            x264_params: "ref=3",
+            audio_bitrate: "128k", crf: 23,
+        },
+        // Vita 浏览器封顶 L3.1——960×544=2040MB 在 L3.1 预算内（3600）
+        DeviceKind::Vita => DeviceProfile {
+            max_w: 960, max_h: 544,
+            vprofile: "high", level: "3.1",
+            x264_params: "",
+            audio_bitrate: "128k", crf: 22,
+        },
+        // 桌面/未知——通用 720p 档
+        DeviceKind::Pc => DeviceProfile {
+            max_w: 1280, max_h: 720,
+            vprofile: "high", level: "4.0",
+            x264_params: "",
+            audio_bitrate: "128k", crf: 21,
+        },
+    }
+}
+
+/// 直发兼容性判定——probe 摘要比对设备包线
+/// 返回 true = 可不走转码直接渐进服务
+pub fn direct_play_ok(dev: DeviceKind, container: &str, vcodec: &str, w: u32, h: u32, acodec: &str) -> bool {
+    let vok = vcodec == "h264";
+    let aok = matches!(acodec, "aac" | "mp3" | "");
+    let prof = profile(dev);
+    let size_ok = w <= prof.max_w && h <= prof.max_h;
+    match dev {
+        // 浏览器系只认 mp4/mov 渐进（mkv 浏览器 <video> 放不了）
+        DeviceKind::N3ds | DeviceKind::Vita | DeviceKind::Psp | DeviceKind::Pc => {
+            let cok = matches!(container, c if c.contains("mp4") || c.contains("mov"));
+            // PSP 额外约束 profile——probe 拿不到 profile 细节时保守转码
+            vok && aok && cok && size_ok
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sniff_matrix() {
+        assert_eq!(sniff("Mozilla/5.0 (Nintendo 3DS; U; ; en) Version/1.7552"), DeviceKind::N3ds);
+        assert_eq!(sniff("Mozilla/5.0 (PlayStation Vita 3.61) AppleWebKit/537.73"), DeviceKind::Vita);
+        assert_eq!(sniff("Tilefinch/0.1.10 (PSP)"), DeviceKind::Psp);
+        assert_eq!(sniff("Mozilla/5.0 (Macintosh; Intel Mac OS X)"), DeviceKind::Pc);
+        assert_eq!(sniff(""), DeviceKind::Pc);
+    }
+
+    #[test]
+    fn direct_play_logic() {
+        // mp4+h264+aac 小分辨率——全设备直发
+        assert!(direct_play_ok(DeviceKind::Psp, "mov,mp4,m4a", "h264", 480, 272, "aac"));
+        // mkv 容器——浏览器系拒绝（走转码）
+        assert!(!direct_play_ok(DeviceKind::Vita, "matroska,webm", "h264", 960, 544, "aac"));
+        // hevc——全部转码
+        assert!(!direct_play_ok(DeviceKind::N3ds, "mov,mp4,m4a", "hevc", 854, 480, "aac"));
+        // 超分辨率——转码
+        assert!(!direct_play_ok(DeviceKind::Psp, "mov,mp4,m4a", "h264", 1280, 720, "aac"));
+    }
+}

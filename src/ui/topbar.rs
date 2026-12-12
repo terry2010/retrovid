@@ -57,6 +57,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         if ui.button(icon_text(icons::SETTINGS, t!(lang, "Settings"))).clicked() {
                             state.show_settings = !state.show_settings;
                         }
+                        // 串流（v0.8——right_to_left 中后加=在设置左）——运行中态 accent 高亮
+                        let streaming = state.lan_server.as_ref().is_some_and(|s| s.is_running());
+                        let lbl = icon_text(icons::BROADCAST, t!(lang, "Stream"));
+                        let btn = if streaming {
+                            egui::Button::new(egui::RichText::new(lbl).color(colors::accent()))
+                        } else {
+                            egui::Button::new(lbl)
+                        };
+                        if ui.add(btn).clicked() {
+                            state.show_stream_window = !state.show_stream_window;
+                            // 首开自动起服务器——用户核心诉求是看内容不是管理生命周期
+                            if state.show_stream_window && state.lan_server.is_none() {
+                                state.toggle_lan_server();
+                            }
+                        }
                     });
                 });
             });

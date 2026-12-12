@@ -1,6 +1,7 @@
 pub mod app;
 pub mod ffmpeg;
 pub mod i18n;
+pub mod lanserver;
 pub mod input3d;
 pub mod presets;
 pub mod preview;

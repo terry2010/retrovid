@@ -70,6 +70,11 @@ pub struct AppState {
     /// 详情面板字幕下拉框列出供任意任务选用（#3）
     pub external_subtitles: Vec<PathBuf>,
     pub show_test_dialog: Option<u64>, // 测试弹窗打开的 job id
+    /// LAN 串流服务器（v0.8）——None=未启动；Drop 自动停（退出清理链）
+    pub lan_server: Option<crate::lanserver::LanServer>,
+    pub show_stream_window: bool,
+    /// QR 纹理缓存——(url, texture)，url 变即重建
+    pub stream_qr: Option<(String, egui::TextureHandle)>,
 
     task_tx: Sender<ConversionTask>,
     event_rx: Receiver<JobEvent>,
@@ -155,6 +160,9 @@ impl AppState {
             pending_subtitles: std::collections::VecDeque::new(),
             external_subtitles: Vec::new(),
             show_test_dialog: None,
+            lan_server: None,
+            show_stream_window: false,
+            stream_qr: None,
             task_tx,
             event_rx,
             cancel_flag,
@@ -252,6 +260,54 @@ impl AppState {
             }
         // 4. 无目标——入 pending 队列
         self.pending_subtitles.push_back(sub);
+    }
+
+    // ——— LAN 串流（v0.8）———
+
+    /// 开/关串流服务器——ffmpeg 路径缺失时报日志不启动
+    pub fn toggle_lan_server(&mut self) {
+        if self.lan_server.is_some() {
+            self.lan_server = None; // Drop 自动停
+            self.log("[lan] server stopped");
+            return;
+        }
+        let Some(bins) = &self.bins else {
+            self.log("[lan] ffmpeg unavailable, cannot start server");
+            return;
+        };
+        let srv = crate::lanserver::LanServer::start(bins.ffmpeg.clone(), bins.ffprobe.clone(), self.settings.lan_port);
+        self.lan_server = Some(srv);
+        self.sync_stream_library();
+        self.log("[lan] server starting");
+    }
+
+    /// 队列→服务库投影同步——输入为内容源，完成产物优先直发
+    /// 每帧调用成本低（N 小+写锁无争用问题）
+    pub fn sync_stream_library(&mut self) {
+        let Some(srv) = &self.lan_server else { return };
+        let items: Vec<crate::lanserver::ServeItem> = self
+            .queue
+            .jobs
+            .iter()
+            .filter(|j| !j.is_demo())
+            .map(|j| {
+                let output = if matches!(j.status, crate::queue::JobStatus::Done) {
+                    j.output_path.clone().filter(|p| p.exists())
+                } else {
+                    None
+                };
+                crate::lanserver::ServeItem {
+                    id: j.id,
+                    name: j.input.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| j.input.display().to_string()),
+                    input_path: j.input.clone(),
+                    output_path: output,
+                }
+            })
+            .collect();
+        let mut lib = srv.shared.library.write().unwrap();
+        if *lib != items {
+            *lib = items;
+        }
     }
 
     /// 添加文件入队：probe + 3D 自动识别。返回成功添加数

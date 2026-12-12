@@ -27,6 +27,29 @@ pub struct Session {
     pub failed: bool,
     child: Option<Child>,
     pub stderr_tail: std::sync::Arc<Mutex<String>>,
+    /// 输入时长（probe 一次缓存）——进度估算分母；probe 失败为 None（降级不显示百分比）
+    pub input_secs: Option<f64>,
+}
+
+impl Session {
+    /// 转码进度 0-100——数已产分片×4s/时长；完成=100
+    /// 无法估算（时长未知）返回 None
+    pub fn progress_pct(&self) -> Option<u32> {
+        if self.done {
+            return Some(100);
+        }
+        let total = self.input_secs?;
+        if total <= 0.0 {
+            return None;
+        }
+        let segs = std::fs::read_dir(&self.dir)
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("seg"))
+            .count() as f64;
+        let pct = (segs * SEG_SECS as f64 / total * 100.0).min(99.0);
+        Some(pct as u32)
+    }
 }
 
 impl Session {
@@ -69,6 +92,9 @@ pub struct TranscodeManager {
     sessions: Mutex<SessionMap>,
 }
 
+/// 会话快照——(键, done, failed, elapsed, progress_pct)
+pub type SessionSnapshot = ((u64, DeviceKind), bool, bool, Duration, Option<u32>);
+
 impl Default for TranscodeManager {
     fn default() -> Self {
         Self::new()
@@ -97,6 +123,7 @@ impl TranscodeManager {
         input: &Path,
         ffmpeg: &Path,
         stereo: super::StereoKind,
+        input_secs: Option<f64>,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
         // 快路径：已存在
         {
@@ -127,7 +154,9 @@ impl TranscodeManager {
             "-i".into(), input.into(),
             "-map".into(), "0:v:0".into(), "-map".into(), "0:a:0?".into(),
             "-c:v".into(), "libx264".into(),
-            "-preset".into(), "veryfast".into(),
+            // superfast 而非 veryfast——边转边播的瓶颈是就绪等待时间（v0.8.4 真机实证：
+            // 2.5h 1080p 片 veryfast 需 15-30 分钟），240p 小屏上画质差异不可见而速度差 1.5-2x
+            "-preset".into(), "superfast".into(),
             "-profile:v".into(), prof.vprofile.into(),
             "-level".into(), prof.level.into(),
             "-crf".into(), prof.crf.to_string().into(),
@@ -208,6 +237,7 @@ impl TranscodeManager {
             failed: false,
             child: Some(child),
             stderr_tail,
+            input_secs,
         }));
 
         // 监控线程——wait 标记 done/failed
@@ -305,15 +335,25 @@ impl TranscodeManager {
     }
 
     /// 会话状态快照（UI 显示用）
-    pub fn snapshot(&self) -> Vec<((u64, DeviceKind), bool, bool, Duration)> {
+    /// 单会话进度查询——(done, pct)；无会话 None
+    pub fn progress_of(&self, item: u64, dev: DeviceKind) -> Option<(bool, Option<u32>)> {
+        let map = self.sessions.lock().unwrap();
+        let s = map.get(&(item, dev))?;
+        let sg = s.lock().unwrap();
+        Some((sg.done, sg.progress_pct()))
+    }
+
+    /// (键, done, failed, elapsed, progress_pct)——pct 供索引页/player 页状态可见性
+    pub fn snapshot(&self) -> Vec<SessionSnapshot> {
         let map = self.sessions.lock().unwrap();
         map.iter()
             .map(|(k, s)| {
                 let sg = s.lock().unwrap();
-                (*k, sg.done, sg.failed, sg.started.elapsed())
+                (*k, sg.done, sg.failed, sg.started.elapsed(), sg.progress_pct())
             })
             .collect()
     }
+
 }
 
 fn drop_session(s: std::sync::Arc<Mutex<Session>>) {
@@ -355,7 +395,7 @@ mod tests {
     #[test]
     fn ensure_requires_existing_input() {
         let m = TranscodeManager::new();
-        let r = m.ensure(1, DeviceKind::Psp, Path::new("/nonexistent/x.mp4"), Path::new("/bin/true"), crate::lanserver::StereoKind::None);
+        let r = m.ensure(1, DeviceKind::Psp, Path::new("/nonexistent/x.mp4"), Path::new("/bin/true"), crate::lanserver::StereoKind::None, None);
         assert!(r.is_err());
     }
 
@@ -369,7 +409,7 @@ mod tests {
             return; // 资产不在则跳过（e2e 会先生成）
         }
         let m = TranscodeManager::new();
-        let sess = m.ensure(999, DeviceKind::Psp, &input, &ff, crate::lanserver::StereoKind::None).expect("会话创建");
+        let sess = m.ensure(999, DeviceKind::Psp, &input, &ff, crate::lanserver::StereoKind::None, None).expect("会话创建");
         // 等 playlist 出现——veryfast 下数秒内
         let pl = sess.lock().unwrap().playlist();
         let mut waited = 0;

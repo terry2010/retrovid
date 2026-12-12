@@ -82,23 +82,31 @@ pub fn index(dev: DeviceKind, rows: &[Row], server_url: &str) -> String {
 
 fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
     let name = esc(&r.name);
-    if let Some(pct) = r.converting_pct {
-        return if minimal {
-            format!("<div>&#8987; {name} ({pct}%)</div>")
-        } else {
-            format!("<div style=\"padding:10px;margin:6px 0;background:#222;border-radius:8px;color:#777\">&#8987; {name} — {pct}%</div>")
-        };
-    }
     let url = esc(&r.player_url);
+    // 边转边播语义（v0.8.5 修复）：live 转码 pct 是附加状态不是禁播标记——
+    // 行必须保持可点（转码中恰恰是可播的），pct 作徽标后缀
+    let badge = match (r.badge, r.converting_pct) {
+        ("live", Some(pct)) => format!("live {pct}%"),
+        ("ready", _) => "ready✓seek".to_string(),
+        (b, _) => b.to_string(),
+    };
+    // 队列转换中（未曾转码会话的原始语义）保留禁播分支：badge 空+pct=纯转换占位
+    if r.badge.is_empty()
+        && let Some(pct) = r.converting_pct {
+            return if minimal {
+                format!("<div>&#8987; {name} ({pct}%)</div>")
+            } else {
+                format!("<div style=\"padding:10px;margin:6px 0;background:#222;border-radius:8px;color:#777\">&#8987; {name} — {pct}%</div>")
+            };
+        }
     if minimal {
-        format!("<div><a href=\"{url}\">&#9654; {name}</a> <small>{}</small></div>", r.badge)
+        format!("<div><a href=\"{url}\">&#9654; {name}</a> <small>{badge}</small></div>")
     } else {
         // 大触控目标——3DS 下屏 320px 宽/ Vita 触屏
         format!(
             "<a href=\"{url}\" style=\"display:block;padding:14px;margin:8px 0;background:#234;color:#9cf;\
              border-radius:8px;text-decoration:none;font-size:18px\">&#9654; {name}\
-             <small style=\"color:#688;margin-left:8px\">{}</small></a>",
-            r.badge
+             <small style=\"color:#688;margin-left:8px\">{badge}</small></a>"
         )
     }
     .replace("{name}", &name)
@@ -140,7 +148,9 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     // ES5 语法兼容 WebKit 536（3DS）；位置恢复依赖 seek 能力本身，失败退化从头播
     let upgrade_js = upgrade
         .map(|u| format!(
-            "<div id=\"upg\" style=\"display:none;padding:6px 8px;background:#232;color:#afa;font-size:12px\">\
+            "<div style=\"padding:6px 8px;background:#332;color:#fd8;font-size:12px\">\
+             转码中——进度暂不可拖；完成后自动升级 / transcoding — seeking unlocked automatically when ready</div>\
+            <div id=\"upg\" style=\"display:none;padding:6px 8px;background:#232;color:#afa;font-size:12px\">\
              已升级：进度可拖动 / Upgraded — seeking now available</div>\
              <script>(function(){{\
              var vid=document.getElementById('v'),done=false;\
@@ -210,10 +220,29 @@ mod tests {
 
     #[test]
     fn converting_row_shows_progress() {
+        // 新语义（v0.8.5）：badge 空+pct=队列转换占位——禁播无播放按钮
         let mut r = row(1, "film");
+        r.badge = "";
         r.converting_pct = Some(42);
         let html = index(DeviceKind::N3ds, &[r], "http://x");
         assert!(html.contains("42%"), "转换中进度应显示");
         assert!(!html.contains("&#9654;"), "转换中不显示播放按钮");
+    }
+
+    #[test]
+    fn live_row_stays_tappable_with_pct() {
+        // 边转边播语义：live+pct 行必须可点（转码中恰恰是可播的），pct 作徽标后缀
+        let mut r = row(1, "film");
+        r.badge = "live";
+        r.converting_pct = Some(42);
+        let html = index(DeviceKind::N3ds, &[r], "http://x");
+        assert!(html.contains("live 42%"), "live pct 徽标: {html}");
+        assert!(html.contains("&#9654;"), "live 行必须可播——禁播放按钮=边转边播死亡");
+        // ready 终态——seek 承诺一眼可见
+        let mut r2 = row(2, "film");
+        r2.badge = "ready";
+        r2.converting_pct = Some(100);
+        let html2 = index(DeviceKind::N3ds, &[r2], "http://x");
+        assert!(html2.contains("ready✓seek"), "ready 徽标: {html2}");
     }
 }

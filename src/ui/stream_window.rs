@@ -158,7 +158,7 @@ fn diag_section(ui: &mut egui::Ui, state: &mut AppState, lang: crate::i18n::Lang
             lanserver::AccessKind::Diag(m) => Some(m.clone()),
             _ => None,
         })
-        .take(12)
+        .take(50)
         .collect();
     if msgs.is_empty() {
         crate::ui::theme::dim_text(ui, t!(lang, "3DS: open /diag to run tests"));
@@ -189,8 +189,8 @@ fn files_section(ui: &mut egui::Ui, state: &mut AppState, lang: crate::i18n::Lan
             ui.label(egui::RichText::new(icon_text(icons::FILE_VIDEO, "")).size(metrics::FONT_BODY));
             ui.label(egui::RichText::new(&it.name).size(metrics::FONT_BODY));
             // 转码会话状态标记
-            let live = sessions.iter().find(|((id, _), _, _, _)| *id == it.id);
-            if let Some((_, done, failed, _elapsed)) = live {
+            let live = sessions.iter().find(|((id, _), _, _, _, _)| *id == it.id);
+            if let Some((_, done, failed, _elapsed, _pct)) = live {
                 let (txt, col) = if *failed {
                     (t!(lang, "live failed"), colors::danger())
                 } else if *done {

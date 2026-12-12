@@ -161,16 +161,24 @@ fn rows_for(shared: &Shared, dev: DeviceKind) -> Vec<pages::Row> {
     items
         .iter()
         .map(|it| {
-            let badge = match decide(shared, it, dev) {
-                PlayPlan::Progressive(_) => "direct",
-                PlayPlan::LiveTranscode(_) => "live",
+            let (badge, pct): (&'static str, Option<u8>) = match decide(shared, it, dev) {
+                PlayPlan::Progressive(_) => ("direct", None),
+                PlayPlan::LiveTranscode(_) => {
+                    // 转码状态可见性——v0.8.4 诊断实证：vod 就绪前 live 不可拖是协议本质，
+                    // 用户不知情才会报告"无法拖动"——就绪状态必须一眼可见
+                    match shared.transcoder.progress_of(it.id, dev) {
+                        Some((true, _)) => ("ready", Some(100u8)),
+                        Some((false, p)) => ("live", p.map(|v| v as u8)),
+                        None => ("live", None),
+                    }
+                }
             };
             pages::Row {
                 id: it.id,
                 name: it.name.clone(),
                 player_url: format!("/player/{}", it.id),
                 badge,
-                converting_pct: None,
+                converting_pct: pct,
             }
         })
         .collect()
@@ -396,7 +404,8 @@ async fn hls_playlist(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(
         PlayPlan::LiveTranscode(p) => p,
         PlayPlan::Progressive(_) => item.input_path.clone(),
     };
-    let sess = match shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, item.stereo) {
+    let input_secs = probe_cached(&shared, &tc_input).map(|pr| pr.duration_secs);
+    let sess = match shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, item.stereo, input_secs) {
         Ok(s) => s,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };

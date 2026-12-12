@@ -94,20 +94,34 @@ pub fn page() -> String {
 <script>
 (function(){
 var n=0,res=[];
+// 信标队列化——3DS 的 HTTPC 层并发 XHR 会丢（v0.8.4 实证 preseek 判决字丢失），
+// 串行化+完成后再发下一条，牺牲速度换证据完整性
+var queue=[],sending=false;
+function pump(){
+  if(sending||queue.length==0)return;
+  sending=true;
+  var m=queue.shift();
+  try{
+    var x=new XMLHttpRequest();
+    x.open('GET','/diag/log?n='+(n++)+'&m='+encodeURIComponent(m),true);
+    x.onreadystatechange=function(){
+      if(x.readyState==4){sending=false;pump();}
+    };
+    x.send(null);
+    // 超时自救——卡死 3s 强制解锁（丢一条好过全灭）
+    setTimeout(function(){if(sending){sending=false;pump();}},3000);
+  }catch(e){sending=false;}
+}
 function log(m){
   res.push(m);
   var el=document.getElementById('res');
   el.innerHTML=res.join('<br>');
-  try{
-    var x=new XMLHttpRequest();
-    x.open('GET','/diag/log?n='+(n++)+'&m='+encodeURIComponent(m),true);
-    x.send(null);
-  }catch(e){}
+  queue.push(m);
+  pump();
 }
 function beat(tag){
-  var x=new XMLHttpRequest();
-  x.open('GET','/diag/log?n='+(n++)+'&m=beat-'+tag+'-'+(n),true);
-  x.send(null);
+  queue.push('beat-'+tag+'-'+(n));
+  pump();
 }
 // 基线心跳×3——未播放状态 JS/XHR 活性
 beat('base');setTimeout(function(){beat('base');},800);setTimeout(function(){beat('base');},1600);

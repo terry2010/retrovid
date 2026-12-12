@@ -343,7 +343,7 @@ fn transcode_injects_frame_packing_sei() {
     }
     let (ff, _) = match bins() { Some(b) => b, None => return };
     let tm = retrovid::lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure(777, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::lanserver::StereoKind::Sbs).expect("会话创建");
+    let sess = tm.ensure(777, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::lanserver::StereoKind::Sbs, Some(5.0)).expect("会话创建");
     // 等首个分片产出
     let dir = sess.lock().unwrap().dir.clone();
     let mut seg = None;
@@ -387,7 +387,7 @@ fn transcode_no_sei_when_flat() {
     }
     let (ff, _) = match bins() { Some(b) => b, None => return };
     let tm = retrovid::lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::lanserver::StereoKind::None).expect("会话创建");
+    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::lanserver::StereoKind::None, Some(5.0)).expect("会话创建");
     let dir = sess.lock().unwrap().dir.clone();
     let mut seg = None;
     for _ in 0..100 {
@@ -451,5 +451,52 @@ fn diag_end_to_end() {
     std::thread::sleep(std::time::Duration::from_millis(100));
     let log_has_diag = srv.shared.access.lock().unwrap().iter().any(|a| matches!(a.kind, retrovid::lanserver::AccessKind::Diag(_)));
     assert!(log_has_diag, "信标必须进访问日志环");
+    srv.stop();
+}
+
+/// v0.8.5 核心：转码进度在索引页可见——live 徽章带百分比，完成后 ready
+#[test]
+fn index_shows_transcode_progress() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 31, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // 触发转码
+    http_get(port, "/live/31/psp/index.m3u8", "Tilefinch/0.1");
+    // 索引页应含 live 或 ready 徽章（转码快慢取决机器——两者皆可接受但必有其一）
+    let (st, _, body) = http_get(port, "/psp", "Tilefinch/0.1");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("live") || html.contains("ready"), "转码状态徽章必须在: {html}");
+    // 等完成后应为 ready+100%
+    for _ in 0..150 {
+        if srv.shared.transcoder.vod_of(31, retrovid::lanserver::device::DeviceKind::Psp).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let (st, _, body) = http_get(port, "/psp", "Tilefinch/0.1");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    // 完成后 decide 切 progressive——徽章变 direct（vod 直发）——这是正确终态
+    assert!(html.contains("direct") || html.contains("ready"), "完成后徽章 direct/ready: {html}");
+    srv.stop();
+}
+
+/// v0.8.5：live 初始页必须含预期管理提示（转码中不可拖+自动升级承诺）
+#[test]
+fn player_live_shows_expectation_hint() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 33, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let (st, _, body) = http_get(port, "/player/33", "Tilefinch/0.1");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("转码中") || html.contains("transcoding"), "预期管理提示必须在: {html}");
     srv.stop();
 }

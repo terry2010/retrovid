@@ -529,12 +529,18 @@ impl TestDialogState {
         // 自绘：egui::Slider 轨道在浅色下近乎隐形（用户误以为不等宽）——轨道/填充/手柄全显式绘制
         let mut pos = self.play_pos(duration);
         let dur = duration.max(1.0);
-        let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(size.x, 20.0), egui::Sense::click_and_drag());
+        let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(size.x, 26.0), egui::Sense::click_and_drag());
         self.src_bar_hover = resp.hovered(); // #6
+        // v0.6 方向5：悬停/拖动时换抓手光标——可拖拽性示能
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if ui.is_rect_visible(rect) {
             let painter = ui.painter_at(rect);
             let track_y = rect.center().y;
-            let track_h = 4.0;
+            // v0.6：轨道 4→6px、悬停再加粗——细线难抓的修复
+            let active = resp.hovered() || resp.dragged();
+            let track_h = if active { 7.0 } else { 5.5 };
             let track_rect = egui::Rect::from_min_size(
                 egui::pos2(rect.left(), track_y - track_h / 2.0),
                 egui::vec2(rect.width(), track_h),
@@ -549,9 +555,10 @@ impl TestDialogState {
             }
             // 手柄
             let hx = rect.left() + rect.width() * frac;
-            let handle_r = if resp.hovered() || resp.dragged() { 6.0 } else { 5.0 };
+            // v0.6：手柄 5/6→7/8.5——核心控件必须有抓取存在感
+            let handle_r = if resp.hovered() || resp.dragged() { 8.5 } else { 7.0 };
             painter.circle_filled(egui::pos2(hx, track_y), handle_r, colors::accent());
-            painter.circle_stroke(egui::pos2(hx, track_y), handle_r, egui::Stroke::new(1.0, colors::bg_panel()));
+            painter.circle_stroke(egui::pos2(hx, track_y), handle_r, egui::Stroke::new(1.5, colors::bg_panel()));
         }
         // 交互：点击跳转+拖拽——位置从 x 坐标换算
         if resp.drag_started() {
@@ -606,11 +613,31 @@ impl TestDialogState {
                     if !compact {
                         ui.label(egui::RichText::new(format!("{:.0}%", self.volume * 100.0)).size(metrics::FONT_SMALL).color(colors::text_dim()));
                     }
-                    let mut vol = self.volume;
-                    if ui.add_sized([slider_w, 18.0], egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false)).changed() {
-                        self.volume = vol;
-                        self.src_player.set_volume(vol);
-                        self.out_player.set_volume(vol);
+                    // v0.6 方向5：stock Slider 白圆点比例失调——自绘迷你滑杆
+                    let (vrect, vresp) = ui.allocate_exact_size(egui::vec2(slider_w, 18.0), egui::Sense::click_and_drag());
+                    if vresp.hovered() || vresp.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if (vresp.clicked() || vresp.dragged())
+                        && let Some(p) = vresp.interact_pointer_pos() {
+                            self.volume = ((p.x - vrect.left()) / vrect.width().max(1.0)).clamp(0.0, 1.0);
+                            self.src_player.set_volume(self.volume);
+                            self.out_player.set_volume(self.volume);
+                        }
+                    if ui.is_rect_visible(vrect) {
+                        let painter = ui.painter_at(vrect);
+                        let ty = vrect.center().y;
+                        let th = 4.0;
+                        let track = egui::Rect::from_min_size(egui::pos2(vrect.left(), ty - th / 2.0), egui::vec2(vrect.width(), th));
+                        painter.rect_filled(track, 2.0, colors::progress_track());
+                        let frac = self.volume.clamp(0.0, 1.0);
+                        if frac > 0.0 {
+                            painter.rect_filled(egui::Rect::from_min_size(track.min, egui::vec2(track.width() * frac, th)), 2.0, colors::accent().gamma_multiply(0.85));
+                        }
+                        let hx = vrect.left() + vrect.width() * frac;
+                        let hr = if vresp.hovered() || vresp.dragged() { 6.0 } else { 5.0 };
+                        painter.circle_filled(egui::pos2(hx, ty), hr, colors::accent().gamma_multiply(0.85));
+                        painter.circle_stroke(egui::pos2(hx, ty), hr, egui::Stroke::new(1.0, colors::bg_panel()));
                     }
                     ui.label(egui::RichText::new(icons::AUDIO).size(metrics::FONT_SMALL).color(colors::text_dim()));
                 });
@@ -817,16 +844,20 @@ impl TestDialogState {
     fn show_range_controls(&mut self, ui: &mut egui::Ui, state: &AppState) {
         ui.horizontal(|ui| {
             dim_text(ui, t!(state.lang(), "Duration").replace(" {}", "")+":");
-            for &preset in &[3.0, 5.0, 10.0, 30.0] {
+            // v0.6 方向5：分段控件——选中态明确（accent 描边+亮底），不再是几乎不可见的文字高亮
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let presets: [(f64, &str); 4] = [(3.0, "3s"), (5.0, "5s"), (10.0, "10s"), (30.0, "30s")];
+            for (i, (preset, label)) in presets.iter().enumerate() {
                 let selected = !self.custom_duration && (self.duration_secs - preset).abs() < 0.01;
-                if ui.selectable_label(selected, format!("{}s", preset as u32)).clicked() {
-                    self.duration_secs = preset;
+                if segment_button(ui, label, selected, i, 5).clicked() {
+                    self.duration_secs = *preset;
                     self.custom_duration = false;
                 }
             }
-            if ui.selectable_label(self.custom_duration, t!(state.lang(), "Custom")).clicked() {
+            if segment_button(ui, t!(state.lang(), "Custom"), self.custom_duration, 4, 5).clicked() {
                 self.custom_duration = true;
             }
+            ui.spacing_mut().item_spacing.x = 6.0;
             if self.custom_duration {
                 ui.add(egui::DragValue::new(&mut self.duration_secs).range(1.0..=120.0).suffix("s"));
             }
@@ -989,5 +1020,34 @@ impl Drop for TestDialogState {
 
 /// 预览区小节标题（原片/成品）
 fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(metrics::FONT_SMALL).color(colors::text_dim()).strong());
+    // v0.6 方向5：分区头加重——字号上调+间距呼吸
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(text).size(metrics::FONT_BODY).color(colors::text()).strong());
+    ui.add_space(1.0);
+}
+
+/// 分段按钮（v0.6）——segmented 单元素版：时长选择器的明确选中态
+fn segment_button(ui: &mut egui::Ui, label: &str, selected: bool, index: usize, total: usize) -> egui::Response {
+    let r = metrics::ROUNDING_BTN;
+    let rounding = egui::CornerRadius {
+        nw: if index == 0 { r } else { 0 },
+        sw: if index == 0 { r } else { 0 },
+        ne: if index == total - 1 { r } else { 0 },
+        se: if index == total - 1 { r } else { 0 },
+    };
+    let (fill, stroke, text_color) = if selected {
+        (colors::surface_hover(), egui::Stroke::new(1.0, colors::accent()), colors::text())
+    } else {
+        (colors::surface().gamma_multiply(0.6), egui::Stroke::new(1.0, colors::border()), colors::text_dim())
+    };
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(rounding)
+        .inner_margin(egui::Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(label).size(metrics::FONT_SMALL).color(text_color));
+        })
+        .response
+        .interact(egui::Sense::click())
 }

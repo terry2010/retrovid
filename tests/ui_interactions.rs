@@ -119,7 +119,8 @@ fn queue_job_card_and_select() {
     harness.run_steps(3);
     assert_exists!(harness, "TestVideos");
     assert_exists!(harness, "第二个影片");
-    assert_exists!(harness, "2 task(s)");
+    // v0.6：面板内重复计数已删（状态栏摘要承载）——断言其不再出现
+    assert_eq!(harness.query_all_by_label_contains("task(s)").count(), 0, "重复计数应按设计移除");
 }
 
 #[test]

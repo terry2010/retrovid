@@ -60,12 +60,13 @@ pub struct Palette {
 impl Palette {
     pub fn dark() -> Self {
         Self {
-            bg_deep: Color32::from_rgb(15, 16, 19),
-            bg_panel: Color32::from_rgb(24, 26, 31),
-            surface: Color32::from_rgb(40, 44, 51),
-            surface_hover: Color32::from_rgb(52, 57, 66),
-            surface_active: Color32::from_rgb(58, 64, 74),
-            border: Color32::from_rgb(52, 56, 65),
+            // v0.6 视觉重构：分层 delta 拉开——原 delta 9/16 几乎不可辨
+            bg_deep: Color32::from_rgb(11, 12, 15),
+            bg_panel: Color32::from_rgb(23, 25, 30),
+            surface: Color32::from_rgb(46, 51, 60),
+            surface_hover: Color32::from_rgb(58, 64, 75),
+            surface_active: Color32::from_rgb(66, 73, 85),
+            border: Color32::from_rgb(58, 63, 73),
             text: Color32::from_rgb(232, 233, 236),
             text_dim: Color32::from_rgb(176, 180, 189),
             text_faint: Color32::from_rgb(130, 135, 144),
@@ -82,7 +83,8 @@ impl Palette {
     /// 浅色主题——专业工具风（参考 Linear/Xcode 浅色：近白底+深字+降饱和强调色保证对比度）
     pub fn light() -> Self {
         Self {
-            bg_deep: Color32::from_rgb(233, 235, 239),
+            // v0.6：浅色同步拉开——bg_deep 再暗一点点出层次
+            bg_deep: Color32::from_rgb(224, 227, 232),
             bg_panel: Color32::from_rgb(246, 247, 249),
             surface: Color32::from_rgb(255, 255, 255),
             surface_hover: Color32::from_rgb(238, 241, 245),
@@ -330,6 +332,21 @@ pub fn hairline(ui: &mut egui::Ui) {
 }
 
 /// 说明性弱文字
+/// accent 淡色底（v0.6）——选中态/强调 badge 的柔和 accent 存在
+pub fn accent_dim() -> Color32 {
+    colors::accent().gamma_multiply(0.16)
+}
+
+/// 数字等宽文本（v0.6）——尺寸/时长/分辨率等关键数据的视觉分量
+pub fn mono_text(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
+    ui.label(
+        egui::RichText::new(text.into())
+            .family(egui::FontFamily::Monospace)
+            .size(metrics::FONT_SMALL + 0.5)
+            .color(colors::text()),
+    )
+}
+
 pub fn dim_text(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.label(egui::RichText::new(text.into()).size(metrics::FONT_SMALL).color(colors::text_dim()));
 }

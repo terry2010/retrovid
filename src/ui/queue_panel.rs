@@ -2,7 +2,7 @@ use crate::app::{human_duration, human_size, AppState};
 use crate::ffmpeg::command::estimate_output_size;
 use crate::queue::JobStatus;
 use crate::t;
-use crate::ui::theme::{card_frame, colors, dim_text, icon_text, icons, info_text, metrics, primary_button_enabled, semibold, status_badge};
+use crate::ui::theme::{card_frame, colors, dim_text, icon_text, icons, metrics, primary_button_enabled, semibold, status_badge};
 
 /// 中央队列面板
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
@@ -117,7 +117,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                         human_size(estimate_output_size(preset, p.duration_secs))
                                     })
                                 }).unwrap_or_else(|| "?".into());
-                                info_text(ui, format!("{size_text} → ~{est}"));
+                                // v0.6：转换尺寸故事用等宽数字——关键数据的视觉分量
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    crate::ui::theme::mono_text(ui, &size_text);
+                                    ui.label(egui::RichText::new("→").size(metrics::FONT_SMALL).color(colors::accent()));
+                                    crate::ui::theme::mono_text(ui, format!("~{est}"));
+                                });
                             }).response;
                             passive = Some(icon_resp.union(info_resp));
 
@@ -131,7 +137,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                     let ids = state.registry.ids();
                                     let cur = job.preset_id.clone();
                                     egui::ComboBox::from_id_salt(("preset", id))
-                                        .selected_text(state.registry.get(&cur).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(cur.clone()))
+                                        .width(150.0)
+                                        .selected_text(egui::RichText::new(state.registry.get(&cur).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(cur.clone())).size(metrics::FONT_SMALL).color(colors::text_dim()))
                                         .show_ui(ui, |ui| {
                                             for pid in ids {
                                                 let name = state.registry.get(&pid).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(pid.clone());
@@ -150,11 +157,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         // 进度条
                         let tail = if job.status == JobStatus::Running {
                             let eta = job.eta_secs.map(|e| crate::i18n::trf(lang, "ETA {}", &[&human_duration(e as f64)])).unwrap_or_default();
+                            // v0.6 方向6：进度加厚+全宽——转换中的状态感是卡片的主角
                             Some(ui.add(
                                 egui::ProgressBar::new(job.progress)
-                                    .desired_height(18.0)
-                                    .corner_radius(5)
-                                    .text(format!("{:.0}%{eta}", job.progress * 100.0))
+                                    .desired_height(22.0)
+                                    .desired_width(ui.available_width())
+                                    .corner_radius(6)
+                                    .text(egui::RichText::new(format!("{:.0}%{eta}", job.progress * 100.0)).size(metrics::FONT_SMALL).strong())
                                     .animate(true)
                                     .fill(colors::progress()),
                             ))
@@ -182,6 +191,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             });
 
+            // v0.6 方向1：队列非空但剩余空间充足时，底部拖放水印消灭黑色虚空
+            if !state.queue.jobs.is_empty() {
+                let avail = ui.available_size();
+                if avail.y > 130.0 {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(avail.x.min(640.0), (avail.y - 20.0).min(200.0)), egui::Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    let dash_color = colors::border().gamma_multiply(0.85);
+                    paint_dashed_rounded_rect(&painter, rect, egui::CornerRadius::same(10), dash_color);
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        crate::i18n::tr(state.lang(), "Drop more files here"),
+                        egui::FontId::proportional(metrics::FONT_BODY),
+                        colors::text_faint().gamma_multiply(0.7),
+                    );
+                }
+            }
             if let Some(id) = clicked_job {
                 state.selected = Some(id);
             }
@@ -203,9 +229,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 if ui.button(icon_text(icons::TRASH, t!(lang, "Clear Finished"))).clicked() {
                     state.clear_finished();
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    dim_text(ui, crate::i18n::trf(lang, "{} task(s) · {} done", &[&state.queue.jobs.len(), &state.queue.finished_count()]));
-                });
+                // v0.6：删除重复计数——状态栏摘要更全（含待转数+运行中文名）
             });
         });
 }

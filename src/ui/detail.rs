@@ -38,6 +38,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
 
             ui.label(semibold(t!(lang, "Details"), metrics::FONT_HEADING));
             ui.add_space(metrics::SPACE_XS);
+            show_hero_summary(ui, state, id, &job, probe.as_ref(), lang);
+            ui.add_space(metrics::SPACE_XS);
 
             // 内容区：滚动区限高+剩余空间填充——按钮真正钉在底部（#12）
             let btn_h = 108.0; // 两排按钮+分隔线+间距的真实占用
@@ -85,6 +87,60 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
 }
 
 // ——— 输入区（#13）：图标行+紧凑两行，点击展开完整信息 ———
+/// 英雄转换摘要卡（v0.6 视觉重构）——转换故事的视觉锚点：
+/// 输入格式/尺寸 → 输出预设/分辨率，一行读懂"这个文件会变成什么"
+fn show_hero_summary(ui: &mut egui::Ui, state: &AppState, id: u64, job: &crate::queue::Job, probe: Option<&crate::ffmpeg::probe::ProbeResult>, lang: crate::i18n::Lang) {
+    let _ = id;
+    let in_desc = probe.map(|p| format!("{}×{}", p.width, p.height)).unwrap_or_else(|| "?".into());
+    let in_size = probe.map(|p| human_size(p.size_bytes)).unwrap_or_else(|| "?".into());
+    let preset = state.registry.get(&job.preset_id);
+    let preset_name = preset.map(|p| crate::i18n::localized_preset_name(lang, &p.meta.name)).unwrap_or_else(|| job.preset_id.clone());
+    let (out_dims, container) = preset.map(|p| {
+        let dims = if p.video.width == 0 || p.video.height == 0 {
+            probe.map(|pr| format!("{}×{}", pr.width, pr.height)).unwrap_or_else(|| t!(lang, "source size").to_string())
+        } else {
+            format!("{}×{}", p.video.width, p.video.height)
+        };
+        (dims, p.container.extension.to_uppercase())
+    }).unwrap_or_else(|| ("?".into(), "?".into()));
+    let est = probe.and_then(|p| preset.map(|pr| human_size(estimate_output_size(pr, p.duration_secs)))).unwrap_or_else(|| "?".into());
+    // 输入 3D 格式标签（Auto 时显示识别结果）
+    let input_fmt = match job.input3d {
+        Input3DFormat::Auto => job.detected3d.map(|d| crate::i18n::tr(lang, d.label()).to_string()),
+        f => Some(crate::i18n::tr(lang, f.label()).to_string()),
+    };
+
+    egui::Frame::NONE
+        .fill(crate::ui::theme::accent_dim())
+        .corner_radius(metrics::ROUNDING_CARD)
+        .inner_margin(egui::Margin::symmetric(metrics::SPACE_MD as i8, metrics::SPACE_SM as i8 + 2))
+        .stroke(egui::Stroke::new(1.0, colors::accent().gamma_multiply(0.35)))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // 第一行：输入规格 → 输出规格（大字半粗）
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(egui::RichText::new(&in_desc).family(egui::FontFamily::Monospace).size(metrics::FONT_BODY).color(colors::text()).strong());
+                if let Some(f) = &input_fmt {
+                    ui.label(egui::RichText::new(f).size(metrics::FONT_SMALL).color(colors::text_dim()));
+                }
+                ui.label(egui::RichText::new("→").size(metrics::FONT_BODY).color(colors::accent()).strong());
+                ui.label(egui::RichText::new(&out_dims).family(egui::FontFamily::Monospace).size(metrics::FONT_BODY).color(colors::text()).strong());
+                ui.label(egui::RichText::new(&container).size(metrics::FONT_SMALL).color(colors::text_dim()));
+            });
+            ui.add_space(2.0);
+            // 第二行：尺寸变化+预设（等宽数字给视觉分量）
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(egui::RichText::new(&in_size).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text_dim()));
+                ui.label(egui::RichText::new("→").size(metrics::FONT_SMALL).color(colors::accent()));
+                ui.label(egui::RichText::new(format!("~{est}")).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text()).strong());
+                ui.label(egui::RichText::new("·").color(colors::text_faint()));
+                ui.label(egui::RichText::new(preset_name).size(metrics::FONT_SMALL).color(colors::text_dim()));
+            });
+        });
+}
+
 fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe: Option<&crate::ffmpeg::probe::ProbeResult>, lang: crate::i18n::Lang) {
     let is_open = expanded(ui, id, "input");
     let mut toggled = false;
@@ -301,14 +357,16 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
         trf(lang, "Auto (→{})", &[&crate::i18n::tr(lang, resolved.label())])
     };
     // 单行：输入格式 → 输出格式（v0.4.9 回退——用户澄清要的是**弹层**加长而非控件加宽）
+    // v0.6：两行垂直布局——半宽 130px 下长格式名必裁切（截图实证），
+    // 可读性优先于行数；每行=小标签+全宽下拉。弹层保持 420 一屏尽览
+    let dd_w = (ui.available_width() - 108.0).max(120.0);
     ui.horizontal(|ui| {
         section_icon(ui, "3D");
         ui.spacing_mut().item_spacing.x = 4.0;
-        let half_w = (ui.available_width() - 30.0) / 2.0;
+        // 固定宽度标签列——两行下拉左缘对齐
+        ui.allocate_ui(egui::vec2(44.0, 20.0), |ui| { dim_text(ui, t!(lang, "Input:")); });
         egui::ComboBox::from_id_salt("input3d")
-            .width(half_w)
-            // 弹层高度：默认 combo_height 只有几项高，15 项格式看不到底
-            // （用户曾因此以为交错格式缺失）——加长到一屏尽览
+            .width(dd_w)
             .height(420.0)
             .selected_text(if cur3d == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, cur3d.label()).to_string() })
             .show_ui(ui, |ui| {
@@ -320,9 +378,14 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
                         }
                 }
             });
-        dim_text(ui, "→");
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        // 隐形占位与 3D badge 同宽——下拉左缘对齐（v0.6）
+        ui.allocate_ui(egui::vec2(30.0, 20.0), |_ui| {});
+        ui.allocate_ui(egui::vec2(44.0, 20.0), |ui| { dim_text(ui, t!(lang, "Output:")); });
         egui::ComboBox::from_id_salt("output3d")
-            .width(half_w)
+            .width(dd_w)
             .height(420.0)
             .selected_text(if out_cur == Output3DFormat::Auto { out_auto_label.clone() } else { crate::i18n::tr(lang, out_cur.label()).to_string() })
             .show_ui(ui, |ui| {

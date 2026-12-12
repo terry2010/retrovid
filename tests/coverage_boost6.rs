@@ -234,8 +234,11 @@ fn detail_all_presets_render() {
         harness.run_steps(2);
         // 紧凑布局：Container 在输出区展开态——点击摘要行（含 ~ 预估大小）展开
         {
-            let mut nodes = harness.query_all_by_label_contains("~");
-            if let Some(n) = nodes.next() { n.click(); }
+            // v0.6：hero 摘要卡也有 ~ 文本（纯展示）——逐个点遍，文本节点点击无害 no-op，
+            // 命中输出区折叠摘要行时才真正展开
+            let nodes: Vec<_> = harness.query_all_by_label_contains("~").collect();
+            for n in nodes { n.click(); }
+            harness.run_steps(1);
         }
         harness.run_steps(2);
         assert!(harness.query_all_by_label_contains("Container").count() > 0, "{preset} Details渲染");

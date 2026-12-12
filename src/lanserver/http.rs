@@ -246,11 +246,34 @@ async fn player_page(
             if seek_seg > 0 { format!("{base}?seg={seek_seg}") } else { base }
         }
     };
-    // 有字幕源即注入 track——vtt 懒转换失败时 404，浏览器静默忽略不影响播放
-    let track = if matches!(item.subtitle, super::SubtitleProjection::None) {
-        None
-    } else {
-        Some(format!("/sub/{id}"))
+    // 有字幕源即注入 track——vtt 懒转换失败时 404，浏览器静默忽略不影响播放。
+    // label/srclang 真实化（v0.9.11）：外挂文件名语言标记（chs/zh-TW/eng…）→友好名；
+    // 内嵌轨 probe 元数据 language+title——3DS 字幕菜单不再清一色 "Subtitles"
+    let track = match &item.subtitle {
+        super::SubtitleProjection::None => None,
+        super::SubtitleProjection::External(p) => {
+            let (label, srclang) = sub_label(p);
+            Some(pages::SubTrack { url: format!("/sub/{id}"), label, srclang: srclang.to_string() })
+        }
+        super::SubtitleProjection::Embedded(idx) => {
+            // 内嵌轨——probe 元数据 language+title；srclang 取 ISO 码原样
+            let (label, srclang) = probe_cached(&shared, &item.input_path)
+                .and_then(|pr| {
+                    pr.subtitle_streams.iter().find(|s| s.index == *idx).map(|s| {
+                        let lang = s.language.clone().unwrap_or_else(|| "und".into());
+                        let label = match lang.as_str() {
+                            "chi" | "zho" | "zh" | "chs" => "中文".to_string(),
+                            "eng" | "en" => "English".to_string(),
+                            "jpn" | "ja" => "日本語".to_string(),
+                            other => other.to_string(),
+                        };
+                        let title = s.title.clone().map(|t| format!(" {t}")).unwrap_or_default();
+                        (format!("{label}{title}"), lang)
+                    })
+                })
+                .unwrap_or_else(|| (format!("Track {idx}"), "und".into()));
+            Some(pages::SubTrack { url: format!("/sub/{id}"), label, srclang })
+        }
     };
     // 初始 live 时注入升级轮询——vod 就绪自动切换 progressive（v0.8.3 核心修复：
     // 静态页面决策导致转码完成前打开的播放整场锁死 HLS 直播语义=全程不可拖）
@@ -275,7 +298,7 @@ async fn player_page(
     // （扩窗引擎永远到不了设备的死里逃生路径——v0.9.6 嫌犯）
     (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache, no-store")],
-        pages::player(&item.name, &src, dev, track.as_deref(), upgrade.as_ref(), stereo, &jumps),
+        pages::player(&item.name, &src, dev, track, upgrade.as_ref(), stereo, &jumps),
     ).into_response()
 }
 
@@ -669,6 +692,93 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
 /// 对 event 直播流则协议级锁死。服务器撒谎=转码中原生条也可拖——
 /// 窗口只含已产分片，配合 player 页 JS 轮询扩窗补足生长。
 /// "边转边看且可拖"——用户核心诉求的最终形态
+/// 字幕标签解析（v0.9.11）——用户痛点：3DS 字幕菜单显示写死的 "Subtitles"，
+/// 多语版本/多字幕文件时无法分辨。从外挂文件名语言标记推断友好名：
+/// movie.chs.srt→简体中文、movie.zh-TW.srt→繁體中文、movie.eng.srt→English……
+/// 未知标记保留原文（用户自己的命名最亲切），无标记用文件名主体
+pub(crate) fn sub_label(path: &std::path::Path) -> (String, &'static str) {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    // 最后一段 `.` 分隔作为语言标记候选——chs/zh-CN/eng/简体…
+    // 主视频名与字幕名同前缀时标记即差异段，通用规则不依赖视频名
+    let marker = stem.rsplit('.').next().unwrap_or("").to_string();
+    let lower = marker.to_lowercase();
+    // 已知映射——覆盖国人资源站主流命名约定
+    let known: &[(&str, &str, &'static str)] = &[
+        ("chs", "简体中文", "zh-Hans"), ("gb", "简体中文", "zh-Hans"), ("gb2312", "简体中文", "zh-Hans"),
+        ("zh-cn", "简体中文", "zh-Hans"), ("zh-hans", "简体中文", "zh-Hans"), ("sc", "简体中文", "zh-Hans"),
+        ("chi", "简体中文", "zh-Hans"), ("zhs", "简体中文", "zh-Hans"),
+        ("cht", "繁體中文", "zh-Hant"), ("big5", "繁體中文", "zh-Hant"),
+        ("zh-tw", "繁體中文", "zh-Hant"), ("zh-hk", "繁體中文", "zh-Hant"), ("zh-hant", "繁體中文", "zh-Hant"),
+        ("tc", "繁體中文", "zh-Hant"), ("zht", "繁體中文", "zh-Hant"),
+        ("eng", "English", "en"), ("en", "English", "en"), ("en-us", "English", "en"), ("us", "English", "en"),
+        ("jpn", "日本語", "ja"), ("ja", "日本語", "ja"), ("jp", "日本語", "ja"),
+        ("kor", "한국어", "ko"), ("ko", "한국어", "ko"), ("kr", "한국어", "ko"),
+        ("fra", "Français", "fr"), ("fre", "Français", "fr"), ("fr", "Français", "fr"),
+        ("spa", "Español", "es"), ("es", "Español", "es"),
+        ("ger", "Deutsch", "de"), ("de", "Deutsch", "de"),
+        ("rus", "", "ru"), ("ru", "", "ru"),
+        ("ara", "العربية", "ar"), ("ar", "العربية", "ar"),
+        ("por", "Português", "pt"), ("pt", "Português", "pt"),
+        ("ita", "Italiano", "it"), ("it", "Italiano", "it"),
+        ("tha", "ไทย", "th"), ("th", "ไทย", "th"),
+        ("vie", "Tiếng Việt", "vi"), ("vi", "Tiếng Việt", "vi"),
+    ];
+    // 中文直写直接命中（简体/繁体/简繁/国语/中字等）
+    let zh_direct: &[(&str, &str, &'static str)] = &[
+        ("简体", "简体中文", "zh-Hans"), ("简中", "简体中文", "zh-Hans"), ("简", "简体中文", "zh-Hans"),
+        ("繁体", "繁體中文", "zh-Hant"), ("繁中", "繁體中文", "zh-Hant"), ("繁", "繁體中文", "zh-Hant"),
+        ("中文", "中文", "zh"), ("中字", "中文", "zh"), ("国语", "中文", "zh"),
+        ("英语", "English", "en"), ("英文", "English", "en"), ("英", "English", "en"),
+        ("日语", "日本語", "ja"), ("日文", "日本語", "ja"), ("日", "日本語", "ja"),
+    ];
+    // 组合标记拆分——chs&eng/简&英/cht+eng 形态
+    for sep in ["&", "+", "_"] {
+        if lower.contains(sep) {
+            let mut names: Vec<String> = Vec::new();
+            let mut first_lang: &'static str = "und";
+            for part in lower.split(sep) {
+                let part = part.trim();
+                if let Some((_, n, l)) = known.iter().find(|(k, _, _)| *k == part) {
+                    if first_lang == "und" { first_lang = l; }
+                    if !names.contains(&n.to_string()) { names.push(n.to_string()); }
+                    continue;
+                }
+                // 中文直写部分匹配
+                let mut hit = false;
+                for (k, n, l) in zh_direct {
+                    if part == *k {
+                        if first_lang == "und" { first_lang = l; }
+                        if !names.contains(&n.to_string()) { names.push(n.to_string()); }
+                        hit = true;
+                        break;
+                    }
+                }
+                if !hit && !part.is_empty() {
+                    names.push(part.to_string());
+                }
+            }
+            if !names.is_empty() {
+                return (names.join("+"), first_lang);
+            }
+        }
+    }
+    // 单一标记——精确命中
+    if let Some((_, n, l)) = known.iter().find(|(k, _, _)| *k == lower) {
+        return (n.to_string(), l);
+    }
+    for (k, n, l) in zh_direct {
+        if marker == *k {
+            return (n.to_string(), l);
+        }
+    }
+    // 未知但像语言标记（≤10 字符非空且不是主名）——保留原文；
+    // 无标记（movie.srt——stem 无点）——用文件名主体
+    if stem.contains('.') && !marker.is_empty() && marker.len() <= 10 {
+        return (marker, "und");
+    }
+    (stem, "und")
+}
+
 /// 全长预写（v0.9.8 核心）——转码未完成时把未产出分片也预写进清单：
 /// force_key_frames 对齐使分片网格精确 4s（实测 EXTINF=4.000000 零误差），
 /// 播放器开局即见全片时长——进度条不再是"生长中的窗口"，出生即终点。
@@ -817,6 +927,35 @@ mod tests {
 
     /// playlist 手术文本逻辑——直接合成 playlist 覆盖：
     /// 头部直通/sequence 改写/起点前剔除/ENDLIST 保留/边缘（单分片/越界）
+    #[test]
+    fn sub_label_filename_parsing() {
+        use std::path::Path;
+        // 国人资源站主流命名——映射友好名+正确 srclang
+        let (l, s) = super::sub_label(Path::new("/v/Movie.2024.chs.srt"));
+        assert_eq!((l.as_str(), s), ("简体中文", "zh-Hans"));
+        let (l, s) = super::sub_label(Path::new("/v/Movie.zh-TW.srt"));
+        assert_eq!((l.as_str(), s), ("繁體中文", "zh-Hant"));
+        let (l, s) = super::sub_label(Path::new("/v/Movie.eng.srt"));
+        assert_eq!((l.as_str(), s), ("English", "en"));
+        let (l, s) = super::sub_label(Path::new("/v/Movie.jpn.srt"));
+        assert_eq!((l.as_str(), s), ("日本語", "ja"));
+        // 中文直写
+        let (l, s) = super::sub_label(Path::new("/v/Movie.简体.srt"));
+        assert_eq!((l.as_str(), s), ("简体中文", "zh-Hans"));
+        let (l, s) = super::sub_label(Path::new("/v/Movie.中字.srt"));
+        assert_eq!((l.as_str(), s), ("中文", "zh"));
+        // 组合标记——双语字幕文件
+        let (l, s) = super::sub_label(Path::new("/v/Movie.chs&eng.srt"));
+        assert_eq!((l.as_str(), s), ("简体中文+English", "zh-Hans"));
+        // 无标记——文件名主体兜底（不再是写死的 Subtitles）
+        let (l, s) = super::sub_label(Path::new("/v/我的字幕.srt"));
+        assert_eq!((l.as_str(), s), ("我的字幕", "und"));
+        // 未知短标记——保留原文（用户自己的命名最亲切）
+        let (l, s) = super::sub_label(Path::new("/v/Movie.director-cut.srt"));
+        assert_eq!(s, "und");
+        assert!(!l.is_empty(), "任何情况 label 非空——3DS 菜单不再清一色 Subtitles");
+    }
+
     #[test]
     fn playlist_surgery_unit() {
         let dir = std::env::temp_dir().join(format!("plsx-{}", std::process::id()));

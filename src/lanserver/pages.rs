@@ -124,14 +124,22 @@ pub struct PlayerUpgrade {
     pub playlist_url: String,
 }
 
-pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, u32)]) -> String {
+/// 字幕 track 渲染参数——url+显示名+语言码（v0.9.11 标签真实化）
+pub struct SubTrack {
+    pub url: String,
+    pub label: String,
+    pub srclang: String,
+}
+
+pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<SubTrack>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, u32)]) -> String {
     let name_e = esc(name);
     let src = esc(src_url);
     // Vita 起播怪癖实证规避：onclick this.play()
     let onclick = if dev == DeviceKind::Vita { " onclick=\"this.play()\"" } else { "" };
-    // 字幕 track——3DS 官方规格含 "Video Subtitle"，浏览器原生开关控制（v0.8.2）
+    // 字幕 track——3DS 官方规格含 "Video Subtitle"，浏览器原生开关控制（v0.8.2）。
+    // label/srclang 真实化（v0.9.11）——写死的 "Subtitles" 让多语片无从分辨
     let track = subtitle_track
-        .map(|u| format!("<track kind=\"subtitles\" src=\"{}\" srclang=\"und\" label=\"Subtitles\" default>", esc(u)))
+        .map(|t| format!("<track kind=\"subtitles\" src=\"{}\" srclang=\"{}\" label=\"{}\" default>", esc(&t.url), esc(&t.srclang), esc(&t.label)))
         .unwrap_or_default();
     // 播放错误信标——MediaError.code 回传服务器（2=network 3=decode 4=src_not_supported），
     // 一比特信息区分解码失败/拉流失败/格式拒绝（032-2902 类谜案的判决性证据）。

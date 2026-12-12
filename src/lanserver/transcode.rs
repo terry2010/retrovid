@@ -26,6 +26,7 @@ fn xcode_args(
     dir: &Path,
     resume: Option<(u32, f64)>,
     limit_secs: Option<f64>,
+    stereo: super::StereoKind,
 ) -> Vec<std::ffi::OsString> {
     // 缩放：装盒等比+偶数对齐——超档才缩，小的不放大
     let vf = format!(
@@ -42,10 +43,11 @@ fn xcode_args(
     // 完全脱节，播放器进度条显示 00:00（用户实证）。copyts 保留输入时间戳，
     // 全部世代共享同一时间轴——无论转码被切成多少代，PTS 永远对准清单位置
     args.push("-copyts".into());
-    if prof.use_vt {
-        args.push("-hwaccel".into());
-        args.push("videotoolbox".into());
-    }
+    // hwaccel 解码卸载与编码器无关——1080p 软解+缩放才是 CPU 真凶（取证：
+    // 编码器互换 CPU 几乎不变，解码卸载后 700%→130%）。不支持的 codec
+    // ffmpeg 自动回退软解——非致命降级
+    args.push("-hwaccel".into());
+    args.push("videotoolbox".into());
     if let Some((_, t)) = resume {
         args.push("-ss".into());
         args.push(format!("{t:.3}").into());
@@ -85,9 +87,19 @@ fn xcode_args(
         for a in ["-pix_fmt", "yuv420p"] {
             args.push(a.into());
         }
-        if !prof.x264_params.is_empty() {
+        // frame-packing SEI 拼接——3D 输入注入立体排列标记（SBS=3/OU=4）。
+        // x264 唯一能写该 SEI 的编码器（vt 无此能力，h264_metadata bsf 不支持）——
+        // 3D 内容是 x264 架构选择的决定性一票（v0.9.11）
+        let mut xp = prof.x264_params.to_string();
+        if let Some(fp) = stereo.frame_packing() {
+            if !xp.is_empty() {
+                xp.push(':');
+            }
+            xp.push_str(&format!("frame-packing={fp}"));
+        }
+        if !xp.is_empty() {
             args.push("-x264-params".into());
-            args.push(prof.x264_params.into());
+            args.push(xp.into());
         }
     }
     args.push("-vf".into());
@@ -192,7 +204,7 @@ fn archive_index(dir: &Path) {
 fn respawn_locked(sg: &mut Session, start_seq: u32, start_secs: f64, limit_secs: Option<f64>) {
     archive_index(&sg.dir);
     let prof = device::profile(sg.dev);
-    let args = xcode_args(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs);
+    let args = xcode_args(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs, sg.stereo);
     slog(&format!(
         "respawn: seq={start_seq} t={start_secs:.1} limit={:?} gen->{} dir={}",
         limit_secs, sg.generation + 1, sg.dir.display()
@@ -557,7 +569,7 @@ impl TranscodeManager {
             }
             return self.spawn_remux(item, dev, input, ffmpeg, input_secs, &dir);
         }
-        let args = xcode_args(&prof, input, &dir, resume_at, None);
+        let args = xcode_args(&prof, input, &dir, resume_at, None, stereo);
         let _ = stereo; // SEI 时代残留——cache_key 仍含 stereo 防旧缓存错配
 
 
@@ -1218,11 +1230,13 @@ fn cache_key(input: &Path, dev: DeviceKind, stereo: super::StereoKind, remux: bo
         .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
         .unwrap_or((0, 0));
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    // v3——缓存格式版本号：参数/编码器/时间轴变更时 bump，旧缓存自然失效。
+    // v4——缓存格式版本号：参数/编码器/时间轴变更时 bump，旧缓存自然失效。
     // v0.9.4：3ds 档输出 854x480→800x240（032-2902 宏块率根因）
     // v0.9.10：copyts 统一时间轴——旧缓存里的跳转世代分片 PTS 归零，
     // 与新 copyts 世代混合则进度条时间轴永久错乱，必须全废重转
-    "v3".hash(&mut h);
+    // v0.9.11：统一 x264+hwaccel 解码（vt 编码器退役）+3D 注入 frame-packing SEI——
+    // 旧缓存无 SEI，自动 3D 对老片永不生效
+    "v4".hash(&mut h);
     canonical.to_string_lossy().hash(&mut h);
     size.hash(&mut h);
     mtime.hash(&mut h);
@@ -1515,5 +1529,90 @@ mod tests {
         m2.kill_all();
         // 清场——缓存目录删除，防污染后续测试的关键假设
         let _ = std::fs::remove_dir_all(cache_dir(&input, DeviceKind::Psp, crate::lanserver::StereoKind::None, false));
+    }
+
+    /// SEI 扫描——Annex-B SEI NAL payload_type 45（frame_packing_arrangement）比特级证据。
+    /// x264 仅在 frame-packing 开启时写入该 SEI——存在性即编码参数真实生效的证明
+    fn scan_sei45(ts: &Path) -> bool {
+        let data = std::fs::read(ts).unwrap();
+        data.windows(5).any(|w| w == [0, 0, 1, 6, 0x2d])
+            || data.windows(6).any(|w| w == [0, 0, 0, 1, 6, 0x2d])
+    }
+
+    /// frame-packing 参数构造断言——AGENTS.md 血泪教训：参数构造类逻辑必须
+    /// 端到端产物断言。本断言是构造层（防拼接回归），sei_frame_packing_e2e 是产物层
+    #[test]
+    fn x264_params_frame_packing_constructed() {
+        let prof3ds = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Sbs);
+        let pos = args.iter().position(|a| a == "-x264-params").expect("x264-params 应存在");
+        let val = args[pos + 1].to_string_lossy();
+        assert!(val.contains("frame-packing=3"), "SBS 应注入 type3: {val}");
+        // OU→type4
+        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Ou);
+        let pos = args.iter().position(|a| a == "-x264-params").unwrap();
+        assert!(args[pos + 1].to_string_lossy().contains("frame-packing=4"), "OU 应注入 type4");
+        // 2D 不注入
+        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+        let pos = args.iter().position(|a| a == "-x264-params").unwrap();
+        assert!(!args[pos + 1].to_string_lossy().contains("frame-packing"), "2D 不得注入 SEI");
+        // 统一 x264 架构——任何设备档不得再出现 videotoolbox 编码器（v0.9.11 vt 退役）
+        for dev in [crate::lanserver::device::DeviceKind::N3ds, crate::lanserver::device::DeviceKind::Psp, crate::lanserver::device::DeviceKind::Vita, crate::lanserver::device::DeviceKind::Pc] {
+            let p = crate::lanserver::device::profile(dev);
+            let args = xcode_args(&p, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+            assert!(!args.iter().any(|a| a.to_string_lossy().contains("h264_videotoolbox")), "{dev:?} 不应再用 vt 编码器");
+            // hwaccel 解码卸载全设备在位
+            assert!(args.iter().any(|a| a == "-hwaccel"), "{dev:?} 应有 hwaccel 解码");
+        }
+    }
+
+    /// SEI 端到端比特级实证——真实转码 hsbs 资产，扫描产出 TS 分片的
+    /// frame_packing_arrangement SEI。这是 3DS 自动 3D 的决定性证据链终点：
+    /// 比特流里有 type45 SEI=浏览器自动切换的物质基础真实存在
+    #[test]
+    fn sei_frame_packing_e2e() {
+        let Some((ff, _probe)) = test_bins() else { return };
+        let asset = std::env::temp_dir().join("retrovid-e2e-assets").join("hsbs.mkv");
+        if !asset.exists() {
+            return;
+        }
+        // 隔离输入——缓存 key=路径 hash 唯一化
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let n = CNT.fetch_add(1, Ordering::SeqCst);
+        let iso = std::env::temp_dir().join(format!("retrovid-sei-iso-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&iso).unwrap();
+        // 3D 组——hsbs 源 stereo=Sbs
+        let input3d = iso.join("hsbs3d.mkv");
+        std::fs::copy(&asset, &input3d).unwrap();
+        // 对照组——同源 stereo=None（内容相同，唯一变量是 SEI 注入开关）
+        let input2d = iso.join("hsbs2d.mkv");
+        std::fs::copy(&asset, &input2d).unwrap();
+
+        let m = TranscodeManager::new();
+        let sess3d = m.ensure(501, DeviceKind::N3ds, &input3d, &ff, crate::lanserver::StereoKind::Sbs, None).expect("3d 会话");
+        let sess2d = m.ensure(502, DeviceKind::N3ds, &input2d, &ff, crate::lanserver::StereoKind::None, None).expect("2d 会话");
+        // 等两边第一分片落盘
+        let dir3d = sess3d.lock().unwrap().dir.clone();
+        let dir2d = sess2d.lock().unwrap().dir.clone();
+        let seg3d = dir3d.join("seg00000.ts");
+        let seg2d = dir2d.join("seg00000.ts");
+        let mut waited = 0;
+        while !(seg3d.exists() && seg2d.exists()) && waited < 300 {
+            std::thread::sleep(Duration::from_millis(100));
+            waited += 1;
+        }
+        assert!(seg3d.exists(), "3d 组 30s 内应产出首分片");
+        assert!(seg2d.exists(), "对照组 30s 内应产出首分片");
+        // 文件写完的粗略等待——首分片 4s 内容，speed>10x，1s 内必完
+        std::thread::sleep(Duration::from_millis(1200));
+        let hit3d = scan_sei45(&seg3d);
+        let hit2d = scan_sei45(&seg2d);
+        if !hit3d {
+            eprintln!("3d 组首分片未扫到 SEI45——stderr tail: {}", sess3d.lock().unwrap().stderr_tail.lock().unwrap());
+        }
+        m.kill_all();
+        assert!(hit3d, "stereo=Sbs 的分片必须含 frame_packing SEI——3DS 自动 3D 的物质基础");
+        assert!(!hit2d, "stereo=None 的对照组不得含 SEI——否则扫描方法本身误报");
     }
 }

@@ -66,10 +66,10 @@ open target/release/RetroVid.app # 实机验证打包品
 
 ## LAN 串流缓存架构事实（v0.9.2 起）
 
-- **HLS 转码产物持久缓存在 `~/Library/Caches/retrovid-hls/`**——key=输入路径 canonical+size+mtime+设备+stereo+remux 的 hash。**改任何影响输出的参数必须 bump cache_key 里的版本号字符串**（当前 "v1"），否则旧缓存错配。
+- **HLS 转码产物持久缓存在 `~/Library/Caches/retrovid-hls/`**——key=输入路径 canonical+size+mtime+设备+stereo+remux 的 hash。**改任何影响输出的参数必须 bump cache_key 里的版本号字符串**（当前 "v4"），否则旧缓存错配。
 - **完成品证据=done.flag+ENDLIST 双条件**；in-progress.flag 是抢占协议（mtime<120s=他方活跃）。转码一旦开始不杀（跑完=永久资产）；只有 failed 会话被内存驱逐。
 - **绝对不要"按规则重建"会话目录路径**——hash 不可重建，只能 `transcoder.dir_of()` 查询（分片 404 事故的教训）。
 - **VideoToolbox 的 level 全集是 1.3/3.0/3.1/3.2/4.x/5.x——没有 1.x/2.x**（Invalid argument）。PSP 必须留在 libx264。
-- vt 编码尊重 force_key_frames，分片精确 4s 已实证；vt 不支持 x264-params/SEI 注入。
+- ~~vt 编码尊重 force_key_frames~~ **v0.9.11 起 vt 编码器全平台退役，统一 libx264**：实测 CPU 真凶是 1080p 软解+缩放而非编码（换 vt 编码 CPU 仍 700%）；`-hwaccel videotoolbox` 解码卸载后 x264≈130% CPU 与 vt 全硬管线打平，而 **frame-packing SEI 只有 x264 能写**（h264_metadata bsf 不支持，vt 无此能力）——该 SEI 是 3DS 浏览器自动切换 3D 的唯一码流级开关（任天堂官方文档+社区实证+本地比特级扫描 payload type 45 三链互证）。vt 代码保留作死开关（use_vt 全 false）防未来翻转。use_vt 翻转历史教训：每次翻转都必须重测 CPU/速度/分片精度三指标
 - **测试基建**：lanserver_it 的输入必须 `test_video_isolated`（pid+counter 唯一目录——跨轮缓存误命中与并行互删的解法）；http_get 有 20s 读超时；禁止 purge_cache_for 之类的跨测试核武。
 - diag 资产目录借用 retrovid-live 名字是历史残留，与缓存无关。

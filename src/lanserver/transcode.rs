@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::device::{self, DeviceKind};
 
-const SEG_SECS: u32 = 4;
+pub const SEG_SECS: u32 = 4;
 const IDLE_KILL: Duration = Duration::from_secs(300);
 const DONE_KEEP: Duration = Duration::from_secs(1800);
 
@@ -487,6 +487,18 @@ impl TranscodeManager {
     }
 
     /// 会话状态快照（UI 显示用）
+    /// 已产分片数——playlist 手术/跳转链接生成的进度快照
+    pub fn seg_count_of(&self, item: u64, dev: DeviceKind) -> Option<u32> {
+        let map = self.sessions.lock().unwrap();
+        let sg = map.get(&(item, dev))?.lock().unwrap();
+        let n = std::fs::read_dir(&sg.dir)
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("seg"))
+            .count() as u32;
+        Some(n)
+    }
+
     /// 单会话进度查询——(done, pct)；无会话 None
     pub fn progress_of(&self, item: u64, dev: DeviceKind) -> Option<(bool, Option<u32>)> {
         let map = self.sessions.lock().unwrap();

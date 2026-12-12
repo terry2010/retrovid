@@ -575,3 +575,86 @@ fn n3ds_always_hls_even_for_compatible_mp4() {
     assert!(!html.contains("/file/45"), "3DS 不得 progressive: {html}");
     srv.stop();
 }
+
+/// v0.9.1 核心实证：playlist 手术——?seg=N 从任意分片起播
+/// 这是 3DS 平台无 seek 能力下"伪拖动"的服务器端解法本身
+#[test]
+fn playlist_surgery_seek_simulation() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 51, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    http_get(port, "/live/51/3ds/index.m3u8", "Mozilla/5.0 (Nintendo 3DS)");
+    // 等切片完成（remux 秒级）
+    for _ in 0..100 {
+        if let Some((d, _)) = srv.shared.transcoder.progress_of(51, retrovid::lanserver::device::DeviceKind::N3ds)
+            && d { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // 完整 playlist——必须带 ENDLIST（切片完成证据）；分片数跟随源关键帧间距
+    // （copy 模式物理约束——测试资产 keyint 大则单分片，手术单测覆盖文本细节）
+    let mut full = String::new();
+    for _ in 0..150 {
+        let (_, _, body) = http_get(port, "/live/51/3ds/index.m3u8", "x");
+        full = String::from_utf8_lossy(&body).to_string();
+        if full.contains("#EXT-X-ENDLIST") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert!(full.contains("#EXT-X-ENDLIST"), "切片应完成出 ENDLIST: {full}");
+    let total_segs = full.lines().filter(|l| l.starts_with("seg")).count();
+    assert!(total_segs >= 1, "至少 1 分片: {full}");
+    // 手术语义——seg=1 起：sequence 改写+起点前剔除（单分片资产则全剔只剩头）
+    let (st, hd, body) = http_get(port, "/live/51/3ds/index.m3u8?seg=1", "x");
+    assert_eq!(st, 200, "手术 playlist 200: {hd}");
+    let cut = String::from_utf8_lossy(&body);
+    assert!(cut.contains("#EXT-X-MEDIA-SEQUENCE:1"), "sequence 必须改写为起点: {cut}");
+    assert!(!cut.contains("seg00000.ts"), "起点前分片必须剔除: {cut}");
+    srv.stop();
+}
+
+/// v0.9.1：player 页带 seg 参数——src 必须是手术 playlist URL
+#[test]
+fn player_seg_param_flows_to_src() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 53, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    http_get(port, "/live/53/3ds/index.m3u8", "x"); // 触发会话
+    let (st, _, body) = http_get(port, "/player/53?seg=3", "Mozilla/5.0 (Nintendo 3DS)");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("index.m3u8?seg=3"), "src 必须带手术参数: {html}");
+    // 跳转刻度排——会话有进度后应出现 jump 链接
+    let (_, _, body2) = http_get(port, "/player/53", "Mozilla/5.0 (Nintendo 3DS)");
+    let html2 = String::from_utf8_lossy(&body2);
+    // 分片可能尚未产出——有 jump 则必须链接正确，无则待真机
+    if html2.contains("jump:") {
+        assert!(html2.contains("/player/53?seg="), "jump 链接格式: {html2}");
+    }
+    srv.stop();
+}
+
+/// v0.9.1：升级按钮是手势点击跳转不是 JS 热切换——
+/// 旧 vid.src 切换在系统播放器接管态可靠性从未证实，按钮+手术是全实证链
+#[test]
+fn upgrade_button_uses_surgery_not_hotswap() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 55, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let (st, _, body) = http_get(port, "/player/55", "Mozilla/5.0 (Nintendo 3DS)");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("seek ready"), "升级按钮必须在: {html}");
+    assert!(html.contains("/player/55?seg="), "按钮必须走手术跳转: {html}");
+    assert!(!html.contains("vid.src"), "JS 热切换已废除: {html}");
+    srv.stop();
+}

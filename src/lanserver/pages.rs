@@ -117,10 +117,11 @@ fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
 /// live→vod 升级参数——初始 HLS 播放时注入轮询脚本所需
 pub struct PlayerUpgrade {
     pub status_url: String,
-    pub vod_url: String,
+    /// 升级按钮的跳转前缀——`/player/{id}?seg=`，点击时拼当前分片号
+    pub seek_url_prefix: String,
 }
 
-pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>, upgrade: Option<&PlayerUpgrade>, stereo: bool) -> String {
+pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, String)]) -> String {
     let name_e = esc(name);
     let src = esc(src_url);
     // Vita 起播怪癖实证规避：onclick this.play()
@@ -144,31 +145,29 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
         ""
     };
 
-    // live→vod 动态升级——v0.8.2 的静态决策缺陷修复：
-    // player 页一次生成后 src 永不变化，转码完成前打开的页面整场都是 HLS 直播
-    // （event 语义不可拖）——vod 就绪后须主动切换 progressive。
-    // ES5 语法兼容 WebKit 536（3DS）；位置恢复依赖 seek 能力本身，失败退化从头播
+    // live→vod 动态升级——v0.9.1 交互定稿：
+    // 轮询就绪后显示绿按钮（不自动打断播放——转码完成时用户可能正看到关键处），
+    // 点击=跳 /player/{id}?seg=当前分片——playlist 手术从该点起播且已 VOD 化。
+    // 位置保持不靠 JS seek（能力未证），靠服务器端手术（能力已证）——全链路实证
     let upgrade_js = upgrade
         .map(|u| format!(
             "<div style=\"padding:6px 8px;background:#332;color:#fd8;font-size:12px\">\
              transcoding — seek unlocks automatically when ready<br>\
              変換中——完了するとシークが自動解除されます</div>\
-            <div id=\"upg\" style=\"display:none;padding:6px 8px;background:#232;color:#afa;font-size:12px\">\
-             已升级：进度可拖动 / Upgraded — seeking now available</div>\
+            <div id=\"upg\" style=\"display:none;padding:8px\">\
+             <button style=\"font-size:18px;padding:12px;width:100%;background:#263;color:#afa;border:none\"\
+             onclick=\"var v=document.getElementById('v');var t=0;try{{t=v.currentTime||0;}}catch(e){{}};\
+             window.location='{}'+Math.floor(t/4)\">\
+             &#9989; seek ready — tap to unlock / シーク解除</button></div>\
              <script>(function(){{\
-             var vid=document.getElementById('v'),done=false;\
+             var done=false;\
              function poll(){{if(done)return;\
              var x=new XMLHttpRequest();\
              x.open('GET','{}',true);\
              x.onreadystatechange=function(){{\
              if(x.readyState==4){{\
              if(x.status==200&&x.responseText.charAt(0)=='1'){{\
-             done=true;var t=0;\
-             try{{t=vid.currentTime||0;}}catch(e){{}}\
-             vid.src='{}';\
-             vid.addEventListener('loadedmetadata',function(){{\
-             try{{vid.currentTime=t;}}catch(e){{}}\
-             vid.play();}});\
+             done=true;\
              var b=document.getElementById('upg');\
              if(b)b.style.display='block';\
              }}else{{setTimeout(poll,3000);}}\
@@ -176,15 +175,32 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              x.send(null);}}\
              setTimeout(poll,3000);\
              }})();</script>",
-            esc(&u.status_url), esc(&u.vod_url)
+            esc(&u.status_url),
+            esc(&u.seek_url_prefix)
         ))
         .unwrap_or_default();
 
+    // 跳转刻度排——pseudo-streaming 伪拖动的 UI 面：
+    // 每个链接=带 seg 参数的重载，服务器 playlist 手术从该分片起播。
+    // 无 seek 能力的客户端上唯一可行的"进度条"（v0.9.1 核心交互）
+    let jump_bar = if jumps.len() > 1 {
+        let mut bar = String::from("<div style=\"padding:6px 8px;font-size:13px\">jump: ");
+        for (label, url) in jumps {
+            bar.push_str(&format!(
+                "<a style=\"color:#8cf;text-decoration:none;padding:4px 6px\" href=\"{}\">{}</a> ",
+                esc(url), esc(label)
+            ));
+        }
+        bar.push_str("</div>");
+        bar
+    } else {
+        String::new()
+    };
     format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{name_e}</title></head>\
-         <body style=\"margin:0;background:#000\">{video}{hint3d}{upgrade_js}\
+         <body style=\"margin:0;background:#000\">{video}{hint3d}{upgrade_js}{jump_bar}\
          <div style=\"padding:8px\"><a style=\"color:#69f\" href=\"{src}\">{name_e}</a></div>\
          </body></html>"
     )
@@ -208,9 +224,9 @@ mod tests {
 
     #[test]
     fn vita_player_has_onclick_hack() {
-        let html = player("x", "/f/1", DeviceKind::Vita, None, None, false);
+        let html = player("x", "/f/1", DeviceKind::Vita, None, None, false, &[]);
         assert!(html.contains("onclick=\"this.play()\""), "Vita 起播 hack 必须在");
-        let html2 = player("x", "/f/1", DeviceKind::Psp, None, None, false);
+        let html2 = player("x", "/f/1", DeviceKind::Psp, None, None, false, &[]);
         // 精确化（v0.9.0）：大 PLAY 按钮也有 onclick（全设备统一手势），
         // Vita hack 的语义边界是 video 标签上的 this.play()——断言目标必须锚定它
         assert!(!html2.contains("<video id=\"v\" controls autoplay onclick"), "其他设备 video 标签不画蛇添足");

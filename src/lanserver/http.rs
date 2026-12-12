@@ -218,12 +218,18 @@ fn respond_index(shared: &Arc<Shared>, dev: DeviceKind, peer: std::net::SocketAd
     Html(pages::index(dev, &rows, &url)).into_response()
 }
 
-async fn player_page(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, headers: HeaderMap) -> Response {
+async fn player_page(
+    State(shared): State<Arc<Shared>>,
+    Path(id): Path<u64>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
     let dev = ua_dev(&headers);
     let Some(item) = item_by_id(&shared, id) else {
         return (StatusCode::NOT_FOUND, "no such item").into_response();
     };
     let plan = decide(&shared, &item, dev);
+    let seek_seg = params.get("seg").and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     let src = match &plan {
         PlayPlan::Progressive(p) => {
             // vod remux 产物走 /vod 路由——其余直发走 /file
@@ -233,7 +239,10 @@ async fn player_page(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, hea
                 format!("/file/{id}")
             }
         }
-        PlayPlan::LiveTranscode(_) => format!("/live/{id}/{}/index.m3u8", dev.key()),
+        PlayPlan::LiveTranscode(_) => {
+            let base = format!("/live/{id}/{}/index.m3u8", dev.key());
+            if seek_seg > 0 { format!("{base}?seg={seek_seg}") } else { base }
+        }
     };
     // 有字幕源即注入 track——vtt 懒转换失败时 404，浏览器静默忽略不影响播放
     let track = if matches!(item.subtitle, super::SubtitleProjection::None) {
@@ -246,15 +255,38 @@ async fn player_page(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, hea
     let upgrade = if matches!(plan, PlayPlan::LiveTranscode(_)) {
         Some(pages::PlayerUpgrade {
             status_url: format!("/vodstatus/{id}/{}", dev.key()),
-            // v0.9.0：升级目标=重载同一 m3u8——此时 playlist 已带 ENDLIST，
-            // 播放器重载即 VOD 语义（可拖）。progressive mp4 在 3DS 已证死亡
-            vod_url: format!("/live/{id}/{}/index.m3u8", dev.key()),
+            seek_url_prefix: format!("/player/{id}?seg="),
         })
     } else {
         None
     };
     let stereo = !matches!(item.stereo, super::StereoKind::None);
-    Html(pages::player(&item.name, &src, dev, track.as_deref(), upgrade.as_ref(), stereo)).into_response()
+    // 跳转链接排——playlist 手术的 UI 面：按已产分片进度生成时间点，
+    // 转码中也可跳到任意已产位置（伪拖动——3DS 平台死穴的服务器端解法）
+    let jumps = if matches!(plan, PlayPlan::LiveTranscode(_)) {
+        shared.transcoder.seg_count_of(id, dev).map(|n| {
+            // 8 个均匀分布刻度（含 0）——少于 2 分片时无意义；
+            // 小分片数时整数除法会撞车——dedup 去重。
+            // (label, url) 在调用方预格式化——player 页保持纯渲染
+            if n < 2 {
+                return Vec::new();
+            }
+            let mut out: Vec<(String, String)> = Vec::new();
+            for i in 0..8u32 {
+                let seg = (n - 1) * i / 7;
+                let secs = seg * super::transcode::SEG_SECS;
+                let label = format!("{}:{:02}", secs / 60, secs % 60);
+                if out.iter().any(|(l, _)| l == &label) {
+                    continue;
+                }
+                out.push((label, format!("/player/{id}?seg={seg}")));
+            }
+            out
+        }).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Html(pages::player(&item.name, &src, dev, track.as_deref(), upgrade.as_ref(), stereo, &jumps)).into_response()
 }
 
 async fn file_serve(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, req: Request) -> Response {
@@ -403,7 +435,13 @@ async fn diag_log(
     (StatusCode::OK, [(header::CACHE_CONTROL, "no-cache, no-store")], "ok").into_response()
 }
 
-async fn hls_playlist(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap) -> Response {
+async fn hls_playlist(
+    State(shared): State<Arc<Shared>>,
+    Path((id, dev)): Path<(u64, String)>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
     let d = parse_dev(&dev);
     let Some(item) = item_by_id(&shared, id) else {
         return (StatusCode::NOT_FOUND, "no such item").into_response();
@@ -452,6 +490,17 @@ async fn hls_playlist(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(
         return (StatusCode::SERVICE_UNAVAILABLE, "transcode warmup timeout").into_response();
     }
     let _ = headers;
+    // playlist 手术——?seg=N 从任意分片起播（pseudo-streaming 伪拖动核心）
+    if let Some(n) = params.get("seg").and_then(|s| s.parse::<u32>().ok())
+        && n > 0
+        && let Some(rewritten) = rewrite_playlist_from(&pl, n)
+    {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl"), (header::CACHE_CONTROL, "no-cache, no-store")],
+            rewritten,
+        ).into_response();
+    }
     serve_hls_file(&pl, true).await
 }
 
@@ -484,6 +533,60 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
     serve_hls_file(&path, false).await
 }
 
+/// playlist 手术——从第 N 分片起重写（pseudo-streaming 古典伎巧）：
+/// 3DS 的 live 流无 seek 能力是平台死穴，但播放器不介意 playlist 从中间开始——
+/// 服务器端重写即变相实现"跳转到任意点"，转码未完成时同样可用（v0.9.1 核心）
+pub(crate) fn rewrite_playlist_from(pl: &std::path::Path, start_seg: u32) -> Option<String> {
+    let text = std::fs::read_to_string(pl).ok()?;
+    let mut out = String::new();
+    let lines = text.lines();
+    // 头部直通到 MEDIA-SEQUENCE（含），sequence 改为起点
+    let mut in_head = true;
+    let mut pending_extinf: Option<&str> = None;
+    let segname = |n: u32| format!("seg{:05}.ts", n);
+    for line in lines {
+        if in_head {
+            if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
+                out.push_str(&format!("#EXT-X-MEDIA-SEQUENCE:{start_seg}\n"));
+                in_head = false;
+            } else if !line.starts_with("#EXTINF") && !line.starts_with("seg") {
+                out.push_str(line);
+                out.push('\n');
+            }
+            // 头部里混入的 EXTINF/seg 行（理论上 sequence 之前没有）丢弃
+            continue;
+        }
+        if line.starts_with("#EXTINF") {
+            pending_extinf = Some(line);
+            continue;
+        }
+        if line.starts_with("seg") {
+            // 序号从文件名解析——到达起点才开始输出
+            let num = line.trim_start_matches("seg").trim_end_matches(".ts").parse::<u32>().unwrap_or(0);
+            if num >= start_seg {
+                if let Some(e) = pending_extinf.take() {
+                    out.push_str(e);
+                    out.push('\n');
+                }
+                out.push_str(line);
+                out.push('\n');
+            } else {
+                pending_extinf = None;
+            }
+            continue;
+        }
+        // 其余标签行（ENDLIST/PLAYLIST-TYPE 等）一律直通——
+        // PLAYLIST-TYPE:VOD 在 ffmpeg 输出里位于 SEQUENCE 之后，
+        // 丢掉它客户端会回落 event 语义=seek 又死（单测抓出的真 bug）
+        if line.starts_with('#') {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    let _ = segname;
+    Some(out)
+}
+
 /// HLS 文件服务——m3u8 禁缓存（直播语义核心），分片可短缓存
 async fn serve_hls_file(path: &std::path::Path, no_cache: bool) -> Response {
     let req = Request::new(Body::empty());
@@ -497,4 +600,28 @@ async fn serve_hls_file(path: &std::path::Path, no_cache: bool) -> Response {
 #[cfg(test)]
 mod tests {
     // 集成测试走 tests/lanserver_it.rs——真实起服务器+reqwest 断言
+
+    /// playlist 手术文本逻辑——直接合成 playlist 覆盖：
+    /// 头部直通/sequence 改写/起点前剔除/ENDLIST 保留/边缘（单分片/越界）
+    #[test]
+    fn playlist_surgery_unit() {
+        let dir = std::env::temp_dir().join(format!("plsx-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pl = dir.join("index.m3u8");
+        std::fs::write(&pl, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXTINF:4.0,\nseg00000.ts\n#EXTINF:4.0,\nseg00001.ts\n#EXTINF:2.0,\nseg00002.ts\n#EXT-X-ENDLIST\n").unwrap();
+        // 中段起播
+        let out = super::rewrite_playlist_from(&pl, 1).unwrap();
+        assert!(out.contains("#EXT-X-MEDIA-SEQUENCE:1"), "sequence 改写: {out}");
+        assert!(!out.contains("seg00000"), "起点前剔除: {out}");
+        assert!(out.contains("seg00001") && out.contains("seg00002"), "起点后保留: {out}");
+        assert!(out.contains("#EXT-X-ENDLIST"), "ENDLIST 保留: {out}");
+        assert!(out.contains("#EXT-X-PLAYLIST-TYPE:VOD"), "类型标签保留: {out}");
+        assert_eq!(out.matches("#EXTINF").count(), 2, "EXTINF 与分片配对: {out}");
+        // 越界——全剔除但结构完整
+        let out2 = super::rewrite_playlist_from(&pl, 99).unwrap();
+        assert!(!out2.contains("seg0000"), "越界全剔");
+        // 0=不手术
+        let out3 = super::rewrite_playlist_from(&pl, 0).unwrap();
+        assert!(out3.contains("seg00000"), "seg0 全保留");
+    }
 }

@@ -53,6 +53,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **使用 subagent**——账户并发上限为 1，超过会导致账户禁用 1 小时（用户硬性纪律）
 - **实现入库即预转/后台自动转码**——用户明确禁止（硬性禁令）：转码只能由显式用户动作触发（3DS 点击播放/拖入转换队列），任何"丢进来就自动转"的设计都不行
 - **拆开 ffmpeg 选项-值对**——`-hls_segment_filename` 与它的值必须相邻。v0.9.7 曾把 `-start_number` 插在中间，ffmpeg 把它吞为文件名模板导致命令全乱：断点续转从未真正工作而测试误报通过两个版本（v0.9.9 日志实证破案）。教训：参数构造类逻辑必须有**端到端产物断言**（分片文件真实存在+序号正确），仅验证退出码/清单文本的测试会给出虚假信心
+- **跨层投影裸读 `input3d`/`Auto` 枚举而不做 resolve**——probe 异步检测写在 `detected3d`，生效值必须经 `resolved_input3d()` 解析。v0.9.11 事故：sync_stream_library 裸读 input3d（Auto 永不命中任何族）→stereo 永远 None→frame-packing SEI 从未注入→自动 3D 全灭且单测全绿（e2e 直接构造 stereo 参数绕过了投影层）。教训：**多层链路的功能，测试必须覆盖投影层**——只测底层参数构造+上层手工传参会漏掉中间断链
 - 提交 `docs/`、`bin/`、`*.mp4/*.mkv`、Avatar 测试目录（.gitignore 已配）
 - 盲目 `cargo fix`——会删测试专用 import，必须全目标重编译验证
 - 用 brew ffmpeg 调试字幕问题

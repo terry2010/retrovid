@@ -436,12 +436,28 @@ impl TranscodeManager {
         input_secs: Option<f64>,
         remux: bool,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
-        // 快路径：已存在
+        // 快路径：已存在——但 stereo 失配必须弃旧重建（v0.9.12 竞态自愈）：
+        // probe 异步回填前播放则 session 以 stereo=None 创建，detected3d 回填后
+        // 正确 stereo 到来——key=(item,dev) 不含 stereo，无此检查则无 SEI 会话
+        // 永久吸附，本次观看注定无自动 3D（v0.9.11 首日事故的另一半）
         {
             let map = self.sessions.lock().unwrap();
             if let Some(s) = map.get(&(item, dev)) {
-                s.lock().unwrap().last_touch = Instant::now();
-                return Ok(s.clone());
+                let mismatch = s.lock().unwrap().stereo != stereo;
+                if !mismatch {
+                    s.lock().unwrap().last_touch = Instant::now();
+                    return Ok(s.clone());
+                }
+                slog(&format!("ensure: stereo 失配弃旧重建 item={item} dev={}", dev.key()));
+                // 锁外处置——杀进程+移除，落入下方冷路径按新 stereo 重开
+                drop(map);
+                let victim = {
+                    let mut map2 = self.sessions.lock().unwrap();
+                    map2.remove(&(item, dev))
+                };
+                if let Some(v) = victim {
+                    drop_session(v);
+                }
             }
         }
         if !input.exists() {

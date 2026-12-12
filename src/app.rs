@@ -314,8 +314,13 @@ impl AppState {
                 let stereo = {
                     use crate::input3d::Input3DFormat as I;
                     use crate::input3d::Output3DFormat as O;
-                    let sbs_in = matches!(j.input3d, I::Sbs | I::SbsReversed | I::SbsHalf | I::SbsHalfReversed);
-                    let ou_in = matches!(j.input3d, I::Ou | I::OuReversed | I::OuHalf | I::OuHalfReversed);
+                    // resolved_input3d——Auto 必须解析到 detected3d（probe 异步回填），
+                    // 裸读 input3d 则 Auto 永不命中任何族，stereo 永远 None——
+                    // v0.9.11 首日实证：Avatar HSBS 转码命令无 frame-packing，
+                    // server.log 裁决证据（用户播放的分片 SEI 缺失）
+                    let resolved = j.resolved_input3d();
+                    let sbs_in = matches!(resolved, I::Sbs | I::SbsReversed | I::SbsHalf | I::SbsHalfReversed);
+                    let ou_in = matches!(resolved, I::Ou | I::OuReversed | I::OuHalf | I::OuHalfReversed);
                     let sbs_out = matches!(j.output3d, O::Sbs | O::SbsReversed | O::SbsHalf | O::SbsHalfReversed);
                     let ou_out = matches!(j.output3d, O::Ou | O::OuReversed | O::OuHalf | O::OuHalfReversed);
                     if sbs_in || sbs_out {
@@ -739,6 +744,63 @@ pub fn human_duration(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// stereo 投影回归哨兵——v0.9.11 首日事故：probe 检测结果写在 detected3d，
+    /// 而 sync_stream_library 裸读 input3d（Auto 永不命中任何族），导致 3D 片
+    /// stereo 永远 None、frame-packing SEI 从未注入、3DS 自动 3D 全灭。
+    /// server.log 实证转码命令缺 frame-packing——此测试锁死该断链
+    #[test]
+    fn stereo_projection_resolves_auto() {
+        use crate::input3d::Input3DFormat;
+        // 启 LAN 服务——sync_stream_library 的前提
+        let mut app = crate::app::AppState {
+            lan_server: Some(crate::lanserver::LanServer::start(
+                std::path::PathBuf::from("/bin/true"), std::path::PathBuf::from("/bin/true"), 0,
+            )),
+            ..Default::default()
+        };
+        // 构造 job：用户从未手设（Auto）+probe 检测出 HSBS——Avatar 实景
+        let id = app.queue.add(std::path::PathBuf::from("/tmp/x.mp4"), "3ds-sbs");
+        if let Some(job) = app.queue.get_mut(id) {
+            job.input3d = Input3DFormat::Auto;
+            job.detected3d = Some(Input3DFormat::SbsHalf);
+        }
+        app.sync_stream_library();
+        let lib = app.lan_server.as_ref().unwrap().shared.library.read().unwrap().clone();
+        let item = lib.iter().find(|i| i.id == id).expect("job 应投影进服务库");
+        assert_eq!(item.stereo, crate::lanserver::StereoKind::Sbs,
+            "Auto+detected3d=SbsHalf 必须投影为 Sbs——否则 SEI 永无注入机会");
+        // 对照：2D 平面片不投影立体
+        let id2 = app.queue.add(std::path::PathBuf::from("/tmp/y.mp4"), "3ds-sbs");
+        if let Some(job) = app.queue.get_mut(id2) {
+            job.input3d = Input3DFormat::Auto;
+            job.detected3d = Some(Input3DFormat::Flat2D);
+        }
+        app.sync_stream_library();
+        let lib = app.lan_server.as_ref().unwrap().shared.library.read().unwrap().clone();
+        let item2 = lib.iter().find(|i| i.id == id2).unwrap();
+        assert_eq!(item2.stereo, crate::lanserver::StereoKind::None, "Flat2D 不得注入 SEI");
+        // OU 族投影
+        let id3 = app.queue.add(std::path::PathBuf::from("/tmp/z.mp4"), "3ds-sbs");
+        if let Some(job) = app.queue.get_mut(id3) {
+            job.input3d = Input3DFormat::Auto;
+            job.detected3d = Some(Input3DFormat::OuHalf);
+        }
+        app.sync_stream_library();
+        let lib = app.lan_server.as_ref().unwrap().shared.library.read().unwrap().clone();
+        let item3 = lib.iter().find(|i| i.id == id3).unwrap();
+        assert_eq!(item3.stereo, crate::lanserver::StereoKind::Ou, "OU 族应投影 Ou");
+        // 用户显式设置优先于检测——显式 Flat2D 压过 SBS 检测
+        let id4 = app.queue.add(std::path::PathBuf::from("/tmp/w.mp4"), "3ds-sbs");
+        if let Some(job) = app.queue.get_mut(id4) {
+            job.input3d = Input3DFormat::Flat2D;
+            job.detected3d = Some(Input3DFormat::Sbs);
+        }
+        app.sync_stream_library();
+        let lib = app.lan_server.as_ref().unwrap().shared.library.read().unwrap().clone();
+        let item4 = lib.iter().find(|i| i.id == id4).unwrap();
+        assert_eq!(item4.stereo, crate::lanserver::StereoKind::None, "显式 Flat2D 必须压过误检");
+    }
 
     #[test]
     fn video_extension_check() {

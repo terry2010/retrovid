@@ -130,8 +130,11 @@ fn subtitle_drop_routes_to_selected_job() {
     // 修复验证：拖入字幕文件 → 挂到选中视频的外挂字幕源
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
+    // v0.5.1：pending 挂载前做存在性检查——测试必须用真实文件
+    let srt = std::env::temp_dir().join(format!("rv-test-sub-{}.srt", std::process::id()));
+    std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\n测试\n").unwrap();
     // 无视频时拖字幕 → pending
-    app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/test.srt")]);
+    app.add_files_with_subtitle_routing(vec![srt.clone()]);
     assert!(!app.pending_subtitles.is_empty(), "空队列字幕应 pending");
     // 入队视频 → pending 字幕自动挂载
     let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");

@@ -33,9 +33,11 @@ pub fn ass_layout(job: &Job, preset: &Preset) -> AssLayout {
         Output3DFormat::Sbs => AssLayout::Sbs { width: w, height: h, depth_px: depth },
         // HSBS：最终帧半宽——SBS 布局但按压缩后几何
         Output3DFormat::SbsHalf => AssLayout::Sbs { width: (w / 2).max(2), height: h, depth_px: depth / 2 },
-        // OU 家族：暂无上下复制布局——按平面近似（v1 取舍）
-        Output3DFormat::Ou => AssLayout::Flat { width: (w / 2).max(2), height: h * 2 },
-        Output3DFormat::OuHalf => AssLayout::Flat { width: (w / 2).max(2), height: h },
+        // OU 家族（v0.5.1 补全）：上下眼复制布局+水平视差——不再是平面近似
+        Output3DFormat::Ou => AssLayout::Ou { width: w, height: h, depth_px: depth },
+        // OuHalf 垂直压扁——水平视差不受垂直缩放影响，depth 不减半
+        // （对比 HSBS：横向压扁播放时拉伸 2x 才需要减半补偿）
+        Output3DFormat::OuHalf => AssLayout::Ou { width: w, height: h, depth_px: depth },
         // 红蓝/行交错/mono：全帧平面布局
         _ => AssLayout::Flat { width: w, height: h },
     }

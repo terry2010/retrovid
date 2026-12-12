@@ -467,23 +467,25 @@ impl TestDialogState {
     }
 
     fn update_textures(&mut self, ctx: &egui::Context) {
-        if let Some(frame) = self.src_player.latest_frame() {
+        // v0.5.1 审计修复：TextureHandle::set 在尺寸变化时**panic**——
+        // 防御：尺寸不匹配则重建而非崩溃（管道重开/极端帧异常时保命）
+        fn upload(tex_slot: &mut Option<TextureHandle>, ctx: &egui::Context, name: &str, frame: &crate::preview::Frame) {
             let img = egui::ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
-            match &mut self.src_texture {
-                Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-                None => {
-                    self.src_texture = Some(ctx.load_texture("src_preview", img, egui::TextureOptions::LINEAR));
+            let size_matches = tex_slot.as_ref()
+                .map(|t| t.resolution() == [frame.width, frame.height])
+                .unwrap_or(false);
+            match tex_slot {
+                Some(tex) if size_matches => tex.set(img, egui::TextureOptions::LINEAR),
+                _ => {
+                    *tex_slot = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR));
                 }
             }
         }
+        if let Some(frame) = self.src_player.latest_frame() {
+            upload(&mut self.src_texture, ctx, "src_preview", &frame);
+        }
         if let Some(frame) = self.out_player.latest_frame() {
-            let img = egui::ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
-            match &mut self.out_texture {
-                Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-                None => {
-                    self.out_texture = Some(ctx.load_texture("out_preview", img, egui::TextureOptions::LINEAR));
-                }
-            }
+            upload(&mut self.out_texture, ctx, "out_preview", &frame);
         }
     }
 

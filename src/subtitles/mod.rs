@@ -85,6 +85,32 @@ impl SubtitleOptions {
 
 /// 字符集检测 + 转 UTF-8（GBK/BIG5 等）
 pub fn decode_to_utf8(bytes: &[u8]) -> String {
+    // v0.5.1 审计修复：UTF-16 必须最先处理——LE/BE 编码的 ASCII/CJK 字节对
+    // 大量落在 0x00-0x7F，是**合法 UTF-8**（NUL 穿插静默乱码，无 BOM 时
+    // chardetng 也不可靠）。BOM 先行，无 BOM 用 NUL 分布启发
+    if bytes.len() >= 2 {
+        // BOM 检测（确定性）
+        if bytes.starts_with(&[0xFF, 0xFE]) {
+            return utf16_decode(&bytes[2..], true);
+        }
+        if bytes.starts_with(&[0xFE, 0xFF]) {
+            return utf16_decode(&bytes[2..], false);
+        }
+        // 无 BOM 启发：前 200 字节的 NUL 分布——LE 的 ASCII 字符 NUL 在奇数位，
+        // BE 在偶数位。>15% NUL 即判定（正常文本编码 NUL 率≈0）
+        let sample = &bytes[..bytes.len().min(200)];
+        if sample.len() >= 8 {
+            let odd_nuls = sample.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
+            let even_nuls = sample.iter().step_by(2).filter(|&&b| b == 0).count();
+            let pairs = sample.len() / 2;
+            if odd_nuls * 5 > pairs && odd_nuls > even_nuls * 4 {
+                return utf16_decode(bytes, true); // LE：NUL 在奇数位
+            }
+            if even_nuls * 5 > pairs && even_nuls > odd_nuls * 4 {
+                return utf16_decode(bytes, false); // BE：NUL 在偶数位
+            }
+        }
+    }
     // UTF-8 直通（含 BOM）
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.trim_start_matches('\u{feff}').to_string();
@@ -95,6 +121,15 @@ pub fn decode_to_utf8(bytes: &[u8]) -> String {
     let encoding = detector.guess(None, chardetng::Utf8Detection::Deny);
     let (decoded, _, _) = encoding.decode(bytes);
     decoded.into_owned()
+}
+
+/// UTF-16 解码（little_endian=true 为 LE）。尾部奇数字节容错截断
+fn utf16_decode(bytes: &[u8], little_endian: bool) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| if little_endian { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 #[cfg(test)]
@@ -133,5 +168,42 @@ mod tests {
     fn utf8_bom_stripped() {
         let bytes = b"\xef\xbb\xbfhello";
         assert_eq!(decode_to_utf8(bytes), "hello");
+    }
+
+    #[test]
+    fn utf16le_bom_decoded() {
+        // v0.5.1 审计回归：Windows 记事本"Unicode"保存的字幕
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in "你好 abc".encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(decode_to_utf8(&bytes), "你好 abc");
+    }
+
+    #[test]
+    fn utf16le_no_bom_heuristic() {
+        // 无 BOM 的 UTF-16LE——纯 ASCII 内容是合法 UTF-8（NUL 穿插），
+        // 必须靠 NUL 分布启发识别，否则静默乱码
+        let mut bytes = Vec::new();
+        for u in "hello world test".encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(decode_to_utf8(&bytes), "hello world test");
+    }
+
+    #[test]
+    fn utf16be_no_bom_heuristic() {
+        let mut bytes = Vec::new();
+        for u in "hello world test".encode_utf16() {
+            bytes.extend_from_slice(&u.to_be_bytes());
+        }
+        assert_eq!(decode_to_utf8(&bytes), "hello world test");
+    }
+
+    #[test]
+    fn normal_utf8_not_misdetected() {
+        // 正常 UTF-8 不含 NUL——不得误判 UTF-16
+        let s = "1\n00:00:01,000 --> 00:00:03,000\n你好世界测试字幕\n";
+        assert_eq!(decode_to_utf8(s.as_bytes()), s);
     }
 }

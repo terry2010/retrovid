@@ -189,12 +189,24 @@ impl AppState {
         }
         // 视频入队后消费 pending 字幕队列（FIFO——先拖的先挂）
         if added > 0 {
+            let mut pending_logs: Vec<(String, String)> = Vec::new();
             while let Some(sub) = self.pending_subtitles.pop_front() {
+                // v0.5.1 审计修复：文件已不存在（用户挪走/删掉了）——跳过不再挂载，
+                // 否则转换期才报谜语错误
+                if !sub.exists() {
+                    self.log(crate::i18n::trf(self.lang(), "Subtitle file missing, skipped: {}", &[&sub.display().to_string()]));
+                    continue;
+                }
                 // 找无字幕源的任务挂载
                 let target = self.queue.jobs.iter_mut().find(|j| matches!(j.subtitles.source, crate::subtitles::SubtitleSource::None));
                 match target {
                     Some(job) => {
-                        job.subtitles.source = crate::subtitles::SubtitleSource::External(sub);
+                        job.subtitles.source = crate::subtitles::SubtitleSource::External(sub.clone());
+                        // v0.5.1 审计修复：pending 挂载必须可见——跨时间挂载（先拖字幕后拖视频）
+                        // 无日志会让用户困惑字幕哪来的。（先取名再释放可变借用，后日志）
+                        let name = sub.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        let jname = job.file_name();
+                        pending_logs.push((jname, name));
                     }
                     None => {
                         // 没空位——放回队首等下一批
@@ -202,6 +214,10 @@ impl AppState {
                         break;
                     }
                 }
+            }
+            for (jname, name) in pending_logs {
+                let lang = self.lang();
+                self.log(crate::i18n::trf(lang, "Pending subtitle attached to {}: {}", &[&jname, &name]));
             }
         }
     }

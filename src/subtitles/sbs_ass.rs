@@ -34,6 +34,10 @@ pub enum AssLayout {
     /// SBS 3D 输出：总 width × height，每眼 width/2；
     /// depth_px 正=出屏（负视差：左副本右移/右副本左移），负=入屏
     Sbs { width: u32, height: u32, depth_px: i32 },
+    /// OU 3D 输出（v0.5.1 补全）：总 width × height，每眼 height/2 上下堆叠。
+    /// 深度视差**恒为水平方向**（与眼图排布无关——人眼是水平间距）：
+    /// 上=左眼副本右移，下=右眼副本左移
+    Ou { width: u32, height: u32, depth_px: i32 },
 }
 
 /// 生成布局感知的 ASS 文档
@@ -44,6 +48,7 @@ pub fn generate_ass(events: &[SubtitleEvent], layout: AssLayout, style: &AssStyl
     let (width, height) = match layout {
         AssLayout::Flat { width, height } => (width, height),
         AssLayout::Sbs { width, height, .. } => (width, height),
+        AssLayout::Ou { width, height, .. } => (width, height),
     };
 
     let bold = if style.bold { -1 } else { 0 };
@@ -109,6 +114,19 @@ fn dialogue_margins(layout: AssLayout, margin_v: u32) -> Vec<(i32, i32, i32)> {
                 (eye_w + side - shift, side + shift, mv),           // 右眼盒：[eye_w+side-s, w-side-s]
             ]
         }
+        AssLayout::Ou { height, depth_px, .. } => {
+            let side = 20;
+            let shift = depth_px / 2;
+            let mv = margin_v as i32;
+            let eye_h = (height / 2) as i32;
+            // 视差水平方向（人眼水平间距——与上下排布无关）：
+            // 上=左眼，盒右移；下=右眼，盒左移。垂直定位用 MarginV：
+            // \an2 底对齐——下眼 MarginV=mv（距帧底），上眼须抬到上半区底部=eye_h+mv
+            vec![
+                (side + shift, side - shift, eye_h + mv),   // 上眼（左）：上半区底+水平右移
+                (side - shift, side + shift, mv),           // 下眼（右）：帧底+水平左移
+            ]
+        }
     }
 }
 
@@ -151,6 +169,24 @@ pub fn escape_filter_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ou_margins() {
+        // v0.5.1 回归：OU 布局两副本——上眼抬升+水平视差
+        let margins = dialogue_margins(
+            AssLayout::Ou { width: 1920, height: 1080, depth_px: 8 },
+            20,
+        );
+        assert_eq!(margins.len(), 2, "OU 必须双副本");
+        let (top_ml, top_mr, top_mv) = margins[0];
+        let (bot_ml, bot_mr, bot_mv) = margins[1];
+        // 上眼 MarginV = 眼高+边距（抬到上半区底部）
+        assert_eq!(top_mv, 540 + 20);
+        assert_eq!(bot_mv, 20);
+        // 水平视差：上（左）眼右移=ml 增大 mr 减小；下（右）眼相反
+        assert!(top_ml > bot_ml, "上眼盒应右移: {top_ml} vs {bot_ml}");
+        assert!(top_mr < bot_mr, "上眼 mr 应减小");
+    }
+
     use super::*;
 
     fn sample_events() -> Vec<SubtitleEvent> {

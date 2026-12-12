@@ -600,6 +600,48 @@ fn e2e_mux_mode_embeds_track() {
 }
 
 #[test]
+fn e2e_burnandmux_combined() {
+    // v0.5.1 审计补漏：BurnAndMux 组合模式端到端——烧录进画面+字幕轨同时存在
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("burnmux").join("out.mkv");
+    // 烧录 ASS（带可见文本）
+    let ass_path = out_dir("burnmux").join("burn_5.ass");
+    let events = vec![retrovid::subtitles::srt::SubtitleEvent {
+        start_ms: 0, end_ms: 3500, lines: vec!["烧录+封装双模式".into()],
+    }];
+    let ass_text = retrovid::subtitles::sbs_ass::generate_ass(
+        &events,
+        retrovid::subtitles::sbs_ass::AssLayout::Flat { width: 960, height: 544 },
+        &retrovid::subtitles::sbs_ass::AssStyleSpec::default(),
+    );
+    std::fs::create_dir_all(ass_path.parent().unwrap()).unwrap();
+    std::fs::write(&ass_path, ass_text).unwrap();
+    let mut spec = make_spec("psvita", &dir.join("with_subs.mkv"), &out, Input3DFormat::Sbs);
+    spec.subtitles.mode = SubtitleMode::BurnAndMux;
+    spec.subtitles.source = SubtitleSource::Embedded { track: 0 };
+    spec.burn_ass_file = Some(ass_path);
+    assert!(run_ffmpeg(&spec), "BurnAndMux 组合转换必须成功");
+    let pr = probe_out(&out);
+    assert!(!pr.subtitle_streams.is_empty(), "组合模式字幕轨必须封装");
+    // 烧录验证：画面里真有字幕像素（底部中心区非纯色）
+    if let Some(frame) = extract_frame_gray(&out, 1.0, 960, 544) {
+        let w = 960usize; let h = 544usize;
+        // 底部字幕区（y 90%~98%，x 30%~70%）
+        let mut lit = 0usize; let mut total = 0usize;
+        for y in (h * 90 / 100)..(h * 98 / 100) {
+            for x in (w * 30 / 100)..(w * 70 / 100) {
+                let px = frame[y * w + x];
+                if px > 100 { lit += 1; }
+                total += 1;
+            }
+        }
+        let ratio = lit as f32 / total.max(1) as f32;
+        assert!(ratio > 0.005, "底部必须有烧录字幕像素（亮像素比 {ratio:.4}）");
+    }
+}
+
+#[test]
 fn e2e_mux_ass_file_carries_user_style() {
     // v0.4.9 #3：软字幕轨样式化——mux_ass_file 优先于原始源，成品轨带用户颜色
     ensure_assets();

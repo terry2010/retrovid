@@ -273,19 +273,12 @@ pad={eye_w}:{eye_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
         rr: &str, rg: &str, rb: &str,
         eye_post: &str,
     ) -> String {
-        let mixer = |r: &str, g: &str, b: &str| -> String {
-            format!(
-                "colorchannelmixer=rr={r}:rg=0:rb=0:gr={g}:gg=0:gb=0:br={b}:bg=0:bb=0"
-            )
-        };
-        // 正确写法：左/右眼各自先 mixer 成"全通道等值"再 format=gray
-        // mixer 每个输出通道都设为同一输入组合 → 输出实为灰度
+        // 左/右眼各自 mixer 成"全通道等值"（输出实为灰度）再 format=gray
         let eye_mixer = |wr: &str, wg: &str, wb: &str| -> String {
             format!(
                 "colorchannelmixer=rr={wr}:rg={wg}:rb={wb}:gr={wr}:gg={wg}:gb={wb}:br={wr}:bg={wg}:bb={wb},format=gray"
             )
         };
-        let _ = mixer; // 保留参考
         format!(
             "split=2[a0][a1];\
 [a0]{},{}[Leye_raw];\

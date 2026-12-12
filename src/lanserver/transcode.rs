@@ -37,6 +37,11 @@ fn xcode_args(
     let mut args: Vec<std::ffi::OsString> = vec![
         "-hide_banner".into(), "-nostdin".into(),
     ];
+    // copyts——世代统一时间轴的命根（v0.9.10）：input seek 默认归零输出 PTS，
+    // 跳转/续转/回填世代的分片 PTS 从 0 起算——与清单网格位置（2:18=8280s）
+    // 完全脱节，播放器进度条显示 00:00（用户实证）。copyts 保留输入时间戳，
+    // 全部世代共享同一时间轴——无论转码被切成多少代，PTS 永远对准清单位置
+    args.push("-copyts".into());
     if prof.use_vt {
         args.push("-hwaccel".into());
         args.push("videotoolbox".into());
@@ -1213,10 +1218,11 @@ fn cache_key(input: &Path, dev: DeviceKind, stereo: super::StereoKind, remux: bo
         .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
         .unwrap_or((0, 0));
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    // v2——缓存格式版本号：参数/编码器变更时 bump，旧缓存自然失效。
-    // v0.9.4：3ds 档输出 854x480→800x240（032-2902 宏块率根因）——
-    // 不 bump 则用户永远命中旧的失败产物（v0.9.4 初版教训：靠用户手动 rm 是设计失败）
-    "v2".hash(&mut h);
+    // v3——缓存格式版本号：参数/编码器/时间轴变更时 bump，旧缓存自然失效。
+    // v0.9.4：3ds 档输出 854x480→800x240（032-2902 宏块率根因）
+    // v0.9.10：copyts 统一时间轴——旧缓存里的跳转世代分片 PTS 归零，
+    // 与新 copyts 世代混合则进度条时间轴永久错乱，必须全废重转
+    "v3".hash(&mut h);
     canonical.to_string_lossy().hash(&mut h);
     size.hash(&mut h);
     mtime.hash(&mut h);
@@ -1342,6 +1348,17 @@ mod tests {
         // 无论首代清单归档与否（启动竞态良性），seg00010 必须在服务清单里
         let merged = merged_playlist(&dir).expect("merged playlist");
         assert!(merged.contains("seg00010.ts"), "merged 含跳转点分片: {merged}");
+        // PTS 时间轴对齐清单网格（v0.9.10 进度条归零根因哨兵）：
+        // copyts 下跳转分片视频首帧 PTS≈40s 段——归零即进度条 00:00 bug 复发
+        if let Some((_, fp)) = test_bins() {
+            let out = std::process::Command::new(fp)
+                .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv", target.to_str().unwrap()])
+                .output().expect("ffprobe pts");
+            let txt = String::from_utf8_lossy(&out.stdout);
+            if let Some(pts) = txt.lines().nth(1).and_then(|l| l.split(',').nth(1)).and_then(|v| v.parse::<f64>().ok()) {
+                assert!(pts > 30.0, "跳转分片 PTS 必须在 40s 段（实测 {pts}）——归零=进度条 00:00 bug 复发");
+            }
+        }
         tc.kill_all();
         let _ = std::fs::remove_dir_all(&uniq);
     }

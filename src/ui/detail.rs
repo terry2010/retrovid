@@ -21,8 +21,13 @@ fn set_expanded(ui: &egui::Ui, job_id: u64, section: &str, v: bool) {
 }
 
 /// 区块行首徽章（#1——边框+文字徽章，队列 DEMO 同款风格）
+const FORM_LABEL_W: f32 = 74.0;
+
 fn section_icon(ui: &mut egui::Ui, badge: &str) {
-    crate::ui::theme::text_badge(ui, badge);
+    // v0.6.1 用户反馈：固定宽度列——所有行控件左缘表格式对齐
+    ui.allocate_ui(egui::vec2(FORM_LABEL_W, 22.0), |ui| {
+        crate::ui::theme::text_badge(ui, badge);
+    });
 }
 
 /// 右侧详情面板
@@ -359,14 +364,17 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
     // 单行：输入格式 → 输出格式（v0.4.9 回退——用户澄清要的是**弹层**加长而非控件加宽）
     // v0.6：两行垂直布局——半宽 130px 下长格式名必裁切（截图实证），
     // 可读性优先于行数；每行=小标签+全宽下拉。弹层保持 420 一屏尽览
-    let dd_w = (ui.available_width() - 108.0).max(120.0);
+    // v0.6.1 用户反馈：3D 收回单行——badge+输入半宽+→+输出半宽。
+    // 按钮内长文本截断由用户明确接受（弹层完整显示+420px 高度保留）。
+    // 行宽在行外测量——egui 0.38 Panel 按内容自适应，行内 available_width 计算
+    // 若漏算间距/箭头会溢出几像素，面板每帧被撑大形成反馈循环（实测撑满全窗）。
+    // 预算 30px 覆盖箭头(~9)+三处间距(18)+取整余量，保证行总宽恒小于面板宽。
+    let row_w = ui.available_width();
     ui.horizontal(|ui| {
         section_icon(ui, "3D");
-        ui.spacing_mut().item_spacing.x = 4.0;
-        // 固定宽度标签列——两行下拉左缘对齐
-        ui.allocate_ui(egui::vec2(44.0, 20.0), |ui| { dim_text(ui, t!(lang, "Input:")); });
+        let half = ((row_w - FORM_LABEL_W - 30.0) / 2.0).max(60.0);
         egui::ComboBox::from_id_salt("input3d")
-            .width(dd_w)
+            .width(half)
             .height(420.0)
             .selected_text(if cur3d == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, cur3d.label()).to_string() })
             .show_ui(ui, |ui| {
@@ -378,14 +386,9 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
                         }
                 }
             });
-    });
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        // 隐形占位与 3D badge 同宽——下拉左缘对齐（v0.6）
-        ui.allocate_ui(egui::vec2(30.0, 20.0), |_ui| {});
-        ui.allocate_ui(egui::vec2(44.0, 20.0), |ui| { dim_text(ui, t!(lang, "Output:")); });
+        ui.label(egui::RichText::new("→").size(metrics::FONT_SMALL).color(colors::accent()));
         egui::ComboBox::from_id_salt("output3d")
-            .width(dd_w)
+            .width(half)
             .height(420.0)
             .selected_text(if out_cur == Output3DFormat::Auto { out_auto_label.clone() } else { crate::i18n::tr(lang, out_cur.label()).to_string() })
             .show_ui(ui, |ui| {

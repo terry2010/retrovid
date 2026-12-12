@@ -93,7 +93,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             x264_params: "ref=3",
             audio_bitrate: "128k", crf: 23,
             vt_bitrate: "1200k",
-            use_vt: false,
+            use_vt: true,
         },
         // Vita 浏览器封顶 L3.1——960×544=2040MB 在 L3.1 预算内（3600）
         DeviceKind::Vita => DeviceProfile {
@@ -102,7 +102,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             x264_params: "",
             audio_bitrate: "128k", crf: 22,
             vt_bitrate: "1500k",
-            use_vt: false,
+            use_vt: true,
         },
         // 桌面/未知——通用 720p 档
         DeviceKind::Pc => DeviceProfile {
@@ -111,7 +111,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             x264_params: "",
             audio_bitrate: "128k", crf: 21,
             vt_bitrate: "3000k",
-            use_vt: false,
+            use_vt: true,
         },
     }
 }

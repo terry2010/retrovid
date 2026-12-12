@@ -168,13 +168,15 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     // 生产进度，窗边距≥45s 且距上次扩窗≥45s 时 reload 扩窗（w 参数 cache-bust
     // 防浏览器缓存死 playlist），落点位置经 loadedmetadata 后 currentTime 恢复
     // （diag 双重实证：HLS VOD 程序化 seek=OK、首次用户手势后 play() 可行）。
-    // 完成即刻全窗；ended 撞墙（追到生产前沿）立即扩窗续播；
-    // 用户拖动后 8s 内不打扰。jumpTo 全局暴露给 jump 链接：窗内秒跳窗外扩窗。
+    // v0.9.8 全长预写架构：播放清单出生即全片时长（未产分片预写+挂起服务
+    // 兜底），扩窗引擎退役——追到生产前沿表现为自动缓冲而非 ended，转码
+    // 推进后自然续播。JS 只剩三职：黄条实况、done 一次性精化 reload、jumpTo。
+    // 用户拖动后 8s 内不打扰（done-reload 防抖）。
     let upgrade_js = upgrade
         .map(|u| format!(
             "<div id=\"tcbar\" style=\"padding:6px 8px;background:#332;color:#fd8;font-size:12px\">\
-             transcoding — seek bar works within produced part, grows automatically<br>\
-             変換中——シークバーは生成済み部分でドラッグ可、自動で伸びます</div>\
+             transcoding — full timeline; seeking ahead buffers until ready<br>\
+             変換中——全長シーク可、未変換部は追いつくまでバッファ</div>\
              <script>(function(){{\
              var v=document.getElementById('v');if(!v)return;\
              var PL='{pl}';var ST='{st}';\
@@ -201,9 +203,6 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              if(v.duration&&t<v.duration-1){{try{{v.currentTime=t;}}catch(e){{}}}}\
              else{{reloadAt(t);}}\
              }};\
-             v.addEventListener('ended',function(){{\
-             if(!doneSeen&&Date.now()-lastReload>10000)reloadAt(v.currentTime||0);\
-             }},true);\
              function poll(){{\
              var x=new XMLHttpRequest();\
              x.open('GET',ST,true);\
@@ -219,12 +218,10 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              if(bar&&p.length>3){{\
              var tot=parseInt(p[3],10)||0;\
              if(dn){{bar.style.display='none';}}\
-             else if(tot>0){{bar.innerHTML='transcoding '+fmtT(prod)+' / '+fmtT(tot)+' — bar draggable, grows automatically<br>変換中 '+fmtT(prod)+' / '+fmtT(tot)+'——シーク可、自動で伸びる';}}\
+             else if(tot>0){{bar.innerHTML='transcoding '+fmtT(prod)+' / '+fmtT(tot)+' — full timeline, seek freely<br>変換中 '+fmtT(prod)+' / '+fmtT(tot)+'——全長シーク可';}}\
              }}\
              if(dn&&!doneSeen){{\
-             if(prod-loadedEnd<2){{doneSeen=true;}}else if(!busy){{doneSeen=true;reloadAt(v.currentTime||0);}}\
-             }}else if(!dn&&!doneSeen&&prod-loadedEnd>=45&&(now-lastReload)>=45000&&!busy){{\
-             reloadAt(v.currentTime||0);\
+             doneSeen=true;if(!busy)reloadAt(v.currentTime||0);\
              }}\
              }}\
              if(!doneSeen)setTimeout(poll,5000);\

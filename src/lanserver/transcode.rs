@@ -286,6 +286,14 @@ impl TranscodeManager {
         let mut args: Vec<std::ffi::OsString> = vec![
             "-hide_banner".into(), "-nostdin".into(),
         ];
+        // hwaccel 解码卸载（v0.9.8——CPU 700%→100% 实证）：烧 CPU 的真凶是
+        // 1080p 软解+缩放不是编码（vt/x264 互换 CPU 几乎不变取证）。
+        // 解码上芯片后全链 CPU 崩至单核。不支持的 codec（vc1/mpeg2/10bit-h264）
+        // ffmpeg 自动回退软解——非致命降级，无需白名单
+        if prof.use_vt {
+            args.push("-hwaccel".into());
+            args.push("videotoolbox".into());
+        }
         // 断点续转——输入 seek 到续点（重编码下输入 seek 帧精确），
         // 输出时间戳归零重开——分片网格自洽，接缝处首帧天然 IDR
         if let Some((_, t)) = resume_at {
@@ -694,6 +702,17 @@ impl TranscodeManager {
     pub fn dir_of(&self, item: u64, dev: DeviceKind) -> Option<PathBuf> {
         let map = self.sessions.lock().unwrap();
         map.get(&(item, dev)).map(|s| s.lock().unwrap().dir.clone())
+    }
+
+    /// (done, failed) 轻量状态——挂起服务的生死判定（v0.9.8）
+    pub fn state_of(&self, item: u64, dev: DeviceKind) -> Option<(bool, bool)> {
+        let map = self.sessions.lock().unwrap();
+        let s = map.get(&(item, dev))?;
+        let mut sg = s.lock().unwrap();
+        if !sg.done && !sg.failed && cache_complete(&sg.dir) {
+            sg.done = true;
+        }
+        Some((sg.done, sg.failed))
     }
 
     /// 单会话进度查询——(done, pct)；无会话 None。

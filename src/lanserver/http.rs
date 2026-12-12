@@ -281,24 +281,29 @@ async fn player_page(
 
 /// 跳转刻度链接生成——player 页静态渲染与 /jumpbar 动态刷新的单一逻辑来源
 fn jump_links(shared: &Shared, id: u64, dev: DeviceKind) -> Vec<(String, u32)> {
-    shared.transcoder.seg_count_of(id, dev).map(|n| {
-        // 8 个均匀分布刻度（含 0）——少于 2 分片时无意义；
-        // 小分片数时整数除法会撞车——dedup 去重
+    // v0.9.8 全长架构——刻度分布全片（总时长优先），不再限于已产区域：
+    // 挂起服务兜底未产分片，任何刻度都是合法跳转目标。
+    // probe 失败降级已产区域分布（旧语义）
+    let total_secs = shared.transcoder.input_secs_of(id, dev);
+    let span = if let Some(t) = total_secs.filter(|t| *t > 8.0) {
+        t as u32
+    } else {
+        let n = shared.transcoder.seg_count_of(id, dev).unwrap_or(0);
         if n < 2 {
             return Vec::new();
         }
-        let mut out: Vec<(String, u32)> = Vec::new();
-        for i in 0..8u32 {
-            let seg = (n - 1) * i / 7;
-            let secs = seg * super::transcode::SEG_SECS;
-            let label = format!("{}:{:02}", secs / 60, secs % 60);
-            if out.iter().any(|(l, _)| l == &label) {
-                continue;
-            }
-            out.push((label, secs));
+        (n - 1) * super::transcode::SEG_SECS
+    };
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for i in 0..8u32 {
+        let secs = span * i / 7;
+        let label = format!("{}:{:02}", secs / 60, secs % 60);
+        if out.iter().any(|(l, _)| l == &label) {
+            continue;
         }
-        out
-    }).unwrap_or_default()
+        out.push((label, secs));
+    }
+    out
 }
 
 /// 转码生产进度微端点——player 页扩窗轮询的唯一数据源（v0.9.6）。
@@ -547,11 +552,27 @@ async fn hls_playlist(
     // 前内容无损），而 event 锁死是确定性的零收益——统一形态维护性压倒
     let fake_vod = true;
     let merged = pl.parent().and_then(super::transcode::merged_playlist);
+    // 全长预写判定——转码进行中才预写（完成后 ffmpeg 清单即真理，
+    // probe 时长与真实尾片的细微误差不配污染完成态）
+    let (sess_done, sess_total) = {
+        let s = sess.lock().unwrap();
+        (s.done, s.input_secs)
+    };
+    let windowed = |text: &str| -> String {
+        if sess_done {
+            text.to_string()
+        } else if let Some(t) = sess_total {
+            fullwindow(text, t)
+        } else {
+            text.to_string()
+        }
+    };
     if let Some(n) = params.get("seg").and_then(|s| s.parse::<u32>().ok())
         && n > 0
         && let Some(mt) = merged.as_deref()
         && let Some(rewritten) = rewrite_playlist_text(mt, n)
     {
+        let rewritten = windowed(&rewritten);
         let body = if fake_vod { vodify(&rewritten) } else { rewritten };
         return (
             StatusCode::OK,
@@ -566,7 +587,7 @@ async fn hls_playlist(
         return (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl"), (header::CACHE_CONTROL, "no-cache, no-store")],
-            vodify(&text),
+            vodify(&windowed(&text)),
         ).into_response();
     }
     serve_hls_file(&pl, true).await
@@ -596,7 +617,25 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
     };
     let path: PathBuf = dir.join(&seg);
     if !path.exists() {
-        return (StatusCode::NOT_FOUND, "segment gone").into_response();
+        // 未来分片挂起服务（v0.9.8）——全长预写清单的配套另一半：
+        // 清单预写了未产出分片，seek 到转码前方时请求抵达此处。
+        // 挂起等转码追上（40-60x 倍速下拖 10min≈等 10-15s）而非即 404——
+        // 404 会让播放器直接报错死亡，挂起则表现为一次较长的缓冲。
+        // 生死判定每一拍都做：ffmpeg 死/转码完成即不再等（该分片永不出现）。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            let (done, failed) = shared.transcoder.state_of(id, d).unwrap_or((true, true));
+            if done || failed {
+                return (StatusCode::NOT_FOUND, "segment never produced").into_response();
+            }
+            if std::time::Instant::now() >= deadline {
+                return (StatusCode::SERVICE_UNAVAILABLE, "segment wait timeout").into_response();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            if path.exists() {
+                break;
+            }
+        }
     }
     serve_hls_file(&path, false).await
 }
@@ -606,6 +645,56 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
 /// 对 event 直播流则协议级锁死。服务器撒谎=转码中原生条也可拖——
 /// 窗口只含已产分片，配合 player 页 JS 轮询扩窗补足生长。
 /// "边转边看且可拖"——用户核心诉求的最终形态
+/// 全长预写（v0.9.8 核心）——转码未完成时把未产出分片也预写进清单：
+/// force_key_frames 对齐使分片网格精确 4s（实测 EXTINF=4.000000 零误差），
+/// 播放器开局即见全片时长——进度条不再是"生长中的窗口"，出生即终点。
+/// 未产出分片的请求由 hls_segment 挂起服务兜底（等转码追上）。
+/// 仅在转码进行中调用——完成后 ffmpeg 清单即真理，预写反而引入 probe 误差。
+pub(crate) fn fullwindow(text: &str, total_secs: f64) -> String {
+    if total_secs <= 0.0 {
+        return text.to_string();
+    }
+    let seg_secs = super::transcode::SEG_SECS as f64;
+    let n_total = (total_secs / seg_secs).ceil() as u32;
+    // 现有清单最后一片的序号——续写锚点（分片命名 seg%05d.ts 全局连续）
+    let mut last_seq: Option<u32> = None;
+    for line in text.lines() {
+        if line.starts_with("seg")
+            && let Ok(n) = line
+                .trim_start_matches("seg")
+                .trim_end_matches(".ts")
+                .parse::<u32>()
+        {
+            last_seq = Some(n);
+        }
+    }
+    let Some(last) = last_seq else {
+        return text.to_string(); // 空清单无可续——降级原样
+    };
+    if last + 1 >= n_total {
+        return text.to_string(); // 已齐/超产——无需预写
+    }
+    // 摘除 ENDLIST（vodify 随后统一加回）——预写条目必须插在它之前
+    let mut out = String::with_capacity(text.len() + (n_total - last) as usize * 40);
+    for line in text.lines() {
+        if line.starts_with("#EXT-X-ENDLIST") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    for seq in (last + 1)..n_total {
+        // 末片时长=余数（grid 精确对齐下 probe 时长即真理）
+        let dur = if seq == n_total - 1 {
+            total_secs - seg_secs * (n_total - 1) as f64
+        } else {
+            seg_secs
+        };
+        out.push_str(&format!("#EXTINF:{dur:.6},\nseg{seq:05}.ts\n"));
+    }
+    out
+}
+
 pub(crate) fn vodify(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 64);
     let mut type_seen = false;
@@ -743,4 +832,45 @@ mod tests {
         let out3 = super::vodify(notype);
         assert!(out3.contains("#EXT-X-PLAYLIST-TYPE:VOD"), "兜底插入: {out3}");
     }
+
+    /// 全长预写（v0.9.8 核心）——未产分片补足到全片时长：
+    /// EXTINF 网格精确 4s、末片余数、ENDLIST 摘除（vodify 统一加回）、
+    /// 转码完成/超产后不画蛇添足
+    #[test]
+    fn fullwindow_prewrites_future_segments() {
+        // 转码到一半：3 片已产（12s），全片 26.5s——应补到 7 片（ceil(26.5/4)=7）
+        let partial = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.000000,\nseg00000.ts\n#EXTINF:4.000000,\nseg00001.ts\n#EXTINF:4.000000,\nseg00002.ts\n";
+        let out = super::fullwindow(partial, 26.5);
+        for seq in 3..7 {
+            assert!(out.contains(&format!("seg{seq:05}.ts")), "预写 seg{seq}: {out}");
+        }
+        // 末片余数：26.5 - 4*6 = 2.5
+        assert!(out.contains("#EXTINF:2.500000,"), "末片余数: {out}");
+        // 中部片全部精确 4s
+        assert_eq!(out.matches("#EXTINF:4.000000,").count(), 6, "网格精度: {out}");
+        // 输入无 ENDLIST 输出亦无（vodify 职责）
+        assert!(!out.contains("ENDLIST"));
+    }
+
+    #[test]
+    fn fullwindow_strips_endlist_before_padding() {
+        // event 清单带 ENDLIST（续转代际合并产物可能如此）——预写必须插在它前面
+        let with_end = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.000000,\nseg00000.ts\n#EXT-X-ENDLIST\n";
+        let out = super::fullwindow(with_end, 12.0);
+        assert!(!out.contains("ENDLIST"), "ENDLIST 摘除: {out}");
+        assert!(out.contains("seg00001.ts") && out.contains("seg00002.ts"), "补足: {out}");
+    }
+
+    #[test]
+    fn fullwindow_noop_when_complete_or_unknown() {
+        let full = "#EXTM3U\n#EXTINF:4.000000,\nseg00000.ts\n#EXTINF:4.000000,\nseg00001.ts\n";
+        // 8s 片已齐（2 片×4s）——原样
+        assert_eq!(super::fullwindow(full, 8.0), full);
+        // 0/负时长——原样降级
+        assert_eq!(super::fullwindow(full, 0.0), full);
+        // 超产（probe 低估）——原样不裁
+        assert_eq!(super::fullwindow(full, 4.0), full);
+    }
 }
+
+

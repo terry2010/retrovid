@@ -194,6 +194,45 @@ fn hls_live_transcode_end_to_end() {
     srv.stop();
 }
 
+/// v0.9.8 全长预写架构端到端——N3ds 设备（vt+hwaccel 真路径）：
+/// ① playlist 首响应即全长（未产分片预写）②未来分片请求挂起后送达而非 404
+#[test]
+fn fullwindow_and_pending_segment_e2e() {
+    let input = test_video_isolated(77);
+    if !input.exists() {
+        eprintln!("e2e 资产缺失——跳过");
+        return;
+    }
+    // 资产时长——预写总量的真理来源
+    let ffp = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/ffprobe");
+    let probe = retrovid::ffmpeg::probe::probe(&ffp, &input);
+    let items = vec![ServeItem { id: 77, name: "3ds".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let (st, _, body) = http_get(port, "/live/77/3ds/index.m3u8", "Mozilla/5.0 (New Nintendo 3DS)");
+    assert_eq!(st, 200, "playlist 200");
+    let pl = String::from_utf8_lossy(&body);
+    // ① 全长预写铁证——清单分片条目数==ceil(时长/4)，而非仅已产数
+    if let Ok(pr) = probe {
+        let expect = (pr.duration_secs / 4.0).ceil() as usize;
+        let entries = pl.matches("seg").filter(|_| true).count()
+            .min(pl.lines().filter(|l| l.starts_with("seg")).count());
+        assert_eq!(entries, expect, "首响应即全长（预写）: entries={entries} expect={expect}\n{pl}");
+        assert!(pl.contains("#EXT-X-ENDLIST"), "VOD 形态: {pl}");
+    }
+    // ② 未来分片挂起——清单里最后一片此刻多半未产出，请求应挂起后 200（非即 404）
+    let last_seg = pl.lines().rfind(|l| l.starts_with("seg")).unwrap_or("").to_string();
+    if !last_seg.is_empty() {
+        let url = format!("/live/77/3ds/{last_seg}");
+        let t0 = std::time::Instant::now();
+        let (st2, _, seg2) = http_get(port, &url, "Mozilla/5.0 (New Nintendo 3DS)");
+        // 小资产转码极快——要么挂起后 200，要么已产出直接 200；两者皆合法，
+        // 唯一非法的是 404（旧语义死亡证明）
+        assert_eq!(st2, 200, "未来分片不得 404（挂起服务）: st={st2} after {:?}", t0.elapsed());
+        assert_eq!(seg2[0], 0x47, "MPEG-TS 同步字节");
+    }
+    srv.stop();
+}
+
 /// 转码完成→vod.mp4 自动 remux+faststart+/vod Range 服务（v0.8.2 seek 修复核心证据链）
 #[test]
 fn vod_remux_end_to_end() {

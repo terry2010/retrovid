@@ -42,6 +42,7 @@ open target/release/RetroVid.app # 实机验证打包品
 
 ## 永远不要
 
+- **使用 subagent**——账户并发上限为 1，超过会导致账户禁用 1 小时（用户硬性纪律）
 - 提交 `docs/`、`bin/`、`*.mp4/*.mkv`、Avatar 测试目录（.gitignore 已配）
 - 盲目 `cargo fix`——会删测试专用 import，必须全目标重编译验证
 - 用 brew ffmpeg 调试字幕问题

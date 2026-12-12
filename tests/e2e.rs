@@ -745,23 +745,13 @@ fn e2e_input_output_format_matrix() {
     use retrovid::input3d::{Input3DFormat, Output3DFormat};
     ensure_assets();
     let dir = assets_dir();
-    let inputs = [
-        Input3DFormat::Flat2D, Input3DFormat::Sbs, Input3DFormat::SbsReversed,
-        Input3DFormat::SbsHalf, Input3DFormat::SbsHalfReversed,
-        Input3DFormat::Ou, Input3DFormat::OuReversed,
-        Input3DFormat::OuHalf, Input3DFormat::OuHalfReversed,
-        Input3DFormat::AnaglyphRedCyan, Input3DFormat::AnaglyphRedBlue, Input3DFormat::AnaglyphRedGreen,
-        Input3DFormat::InterleaveRows, Input3DFormat::InterleaveCols,
-    ];
-    let outputs = [
-        Output3DFormat::Sbs, Output3DFormat::SbsHalf, Output3DFormat::Ou, Output3DFormat::OuHalf,
-        Output3DFormat::Mono2D, Output3DFormat::AnaglyphRedCyan, Output3DFormat::AnaglyphGreenMagenta,
-        Output3DFormat::AnaglyphAmberBlue, Output3DFormat::InterleaveRows,
-    ];
+    // v0.7：直接迭代 ALL 并跳过 Auto——新增格式自动纳入矩阵，不再手工同步清单
+    let inputs: Vec<_> = Input3DFormat::ALL.iter().copied().filter(|f| *f != Input3DFormat::Auto).collect();
+    let outputs: Vec<_> = Output3DFormat::ALL.iter().copied().filter(|f| *f != Output3DFormat::Auto).collect();
     let mut failures: Vec<String> = Vec::new();
     let mut total = 0;
-    for inp in inputs {
-        for out in outputs {
+    for inp in inputs.iter().copied() {
+        for out in outputs.iter().copied() {
             total += 1;
             let out_path = out_dir("matrix").join(format!("m_{inp:?}_{out:?}.mkv"));
             let mut spec = make_spec("psvita", &dir.join("hsbs.mkv"), &out_path, inp);

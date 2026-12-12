@@ -60,6 +60,9 @@ fn main() -> eframe::Result<()> {
     let lang = std::env::var("RETROVID_LANG").unwrap_or("en".into());
     let mut state = AppState::new();
     state.settings.language = lang;
+    // v0.7：SHOT_THEME 必须写进 settings——主题 watcher 每帧以 settings 为准，
+    // 仅 install_theme 强制会被 watcher 纠正回去（实测真实配置 light 劫持截图）
+    state.settings.theme = if std::env::var("SHOT_THEME").as_deref() == Ok("light") { "light".into() } else { "dark".into() };
     // 加载真实测试视频（有就用，没有就用假路径）
     let real = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
     let file = if real.exists() { real } else { PathBuf::from("/tmp/demo-video.mkv") };

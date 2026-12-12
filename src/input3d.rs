@@ -404,6 +404,9 @@ mod tests {
     fn labels() {
         assert_eq!(Input3DFormat::SbsHalf.label(), "HSBS");
         assert_eq!(Input3DFormat::ALL.len(), 15);
+        // v0.7 用户要求：输入/输出格式数量必须相等——回归锁
+        assert_eq!(Input3DFormat::ALL.len(), Output3DFormat::ALL.len(), "输入/输出 3D 格式数量必须相等");
+        assert_eq!(Output3DFormat::ALL.len(), 15);
     }
 }
 
@@ -411,42 +414,42 @@ mod tests {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[derive(Default)]
 pub enum Output3DFormat {
-    /// 预设默认：requires_sbs→Sbs，否则→Mono2D
     #[default]
     Auto,
-    /// 全宽左右并列（3DS topos 标准）
     Sbs,
-    /// 半宽左右并列（每眼横向压缩——省空间，兼容性广）
+    SbsReversed,
     SbsHalf,
-    /// 上下排列
+    SbsHalfReversed,
     Ou,
-    /// 半高上下排列
+    OuReversed,
     OuHalf,
-    /// 平面 2D（只取左眼——3D 源转普通设备）
+    OuHalfReversed,
     Mono2D,
-    /// 红蓝红青眼镜（Dubois 算法——重影最少，普通屏幕+红蓝眼镜看 3D）
     AnaglyphRedCyan,
-    /// 绿品红眼镜（Dubois）
     AnaglyphGreenMagenta,
-    /// 琥珀蓝眼镜（Dubois——ColorCode 体系）
     AnaglyphAmberBlue,
-    /// 行交错（被动式 3D 电视/显示器）
     InterleaveRows,
+    InterleaveCols,
 }
-
-
 impl Output3DFormat {
+    // v0.7：与输入侧数量对齐（15=15，用户要求）——反转族服务反眼序设备/片源修正，
+    // 列交错补全交错输出家族。反转=交换双眼堆叠顺序，实现零额外链路成本。
     pub const ALL: &'static [Output3DFormat] = &[
         Self::Auto,
         Self::Sbs,
+        Self::SbsReversed,
         Self::SbsHalf,
+        Self::SbsHalfReversed,
         Self::Ou,
+        Self::OuReversed,
         Self::OuHalf,
+        Self::OuHalfReversed,
         Self::Mono2D,
         Self::AnaglyphRedCyan,
         Self::AnaglyphGreenMagenta,
         Self::AnaglyphAmberBlue,
         Self::InterleaveRows,
+        Self::InterleaveCols,
     ];
 
     pub fn label(&self) -> &'static str {
@@ -461,6 +464,12 @@ impl Output3DFormat {
             Self::AnaglyphGreenMagenta => "Green-Magenta glasses",
             Self::AnaglyphAmberBlue => "Amber-Blue glasses",
             Self::InterleaveRows => "Interlaced rows",
+            // v0.7 新增——复用输入侧同款 label（zh/ja i18n 键已存在）
+            Self::SbsReversed => "SBS Reversed",
+            Self::SbsHalfReversed => "HSBS Reversed",
+            Self::OuReversed => "OU Reversed",
+            Self::OuHalfReversed => "HOU Reversed",
+            Self::InterleaveCols => "Interlaced cols",
         }
     }
 
@@ -486,13 +495,19 @@ impl Output3DFormat {
             Self::AnaglyphGreenMagenta => "[Leye_raw][Reye_raw]hstack,stereo3d=sbsl:agmd",
             Self::AnaglyphAmberBlue => "[Leye_raw][Reye_raw]hstack,stereo3d=sbsl:aybd",
             Self::InterleaveRows => "[Leye_raw][Reye_raw]hstack,stereo3d=sbsl:irl",
+            // v0.7：反序输出——交换双眼堆叠位置（反眼序设备/眼镜适配）
+            Self::SbsReversed => "[Reye_raw][Leye_raw]hstack",
+            Self::SbsHalfReversed => "[Reye_raw][Leye_raw]hstack,scale=iw/2:ih:force_divisible_by=2",
+            Self::OuReversed => "[Reye_raw][Leye_raw]vstack",
+            Self::OuHalfReversed => "[Reye_raw][Leye_raw]vstack,scale=iw:ih/2:force_divisible_by=2",
+            Self::InterleaveCols => "[Leye_raw][Reye_raw]hstack,stereo3d=sbsl:icl",
         }
     }
 
     /// 每眼目标尺寸占预设帧的比例（#4——红蓝/行交错是单帧几何，眼需要全帧尺寸；
     /// SBS/OU 家族眼占半帧宽）
     pub fn eye_is_fullframe(&self) -> bool {
-        matches!(self, Self::AnaglyphRedCyan | Self::AnaglyphGreenMagenta | Self::AnaglyphAmberBlue | Self::InterleaveRows)
+        matches!(self, Self::AnaglyphRedCyan | Self::AnaglyphGreenMagenta | Self::AnaglyphAmberBlue | Self::InterleaveRows | Self::InterleaveCols)
     }
 
     pub fn is_mono(&self) -> bool {

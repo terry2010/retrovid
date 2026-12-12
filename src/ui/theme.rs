@@ -13,12 +13,15 @@ use egui::{Color32, CornerRadius, Stroke, Visuals};
 pub enum ThemeMode {
     Dark,
     Light,
+    /// 跟随系统（v0.7）——解析为 Dark/Light 后应用，系统切换时帧 watcher 自动跟随
+    Auto,
 }
 
 impl ThemeMode {
     pub fn parse(s: &str) -> Self {
         match s {
             "light" => Self::Light,
+            "auto" => Self::Auto,
             _ => Self::Dark,
         }
     }
@@ -26,12 +29,24 @@ impl ThemeMode {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
+            Self::Auto => "auto",
+        }
+    }
+    /// 解析为具体明暗——Auto 读 egui 的 system_theme（eframe 在 macOS 上实时回填），
+    /// 未知/不支持平台回退 Dark
+    pub fn resolve(self, ctx: &egui::Context) -> Self {
+        match self {
+            Self::Auto => match ctx.system_theme() {
+                Some(egui::Theme::Light) => Self::Light,
+                _ => Self::Dark,
+            },
+            m => m,
         }
     }
     pub fn egui_theme(self) -> egui::Theme {
         match self {
-            Self::Dark => egui::Theme::Dark,
             Self::Light => egui::Theme::Light,
+            _ => egui::Theme::Dark,
         }
     }
 }
@@ -105,8 +120,8 @@ impl Palette {
 
     pub fn of(mode: ThemeMode) -> Self {
         match mode {
-            ThemeMode::Dark => Self::dark(),
             ThemeMode::Light => Self::light(),
+            _ => Self::dark(),
         }
     }
 }
@@ -181,14 +196,32 @@ pub fn install(ctx: &egui::Context) {
     install_theme(ctx, ThemeMode::Dark);
 }
 
-/// 主题感知的完整安装/切换——可在运行期重复调用实现即时换肤
+/// 帧 watcher（v0.7 跟随系统）——每帧在中心面板调用：
+/// settings 为 auto 时跟踪 system_theme 变化即时换肤；手动模式下此函数恒为 no-op。
+pub fn sync_system_theme(ctx: &egui::Context, theme_setting: &str) {
+    let want = ThemeMode::parse(theme_setting);
+    let resolved = want.resolve(ctx);
+    let cur = APPLIED_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    let want_idx = match resolved { ThemeMode::Light => 1, _ => 0 };
+    if cur != want_idx {
+        install_theme(ctx, resolved);
+    }
+}
+
+/// 当前已应用的解析后模式（watcher 比对用）——0=Dark 1=Light
+static APPLIED_MODE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 主题感知的完整安装/切换——可在运行期重复调用实现即时换肤。
+/// Auto 在此解析为具体明暗后应用。
 pub fn install_theme(ctx: &egui::Context, mode: ThemeMode) {
+    let mode = mode.resolve(ctx);
+    APPLIED_MODE.store(match mode { ThemeMode::Light => 1, _ => 0 }, std::sync::atomic::Ordering::Relaxed);
     ctx.set_theme(mode.egui_theme());
     set_palette(Palette::of(mode));
     let p = palette();
     let base_visuals = match mode {
-        ThemeMode::Dark => Visuals::dark(),
         ThemeMode::Light => Visuals::light(),
+        _ => Visuals::dark(),
     };
 
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
@@ -249,8 +282,8 @@ pub fn install_theme(ctx: &egui::Context, mode: ThemeMode) {
         v.window_corner_radius = CornerRadius::same(metrics::ROUNDING_CARD);
         v.window_stroke = Stroke::new(1.0, p.border);
         let shadow_color = match mode {
-            ThemeMode::Dark => Color32::from_black_alpha(90),
             ThemeMode::Light => Color32::from_black_alpha(40),
+            _ => Color32::from_black_alpha(90),
         };
         v.window_shadow = egui::epaint::Shadow {
             offset: [0, 4],

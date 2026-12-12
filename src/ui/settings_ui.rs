@@ -33,6 +33,7 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
             {
                 let mut cur = ThemeMode::parse(&state.settings.theme);
                 let opts = [
+                    (ThemeMode::Auto, crate::i18n::tr(lang, "Auto")),
                     (ThemeMode::Dark, crate::i18n::tr(lang, "Dark")),
                     (ThemeMode::Light, crate::i18n::tr(lang, "Light")),
                 ];

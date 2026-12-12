@@ -68,6 +68,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         }
     }
 
+    // 2.5 主题跟随系统 watcher——auto 模式下系统换肤即时跟随（v0.7）
+    theme::sync_system_theme(&ctx, &state.settings.theme);
+
     // 3. 顶栏
     topbar::show(ui, state);
 

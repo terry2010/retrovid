@@ -500,3 +500,78 @@ fn player_live_shows_expectation_hint() {
     assert!(html.contains("转码中") || html.contains("transcoding"), "预期管理提示必须在: {html}");
     srv.stop();
 }
+
+/// v0.9.0 架构核心实证：mkv h264 输入对 3DS 走 remux 切片——
+/// 视频流 copy（不重编码）、playlist 出生即 VOD（ENDLIST）、就绪速度数量级提升
+#[test]
+fn remux_slice_end_to_end() {
+    let input = test_video(); // mkv h264
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 41, name: "2d".into(), input_path: input.clone(), output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let t0 = std::time::Instant::now();
+    let (st, _, _) = http_get(port, "/live/41/3ds/index.m3u8", "Mozilla/5.0 (Nintendo 3DS)");
+    assert_eq!(st, 200);
+    // 等完成——切片应秒级（vs 转码数倍实时）
+    let mut done = false;
+    for _ in 0..100 {
+        if let Some((d, _)) = srv.shared.transcoder.progress_of(41, retrovid::lanserver::device::DeviceKind::N3ds)
+            && d {
+                done = true;
+                break;
+            }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let elapsed = t0.elapsed();
+    assert!(done, "切片会话应完成");
+    assert!(elapsed.as_secs() < 10, "切片必须秒级（vs 转码分钟级）: {elapsed:?}");
+    // playlist 终态必须 ENDLIST=VOD 语义——可拖的出生证明
+    let (st, _, body) = http_get(port, "/live/41/3ds/index.m3u8", "x");
+    assert_eq!(st, 200);
+    let pl = String::from_utf8_lossy(&body);
+    assert!(pl.contains("#EXT-X-ENDLIST"), "切片 playlist 出生即 VOD: {pl}");
+    // vodstatus 必须报就绪（升级机制探针语义）
+    let (st, _, body) = http_get(port, "/vodstatus/41/3ds", "x");
+    assert_eq!(st, 200);
+    assert_eq!(body, b"1", "完成后 vodstatus=1");
+    srv.stop();
+}
+
+/// v0.9.0：3DS 的 player 页升级目标必须是 HLS 重载不是 progressive mp4
+#[test]
+fn player_upgrade_targets_hls_not_mp4() {
+    let input = test_video();
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 43, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let (st, _, body) = http_get(port, "/player/43", "Mozilla/5.0 (Nintendo 3DS)");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("/live/43/3ds/index.m3u8"), "升级目标必须是 HLS: {html}");
+    assert!(!html.contains("/vod/43"), "3DS 不得再用 progressive vod: {html}");
+    // 提示条英日化——3DS 无中文字体 tofu 实证（v0.8.5 真机）
+    assert!(!html.contains("转码中"), "中文提示在 3DS 是乱码必须移除: {html}");
+    srv.stop();
+}
+
+/// v0.9.0：3DS decide 永远 HLS——即使输入是 faststart mp4 兼容文件
+/// （progressive 在该平台 seek 死亡=直发是无意义资产）
+#[test]
+fn n3ds_always_hls_even_for_compatible_mp4() {
+    let mp4 = std::env::temp_dir().join("retrovid-e2e-assets").join("2d.mp4");
+    if !mp4.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 45, name: "2d".into(), input_path: mp4, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let (st, _, body) = http_get(port, "/player/45", "Mozilla/5.0 (Nintendo 3DS)");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("index.m3u8"), "3DS 必须 HLS 即使 mp4 兼容: {html}");
+    assert!(!html.contains("/file/45"), "3DS 不得 progressive: {html}");
+    srv.stop();
+}

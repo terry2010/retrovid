@@ -125,6 +125,35 @@ impl TranscodeManager {
         stereo: super::StereoKind,
         input_secs: Option<f64>,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
+        self.ensure_inner(item, dev, input, ffmpeg, stereo, input_secs, false)
+    }
+
+    /// remux 切片模式——codec 兼容输入免重编码直接分片：
+    /// -c:v copy（视频零成本）+音频转 aac/loudnorm（便宜），I/O 限速秒级出完整 VOD。
+    /// v0.9.0 架构核心：3DS progressive seek 已证死亡，切片是把任意兼容文件
+    /// 秒变可拖 HLS VOD 的唯一正解（vs 转码 15-30 分钟）
+    pub fn ensure_remux(
+        &self,
+        item: u64,
+        dev: DeviceKind,
+        input: &Path,
+        ffmpeg: &Path,
+        input_secs: Option<f64>,
+    ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
+        self.ensure_inner(item, dev, input, ffmpeg, super::StereoKind::None, input_secs, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_inner(
+        &self,
+        item: u64,
+        dev: DeviceKind,
+        input: &Path,
+        ffmpeg: &Path,
+        stereo: super::StereoKind,
+        input_secs: Option<f64>,
+        remux: bool,
+    ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
         // 快路径：已存在
         {
             let map = self.sessions.lock().unwrap();
@@ -142,6 +171,9 @@ impl TranscodeManager {
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
 
         let prof = device::profile(dev);
+        if remux {
+            return self.spawn_remux(item, dev, input, ffmpeg, input_secs, &dir);
+        }
         // 缩放：装盒等比+偶数对齐——超档才缩，小的不放大
         let vf = format!(
             "scale='min({maxw},iw)':'min({maxh},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
@@ -280,6 +312,126 @@ impl TranscodeManager {
 
         let mut map = self.sessions.lock().unwrap();
         // 竞态收口：双人同时 ensure——后到者杀掉自己的，用先到者
+        if let Some(existing) = map.get(&(item, dev)) {
+            drop_session(sess);
+            existing.lock().unwrap().last_touch = Instant::now();
+            return Ok(existing.clone());
+        }
+        map.insert((item, dev), sess.clone());
+        drop(map);
+        self.evict();
+        Ok(sess)
+    }
+
+    /// remux 切片 spawn——共享会话骨架但命令极简：视频 copy 音频转码
+    fn spawn_remux(
+        &self,
+        item: u64,
+        dev: DeviceKind,
+        input: &Path,
+        ffmpeg: &Path,
+        input_secs: Option<f64>,
+        dir: &Path,
+    ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
+        let segpat = dir.join("seg%05d.ts");
+        let playlist = dir.join("index.m3u8");
+        let mut args: Vec<std::ffi::OsString> = Vec::new();
+        for a in [
+            "-hide_banner", "-nostdin",
+            "-i",
+        ] {
+            args.push(a.into());
+        }
+        args.push(input.into());
+        for a in [
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-c:v", "copy",
+            // 音频统一 aac+loudnorm——vorbis/mp3/ac3 源全拉齐（便宜且音量红利照拿）
+            "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+            "-af", "aformat=channel_layouts=stereo:sample_rates=48000,loudnorm=I=-14:TP=-1.5:LRA=11",
+            "-ar", "48000",
+            "-f", "hls",
+            "-hls_list_size", "0",
+            // vod 类型——一次性切片必然 ENDLIST，出生即完全可拖
+            "-hls_playlist_type", "vod",
+        ] {
+            args.push(a.into());
+        }
+        args.push("-hls_time".into());
+        args.push(SEG_SECS.to_string().into());
+        args.push("-hls_segment_filename".into());
+        args.push(segpat.into());
+        args.push(playlist.into());
+        let mut child = Command::new(ffmpeg)
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("remux spawn: {e}"))?;
+
+        let stderr_tail = std::sync::Arc::new(Mutex::new(String::new()));
+        if let Some(err) = child.stderr.take() {
+            let tail = stderr_tail.clone();
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut rdr = err;
+                let mut buf = [0u8; 4096];
+                loop {
+                    match rdr.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let mut t = tail.lock().unwrap();
+                            t.push_str(&String::from_utf8_lossy(&buf[..n]));
+                            if t.len() > 4096 {
+                                let cut = t.len() - 4096;
+                                t.drain(..cut);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        let sess = std::sync::Arc::new(Mutex::new(Session {
+            dir: dir.to_path_buf(),
+            started: Instant::now(),
+            last_touch: Instant::now(),
+            done: false,
+            failed: false,
+            child: Some(child),
+            stderr_tail,
+            input_secs,
+        }));
+
+        // 监控线程——同款 wait 标记（remux 模式不产 vod.mp4：源即 mp4 无须复制）
+        let sess_weak = std::sync::Arc::downgrade(&sess);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                let Some(s) = sess_weak.upgrade() else { break };
+                let mut sg = s.lock().unwrap();
+                if let Some(c) = sg.child.as_mut() {
+                    match c.try_wait() {
+                        Ok(Some(st)) => {
+                            sg.done = st.success();
+                            sg.failed = !st.success();
+                            sg.child = None;
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            sg.failed = true;
+                            sg.child = None;
+                            break;
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+        });
+
+        let mut map = self.sessions.lock().unwrap();
         if let Some(existing) = map.get(&(item, dev)) {
             drop_session(sess);
             existing.lock().unwrap().last_touch = Instant::now();

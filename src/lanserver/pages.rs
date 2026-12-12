@@ -130,14 +130,16 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
         .map(|u| format!("<track kind=\"subtitles\" src=\"{}\" srclang=\"und\" label=\"Subtitles\" default>", esc(u)))
         .unwrap_or_default();
     let video = format!(
-        "<video id=\"v\" controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>"
+        "<video id=\"v\" controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>\
+         <div style=\"padding:8px\"><button style=\"font-size:22px;padding:14px 28px;width:100%\"\
+         onclick=\"var v=document.getElementById('v');v.play();this.style.display='none'\">&#9654; PLAY</button></div>"
     );
 
     // 3D 操作提示——MP4 容器无法携带 stereo 元数据（v0.7.1 实证），
     // frame-packing SEI 已注入但浏览器是否识别未经真机证实——提示是保底 UX。
     // 双语并排：LAN 页面无 i18n 框架，3DS 用户群中日英混杂（三语纪律的务实落地）
     let hint3d = if stereo {
-        "<div style=\"padding:6px 8px;background:#223;color:#adf;font-size:12px\">         3D: 若未自动立体，播放中点右下角 3D Display 选 Side-by-Side<br>         3D video: if not auto-detected, tap 3D Display (bottom-right) &rarr; Side by Side         </div>"
+        "<div style=\"padding:6px 8px;background:#223;color:#adf;font-size:12px\">         3D video: if not auto-detected, tap 3D Display (bottom-right) &rarr; Side by Side<br>         3D映像：自動検出されない場合は右下の 3D Display &rarr; Side by Side         </div>"
     } else {
         ""
     };
@@ -149,7 +151,8 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     let upgrade_js = upgrade
         .map(|u| format!(
             "<div style=\"padding:6px 8px;background:#332;color:#fd8;font-size:12px\">\
-             转码中——进度暂不可拖；完成后自动升级 / transcoding — seeking unlocked automatically when ready</div>\
+             transcoding — seek unlocks automatically when ready<br>\
+             変換中——完了するとシークが自動解除されます</div>\
             <div id=\"upg\" style=\"display:none;padding:6px 8px;background:#232;color:#afa;font-size:12px\">\
              已升级：进度可拖动 / Upgraded — seeking now available</div>\
              <script>(function(){{\
@@ -208,7 +211,9 @@ mod tests {
         let html = player("x", "/f/1", DeviceKind::Vita, None, None, false);
         assert!(html.contains("onclick=\"this.play()\""), "Vita 起播 hack 必须在");
         let html2 = player("x", "/f/1", DeviceKind::Psp, None, None, false);
-        assert!(!html2.contains("onclick"), "其他设备不画蛇添足");
+        // 精确化（v0.9.0）：大 PLAY 按钮也有 onclick（全设备统一手势），
+        // Vita hack 的语义边界是 video 标签上的 this.play()——断言目标必须锚定它
+        assert!(!html2.contains("<video id=\"v\" controls autoplay onclick"), "其他设备 video 标签不画蛇添足");
     }
 
     #[test]

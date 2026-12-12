@@ -112,6 +112,15 @@ pub fn direct_play_ok(dev: DeviceKind, container: &str, vcodec: &str, w: u32, h:
     }
 }
 
+/// remux 切片可行性——codec+尺寸达标即可，容器无所谓：
+/// HLS 是重封装不是直发，mkv/webm 里的 h264 同样能 copy 进 TS 分片。
+/// v0.9.0 架构基石——diag 实证 3DS progressive seek 结构性死亡后，
+/// HLS VOD 是唯一可拖通路，而切片免重编码把就绪时间从 15-30 分钟压到 1-2 分钟
+pub fn remux_ok(dev: DeviceKind, vcodec: &str, w: u32, h: u32) -> bool {
+    let prof = profile(dev);
+    vcodec == "h264" && w <= prof.max_w && h <= prof.max_h
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

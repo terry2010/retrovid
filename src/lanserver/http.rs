@@ -127,6 +127,12 @@ fn acodec_of(pr: &crate::ffmpeg::probe::ProbeResult) -> &str {
 }
 
 fn decide(shared: &Shared, item: &ServeItem, dev: DeviceKind) -> PlayPlan {
+    // v0.9.0 架构转向：3DS 永远 HLS——diag 实证 progressive seek 在该平台
+    // 结构性死亡（seeked 事件说谎、位置纹丝不动），HLS VOD 是唯一可拖通路。
+    // 切片免重编码把就绪压到分钟级，progressive 在 3DS 无任何存在价值
+    if dev == DeviceKind::N3ds {
+        return PlayPlan::LiveTranscode(item.input_path.clone());
+    }
     // 转换产物优先——已按设备预设转好且带 faststart，最理想的流
     if let Some(out) = &item.output_path
         && out.exists()
@@ -240,7 +246,9 @@ async fn player_page(State(shared): State<Arc<Shared>>, Path(id): Path<u64>, hea
     let upgrade = if matches!(plan, PlayPlan::LiveTranscode(_)) {
         Some(pages::PlayerUpgrade {
             status_url: format!("/vodstatus/{id}/{}", dev.key()),
-            vod_url: format!("/vod/{id}/{}", dev.key()),
+            // v0.9.0：升级目标=重载同一 m3u8——此时 playlist 已带 ENDLIST，
+            // 播放器重载即 VOD 语义（可拖）。progressive mp4 在 3DS 已证死亡
+            vod_url: format!("/live/{id}/{}/index.m3u8", dev.key()),
         })
     } else {
         None
@@ -336,7 +344,10 @@ async fn vod_serve(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64
 /// vod 就绪轮询端点——player 页 JS 升级机制的探针（"1"/"0" 文本）
 async fn vod_status(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>) -> Response {
     let d = parse_dev(&dev);
-    let ready = shared.transcoder.vod_of(id, d).is_some();
+    // 语义 v0.9.0：会话完成（HLS 转 VOD 可拖）即就绪——不再以 vod.mp4 为据
+    // （progressive seek 在 3DS 已证死亡，播放器升级目标是 HLS 重载不是 mp4）
+    let ready = shared.transcoder.progress_of(id, d).map(|(done, _)| done).unwrap_or(false)
+        || shared.transcoder.vod_of(id, d).is_some();
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain"), (header::CACHE_CONTROL, "no-cache, no-store")],
@@ -405,7 +416,17 @@ async fn hls_playlist(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(
         PlayPlan::Progressive(_) => item.input_path.clone(),
     };
     let input_secs = probe_cached(&shared, &tc_input).map(|pr| pr.duration_secs);
-    let sess = match shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, item.stereo, input_secs) {
+    // remux/转码分流（v0.9.0 核心）：codec+尺寸达标即切片免重编码——
+    // mkv 里的 h264 同样 copy 得动（容器无关），Avatar 类场景就绪时间 15-30min→1-2min
+    let can_remux = probe_cached(&shared, &tc_input)
+        .map(|pr| device::remux_ok(d, &pr.video_codec, pr.width, pr.height))
+        .unwrap_or(false);
+    let sess = if can_remux {
+        shared.transcoder.ensure_remux(id, d, &tc_input, &shared.ffmpeg, input_secs)
+    } else {
+        shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, item.stereo, input_secs)
+    };
+    let sess = match sess {
         Ok(s) => s,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };

@@ -116,14 +116,15 @@ fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
 /// src_is_hls: Vita/3DS 浏览器对 m3u8 的处理依赖 video 标签 src 直给
 /// live→vod 升级参数——初始 HLS 播放时注入轮询脚本所需
 pub struct PlayerUpgrade {
-    pub status_url: String,
-    /// 升级按钮的跳转前缀——`/player/{id}?seg=`，点击时拼当前分片号
-    pub seek_url_prefix: String,
+    /// 转码生产进度微端点——扩窗轮询数据源（v0.9.6）
+    pub livestat_url: String,
     /// jump 排动态刷新端点——转码推进时链接范围自动生长（v0.9.5）
     pub jumpbar_url: String,
+    /// 无参数基础 playlist URL——扩窗 reload 的地址（cache-bust 参数运行时拼）
+    pub playlist_url: String,
 }
 
-pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, String)]) -> String {
+pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<&str>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, u32)]) -> String {
     let name_e = esc(name);
     let src = esc(src_url);
     // Vita 起播怪癖实证规避：onclick this.play()
@@ -161,36 +162,79 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
         ""
     };
 
-    // live→vod 动态升级——v0.9.1 交互定稿：
-    // 轮询就绪后显示绿按钮（不自动打断播放——转码完成时用户可能正看到关键处），
-    // 点击=跳 /player/{id}?seg=当前分片——playlist 手术从该点起播且已 VOD 化。
-    // 位置保持不靠 JS seek（能力未证），靠服务器端手术（能力已证）——全链路实证
+    // VOD 窗扩窗引擎（v0.9.6 核心交互）——"边转边看且可拖"的最终形态：
+    // 服务端把 event 播放列表伪装成完整 VOD（只含已产分片+ENDLIST 谎言），
+    // 播放器以为是短片=原生条全程可拖（diag 实证能力）；本脚本每 5s 轮询
+    // 生产进度，窗边距≥45s 且距上次扩窗≥45s 时 reload 扩窗（w 参数 cache-bust
+    // 防浏览器缓存死 playlist），落点位置经 loadedmetadata 后 currentTime 恢复
+    // （diag 双重实证：HLS VOD 程序化 seek=OK、首次用户手势后 play() 可行）。
+    // 完成即刻全窗；ended 撞墙（追到生产前沿）立即扩窗续播；
+    // 用户拖动后 8s 内不打扰。jumpTo 全局暴露给 jump 链接：窗内秒跳窗外扩窗。
     let upgrade_js = upgrade
         .map(|u| format!(
             "<div style=\"padding:6px 8px;background:#332;color:#fd8;font-size:12px\">\
-             transcoding — use <b>jump</b> links below to skip ahead; full seek unlocks when ready<br>\
-             変換中——下の jump リンクで先へ飛べます。完了後シーク全面解除</div>\
-            <div id=\"upg\" style=\"display:none;padding:8px\">\
-             <button style=\"font-size:18px;padding:12px;width:100%;background:#263;color:#afa;border:none\"\
-             onclick=\"var v=document.getElementById('v');var t=0;try{{t=v.currentTime||0;}}catch(e){{}};\
-             window.location='{}'+Math.floor(t/4)\">\
-             &#9989; seek ready — tap to unlock / シーク解除</button></div>\
+             transcoding — seek bar works within produced part, grows automatically<br>\
+             変換中——シークバーは生成済み部分でドラッグ可、自動で伸びます</div>\
              <script>(function(){{\
-             var done=false;\
-             function poll(){{if(done)return;\
+             var v=document.getElementById('v');if(!v)return;\
+             var PL='{pl}';var ST='{st}';\
+             var loadedEnd=0,lastReload=0,doneSeen=false,lastUserSeek=0;\
+             v.addEventListener('loadedmetadata',function(){{if(v.duration>0)loadedEnd=v.duration;}},true);\
+             v.addEventListener('seeking',function(){{lastUserSeek=Date.now();}},true);\
+             function reloadAt(t){{\
+             var now=Date.now();lastReload=now;\
+             var paused=v.paused;\
+             var once=false;\
+             var h=function(){{\
+             if(once)return;once=true;\
+             v.removeEventListener('loadedmetadata',h,true);\
+             try{{v.currentTime=Math.max(0,t);}}catch(e){{}}\
+             if(!paused){{try{{v.play();}}catch(e2){{}}}}\
+             }};\
+             v.addEventListener('loadedmetadata',h,true);\
+             var sep=PL.indexOf('?')>=0?'&':'?';\
+             v.src=PL+sep+'w='+Math.floor(now/1000);\
+             try{{if(v.load)v.load();}}catch(e3){{}}\
+             }}\
+             window.jumpTo=function(t){{\
+             if(v.duration&&t<v.duration-1){{try{{v.currentTime=t;}}catch(e){{}}}}\
+             else{{reloadAt(t);}}\
+             }};\
+             v.addEventListener('ended',function(){{\
+             if(!doneSeen&&Date.now()-lastReload>10000)reloadAt(v.currentTime||0);\
+             }},true);\
+             function poll(){{\
              var x=new XMLHttpRequest();\
-             x.open('GET','{}',true);\
+             x.open('GET',ST,true);\
              x.onreadystatechange=function(){{\
              if(x.readyState==4){{\
-             if(x.status==200&&x.responseText.charAt(0)=='1'){{\
-             done=true;\
-             var b=document.getElementById('upg');\
-             if(b)b.style.display='block';\
-             }}else{{setTimeout(poll,3000);}}\
-             }}}};\
+             if(x.status==200){{\
+             var p=x.responseText.split('|');\
+             var prod=parseInt(p[0],10)||0;\
+             var dn=(p[1]=='1');\
+             var now=Date.now();\
+             var busy=(now-lastUserSeek)<8000;\
+             if(dn&&!doneSeen){{\
+             if(prod-loadedEnd<2){{doneSeen=true;}}else if(!busy){{doneSeen=true;reloadAt(v.currentTime||0);}}\
+             }}else if(!dn&&!doneSeen&&prod-loadedEnd>=45&&(now-lastReload)>=45000&&!busy){{\
+             reloadAt(v.currentTime||0);\
+             }}\
+             }}\
+             if(!doneSeen)setTimeout(poll,5000);\
+             }}\
+             }};\
              x.send(null);}}\
-             setTimeout(poll,3000);}})();\
-             (function(){{\
+             setTimeout(poll,5000);\
+             }})();</script>",
+            pl = esc(&u.playlist_url),
+            st = esc(&u.livestat_url)
+        ))
+        .unwrap_or_default();
+
+    // jump 排生长轮询——独立于扩窗引擎（jumpTo 定义之后才会触发，5s 延迟保底）
+    let jumpbar_js = upgrade
+        .map(|u| format!(
+            "<script>(function(){{\
              function refresh(){{\
              var x=new XMLHttpRequest();\
              x.open('GET','{}',true);\
@@ -203,8 +247,6 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              setTimeout(refresh,5000);}}\
              setTimeout(refresh,5000);\
              }})();</script>",
-            esc(&u.status_url),
-            esc(&u.seek_url_prefix),
             esc(&u.jumpbar_url)
         ))
         .unwrap_or_default();
@@ -216,10 +258,10 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     // 容器始终存在（哪怕空）——否则轮询无处挂载
     let jump_inner = if jumps.len() > 1 {
         let mut inner = String::from("jump: ");
-        for (label, url) in jumps {
+        for (label, secs) in jumps {
             inner.push_str(&format!(
-                "<a style=\"color:#8cf;text-decoration:none;padding:4px 6px\" href=\"{}\">{}</a> ",
-                esc(url), esc(label)
+                "<a style=\"color:#8cf;text-decoration:none;padding:4px 6px\" href=\"#\" onclick=\"jumpTo({secs});return false\">{}</a> ",
+                esc(label)
             ));
         }
         inner
@@ -233,7 +275,7 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{name_e}</title></head>\
-         <body style=\"margin:0;background:#000\">{video}{hint3d}{upgrade_js}{jump_bar}\
+         <body style=\"margin:0;background:#000\">{video}{hint3d}{upgrade_js}{jumpbar_js}{jump_bar}\
          <div style=\"padding:8px\"><a style=\"color:#69f\" href=\"{src}\">{name_e}</a></div>\
          </body></html>"
     )

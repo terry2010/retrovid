@@ -314,12 +314,16 @@ fn player_injects_upgrade_poll_when_live() {
     let (st, _, body) = http_get(port, "/player/21", "Tilefinch/0.1");
     assert_eq!(st, 200);
     let html = String::from_utf8_lossy(&body);
-    assert!(html.contains("vodstatus/21/psp"), "轮询端点引用: {html}");
+    assert!(html.contains("livestat/21/psp"), "扩窗轮询端点引用: {html}");
     assert!(html.contains("XMLHttpRequest"), "ES5 轮询脚本: {html}");
-    // vodstatus 端点——转码未完成前应为 0
-    let (st, _, body) = http_get(port, "/vodstatus/21/psp", "x");
+    // livestat 端点——`已产秒|done|分片数` 三字段形态
+    let (st, _, body) = http_get(port, "/livestat/21/psp", "x");
     assert_eq!(st, 200);
-    assert!(body == b"0" || body == b"1", "端点语义: {:?}", String::from_utf8_lossy(&body));
+    let text = String::from_utf8_lossy(&body);
+    let parts: Vec<&str> = text.split('|').collect();
+    assert_eq!(parts.len(), 3, "livestat 三字段: {text}");
+    assert!(parts[0].parse::<u32>().is_ok(), "已产秒数字: {text}");
+    assert!(parts[1] == "0" || parts[1] == "1", "done 布尔: {text}");
     srv.stop();
 }
 
@@ -649,15 +653,16 @@ fn player_seg_param_flows_to_src() {
     let html2 = String::from_utf8_lossy(&body2);
     // 分片可能尚未产出——有 jump 则必须链接正确，无则待真机
     if html2.contains("jump:") {
-        assert!(html2.contains("/player/53?seg="), "jump 链接格式: {html2}");
+        assert!(html2.contains("onclick=\"jumpTo("), "jump 链接必须纯 JS 定点跳（v0.9.6）: {html2}");
+        assert!(!html2.contains("/player/53?seg="), "整页重载手术链接已退役: {html2}");
     }
     srv.stop();
 }
 
-/// v0.9.1：升级按钮是手势点击跳转不是 JS 热切换——
-/// 旧 vid.src 切换在系统播放器接管态可靠性从未证实，按钮+手术是全实证链
+/// v0.9.6 架构更迭：绿按钮+手术跳转让位于 VOD 窗扩窗引擎——
+/// 窗内原生条可拖+jumpTo 定点跳，按钮交互整个退役（用户从未发现过它）
 #[test]
-fn upgrade_button_uses_surgery_not_hotswap() {
+fn windowing_engine_replaces_upgrade_button() {
     let input = test_video_isolated(55);
     if !input.exists() {
         return;
@@ -667,9 +672,33 @@ fn upgrade_button_uses_surgery_not_hotswap() {
     let (st, _, body) = http_get(port, "/player/55", "Mozilla/5.0 (Nintendo 3DS)");
     assert_eq!(st, 200);
     let html = String::from_utf8_lossy(&body);
-    assert!(html.contains("seek ready"), "升级按钮必须在: {html}");
-    assert!(html.contains("/player/55?seg="), "按钮必须走手术跳转: {html}");
-    assert!(!html.contains("vid.src"), "JS 热切换已废除: {html}");
+    assert!(!html.contains("seek ready"), "绿按钮已退役: {html}");
+    // 扩窗引擎三要素：reloadAt（扩窗重载）/jumpTo（定点跳）/livestat（数据源）
+    assert!(html.contains("reloadAt"), "扩窗函数必须在: {html}");
+    assert!(html.contains("window.jumpTo"), "jumpTo 全局暴露: {html}");
+    assert!(html.contains("/livestat/55/3ds"), "livestat 数据源: {html}");
+    // cache-bust——防浏览器缓存死 playlist 导致扩窗拿到的永远是旧窗
+    assert!(html.contains("'w='+"), "cache-bust 参数: {html}");
+    srv.stop();
+}
+
+/// v0.9.6 核心实证：VOD 伪装——重编码路径的 playlist 碟上永远是 TYPE:EVENT
+/// （ffmpeg event muxer 完成后不改头），但服务出来的必须改写为 VOD+ENDLIST——
+/// 3DS 原生条可拖的唯一形态（diag hls:postseek=OK 实证的依据）
+#[test]
+fn fake_vod_playlist_always_vod_shaped() {
+    let input = test_video_isolated(57);
+    if !input.exists() {
+        return;
+    }
+    let items = vec![ServeItem { id: 57, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    let (st, _, body) = http_get(port, "/live/57/3ds/index.m3u8", "x");
+    assert_eq!(st, 200);
+    let pl = String::from_utf8_lossy(&body);
+    assert!(pl.contains("#EXT-X-ENDLIST"), "伪装窗必须 ENDLIST: {pl}");
+    assert!(pl.contains("#EXT-X-PLAYLIST-TYPE:VOD"), "必须改写为 VOD 类型: {pl}");
+    assert!(!pl.contains("TYPE:EVENT"), "EVENT 语义必须绝迹: {pl}");
     srv.stop();
 }
 
@@ -696,7 +725,7 @@ fn jumpbar_endpoint_grows_with_progress() {
     let html = String::from_utf8_lossy(&body);
     // 完成品 5s 片=2 分片——n=2 时刻度少但有排
     if html.contains("jump:") {
-        assert!(html.contains("/player/61?seg="), "jump 链接格式: {html}");
+        assert!(html.contains("onclick=\"jumpTo("), "jumpbar 链接必须 jumpTo 格式: {html}");
     }
     // player 页必须挂载 jumpbar 容器+轮询脚本
     let (_, _, pbody) = http_get(port, "/player/61", "Mozilla/5.0 (Nintendo 3DS)");

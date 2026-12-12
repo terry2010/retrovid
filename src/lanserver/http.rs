@@ -72,6 +72,7 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/diag/log", get(diag_log))
         .route("/live/{id}/{dev}/index.m3u8", get(hls_playlist))
         .route("/jumpbar/{id}/{dev}", get(jumpbar))
+        .route("/livestat/{id}/{dev}", get(livestat))
         .route("/live/{id}/{dev}/{seg}", get(hls_segment))
         .route("/{dev}", get(index_manual))
         .with_state(shared)
@@ -255,9 +256,9 @@ async fn player_page(
     // 静态页面决策导致转码完成前打开的播放整场锁死 HLS 直播语义=全程不可拖）
     let upgrade = if matches!(plan, PlayPlan::LiveTranscode(_)) {
         Some(pages::PlayerUpgrade {
-            status_url: format!("/vodstatus/{id}/{}", dev.key()),
-            seek_url_prefix: format!("/player/{id}?seg="),
+            livestat_url: format!("/livestat/{id}/{}", dev.key()),
             jumpbar_url: format!("/jumpbar/{id}/{}", dev.key()),
+            playlist_url: format!("/live/{id}/{}/index.m3u8", dev.key()),
         })
     } else {
         None
@@ -274,14 +275,14 @@ async fn player_page(
 }
 
 /// 跳转刻度链接生成——player 页静态渲染与 /jumpbar 动态刷新的单一逻辑来源
-fn jump_links(shared: &Shared, id: u64, dev: DeviceKind) -> Vec<(String, String)> {
+fn jump_links(shared: &Shared, id: u64, dev: DeviceKind) -> Vec<(String, u32)> {
     shared.transcoder.seg_count_of(id, dev).map(|n| {
         // 8 个均匀分布刻度（含 0）——少于 2 分片时无意义；
         // 小分片数时整数除法会撞车——dedup 去重
         if n < 2 {
             return Vec::new();
         }
-        let mut out: Vec<(String, String)> = Vec::new();
+        let mut out: Vec<(String, u32)> = Vec::new();
         for i in 0..8u32 {
             let seg = (n - 1) * i / 7;
             let secs = seg * super::transcode::SEG_SECS;
@@ -289,10 +290,23 @@ fn jump_links(shared: &Shared, id: u64, dev: DeviceKind) -> Vec<(String, String)
             if out.iter().any(|(l, _)| l == &label) {
                 continue;
             }
-            out.push((label, format!("/player/{id}?seg={seg}")));
+            out.push((label, secs));
         }
         out
     }).unwrap_or_default()
+}
+
+/// 转码生产进度微端点——player 页扩窗轮询的唯一数据源（v0.9.6）。
+/// 响应体 `已产秒数|done|分片数`——纯文本一行，ES5 解析零负担
+async fn livestat(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>) -> Response {
+    let d = parse_dev(&dev);
+    let segs = shared.transcoder.seg_count_of(id, d).unwrap_or(0);
+    let done = shared.transcoder.progress_of(id, d).map(|(dn, _)| dn).unwrap_or(false);
+    let body = format!("{}|{}|{}", segs * super::transcode::SEG_SECS, if done { 1 } else { 0 }, segs);
+    (
+        [(header::CONTENT_TYPE, "text/plain"), (header::CACHE_CONTROL, "no-cache, no-store")],
+        body,
+    ).into_response()
 }
 
 /// jump 排 HTML fragment——ES5 轮询 innerHTML 替换的载体。
@@ -305,10 +319,12 @@ async fn jumpbar(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, 
     let mut html = String::new();
     if jumps.len() > 1 {
         html.push_str("jump: ");
-        for (label, url) in &jumps {
+        for (label, secs) in &jumps {
+            // 纯 JS 定点跳（v0.9.6）——窗内直接 currentTime 秒跳（diag 实证能力），
+            // 窗外 reload 扩窗后落点——不再整页重载（v0.9.1 手术链接形态退役）
             html.push_str(&format!(
-                "<a style=\"color:#8cf;text-decoration:none;padding:4px 6px\" href=\"{}\">{}</a> ",
-                url.replace('&', "&amp;"), label
+                "<a style=\"color:#8cf;text-decoration:none;padding:4px 6px\" href=\"#\" onclick=\"jumpTo({secs});return false\">{}</a> ",
+                label
             ));
         }
     }
@@ -520,14 +536,28 @@ async fn hls_playlist(
     }
     let _ = headers;
     // playlist 手术——?seg=N 从任意分片起播（pseudo-streaming 伪拖动核心）
+    // VOD 伪装窗（v0.9.6）——转码中也以"完整短片"形态供片，原生进度条
+    // 从第一分钟可拖。全设备统一：JS 死亡平台的退化代价仅是停在窗边（ended
+    // 前内容无损），而 event 锁死是确定性的零收益——统一形态维护性压倒
+    let fake_vod = true;
     if let Some(n) = params.get("seg").and_then(|s| s.parse::<u32>().ok())
         && n > 0
         && let Some(rewritten) = rewrite_playlist_from(&pl, n)
     {
+        let body = if fake_vod { vodify(&rewritten) } else { rewritten };
         return (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl"), (header::CACHE_CONTROL, "no-cache, no-store")],
-            rewritten,
+            body,
+        ).into_response();
+    }
+    if fake_vod
+        && let Ok(text) = std::fs::read_to_string(&pl)
+    {
+        return (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl"), (header::CACHE_CONTROL, "no-cache, no-store")],
+            vodify(&text),
         ).into_response();
     }
     serve_hls_file(&pl, true).await
@@ -560,6 +590,39 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
         return (StatusCode::NOT_FOUND, "segment gone").into_response();
     }
     serve_hls_file(&path, false).await
+}
+
+/// VOD 伪装（v0.9.6 核心）——event 播放列表改写为"完整 VOD"形态：
+/// diag 实证 3DS 对带 ENDLIST 的播放列表原生可拖（hls:postseek=OK），
+/// 对 event 直播流则协议级锁死。服务器撒谎=转码中原生条也可拖——
+/// 窗口只含已产分片，配合 player 页 JS 轮询扩窗补足生长。
+/// "边转边看且可拖"——用户核心诉求的最终形态
+pub(crate) fn vodify(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut type_seen = false;
+    let mut endlist_seen = false;
+    for line in text.lines() {
+        if line.starts_with("#EXT-X-PLAYLIST-TYPE:") {
+            out.push_str("#EXT-X-PLAYLIST-TYPE:VOD\n");
+            type_seen = true;
+            continue;
+        }
+        if line.starts_with("#EXT-X-ENDLIST") {
+            endlist_seen = true;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !type_seen {
+        // ffmpeg 总会写 TYPE——此分支仅兜底手术/异常产物：插在 EXTM3U 后
+        if let Some(pos) = out.find('\n') {
+            out.insert_str(pos + 1, "#EXT-X-PLAYLIST-TYPE:VOD\n");
+        }
+    }
+    if !endlist_seen {
+        out.push_str("#EXT-X-ENDLIST\n");
+    }
+    out
 }
 
 /// playlist 手术——从第 N 分片起重写（pseudo-streaming 古典伎巧）：
@@ -652,5 +715,23 @@ mod tests {
         // 0=不手术
         let out3 = super::rewrite_playlist_from(&pl, 0).unwrap();
         assert!(out3.contains("seg00000"), "seg0 全保留");
+    }
+
+    #[test]
+    fn vodify_rewrites_event_to_vod() {
+        // event 原型（ffmpeg 实况——完成后 TYPE 头也不变）必须改写为 VOD+补 ENDLIST
+        let ev = "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:4.0,\nseg00000.ts\n";
+        let out = super::vodify(ev);
+        assert!(out.contains("#EXT-X-PLAYLIST-TYPE:VOD"), "TYPE 改写: {out}");
+        assert!(!out.contains("TYPE:EVENT"), "EVENT 绝迹: {out}");
+        assert!(out.trim_end().ends_with("#EXT-X-ENDLIST"), "ENDLIST 补尾: {out}");
+        // 已有 ENDLIST 不得重复
+        let done = format!("{ev}#EXT-X-ENDLIST\n");
+        let out2 = super::vodify(&done);
+        assert_eq!(out2.matches("#EXT-X-ENDLIST").count(), 1, "ENDLIST 不重复: {out2}");
+        // 无 TYPE 行的兜底插入
+        let notype = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4.0,\nseg00000.ts\n";
+        let out3 = super::vodify(notype);
+        assert!(out3.contains("#EXT-X-PLAYLIST-TYPE:VOD"), "兜底插入: {out3}");
     }
 }

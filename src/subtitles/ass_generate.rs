@@ -406,14 +406,15 @@ Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
         let root = Path::new("/out");
         // #10：默认派生名 = 输入stem.预设tag（3ds-sbs → sbs.3ds）
         let p = output_path_for(&job, preset, root);
-        assert_eq!(p, PathBuf::from("/out/3DS/film name.sbs.3ds.mp4"));
+        // v0.7.1：3ds-sbs 容器 mkv 化（StereoMode 元素唯一载体——mp4 保不住）
+        assert_eq!(p, PathBuf::from("/out/3DS/film name.sbs.3ds.mkv"));
         job.demo_secs = Some(10);
         let p2 = output_path_for(&job, preset, root);
-        assert_eq!(p2, PathBuf::from("/out/demo/film name.sbs.3ds_demo10s.mp4"));
+        assert_eq!(p2, PathBuf::from("/out/demo/film name.sbs.3ds_demo10s.mkv"));
         // 自定义输出名覆盖派生
         job.output_name = Some("我的电影.final".into());
         let p3 = output_path_for(&job, preset, root);
-        assert_eq!(p3, PathBuf::from("/out/demo/我的电影.final_demo10s.mp4"));
+        assert_eq!(p3, PathBuf::from("/out/demo/我的电影.final_demo10s.mkv"));
         // 预设 tag 规则：连字符分段反转点连
         assert_eq!(preset_name_tag("3ds-sbs"), "sbs.3ds");
         assert_eq!(preset_name_tag("psp"), "psp");

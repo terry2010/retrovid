@@ -329,8 +329,15 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
         args.push("-movflags".into());
         args.push(mf.clone());
     }
-    // 注：-stereo_mode muxer 选项在 ffmpeg 9.x 不存在；输出经 hstack 合成后不携带
-    // stereo3d side data，无需额外处理（e2e 验证）
+    // —— 立体排布元数据注入（v0.7.1）——
+    // 输出经 hstack/vstack 合成后不携带 stereo3d side data——而 Video player for 3DS
+    // 等播放器恰恰靠它识别 3D 并切分双眼（缺之则永远按 2D 平面播放，用户实测）。
+    // matroska muxer 会把 stereo_mode 元数据转成原生 StereoMode 元素完成往返；
+    // mp4 容器无此元素 silently 丢弃——注入无害（实证：ffmpeg 不报错）。
+    if let Some(sm) = spec.output3d.stereo_mode_metadata() {
+        args.push("-metadata:s:v:0".into());
+        args.push(format!("stereo_mode={sm}"));
+    }
     args.push("-f".into());
     args.push(spec.preset.container.format.clone());
     args.push(spec.output.to_string_lossy().to_string());
@@ -634,6 +641,33 @@ mod tests {
         // psp baseline profile
         assert!(joined.contains("-profile:v baseline"));
         assert!(joined.contains("-level 2.1"));
+    }
+
+    #[test]
+    fn stereo_metadata_injected_for_packed_output() {
+        // v0.7.1：SBS/OU 族输出必须注入 stereo_mode——Video player for 3DS 靠它切眼
+        let mut spec = spec_for("3ds-sbs");
+        spec.input3d = Input3DFormat::Sbs;
+        spec.output3d = Output3DFormat::Sbs;
+        let joined = build_args(&spec).join(" ");
+        assert!(joined.contains("-metadata:s:v:0 stereo_mode=left_right"), "SBS→left_right: {joined}");
+
+        spec.output3d = Output3DFormat::SbsReversed;
+        assert!(build_args(&spec).join(" ").contains("stereo_mode=right_left"), "反序→right_left");
+        spec.output3d = Output3DFormat::Ou;
+        assert!(build_args(&spec).join(" ").contains("stereo_mode=top_bottom"), "OU→top_bottom");
+        spec.output3d = Output3DFormat::OuHalfReversed;
+        assert!(build_args(&spec).join(" ").contains("stereo_mode=bottom_top"), "HOU反序→bottom_top");
+    }
+
+    #[test]
+    fn stereo_metadata_absent_for_non_packed_output() {
+        let mut spec = spec_for("3ds-sbs");
+        spec.input3d = Input3DFormat::Sbs;
+        for f in [Output3DFormat::Mono2D, Output3DFormat::AnaglyphRedCyan, Output3DFormat::InterleaveRows, Output3DFormat::InterleaveCols] {
+            spec.output3d = f;
+            assert!(!build_args(&spec).join(" ").contains("stereo_mode"), "{f:?} 不应注入立体元数据");
+        }
     }
 
     #[test]

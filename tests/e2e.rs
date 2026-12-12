@@ -280,7 +280,7 @@ fn e2e_2d_basic_conversion() {
 fn e2e_sbs_output_dimensions() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("sbs").join("out.mp4");
+    let out = out_dir("sbs").join("out.mkv");
     let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec), "SBS 转换必须成功");
     let pr = probe_out(&out);
@@ -288,10 +288,57 @@ fn e2e_sbs_output_dimensions() {
 }
 
 #[test]
+fn e2e_sbs_output_carries_stereo_side_data() {
+    // v0.7.1 用户实证修复：Video player for 3DS 靠 AV_PKT_DATA_STEREO3D 检测 3D——
+    // matroska 容器 + stereo_mode 元数据是唯一通路（mp4 往返即丢，已实证）
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("stereo_tag").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
+    assert!(run_ffmpeg(&spec), "SBS 转换必须成功");
+    // 绕开内部 probe——直接问 ffprobe side data（检测语义与播放器完全一致）
+    let output = std::process::Command::new(bins().ffprobe.clone())
+        .args(["-v", "error", "-show_streams", "-select_streams", "v:0"])
+        .arg(&out)
+        .output().expect("ffprobe 运行");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("side_data_type=Stereo 3D"), "输出必须携带 Stereo 3D side data:\n{text}");
+    assert!(text.contains("type=side by side"), "必须为 SBS 排布:\n{text}");
+    // 容器必须为 matroska——mp4 保不住（病根实证）
+    let fmt = std::process::Command::new(bins().ffprobe.clone())
+        .args(["-v", "error", "-show_entries", "format=format_name", "-of", "csv=p=0"])
+        .arg(&out)
+        .output().expect("ffprobe 运行");
+    assert!(String::from_utf8_lossy(&fmt.stdout).contains("matroska"), "3ds-sbs 输出必须为 matroska");
+}
+
+#[test]
+fn e2e_mp4_drops_stereo_side_data_negative_control() {
+    // 阴性对照：同样的元数据写进 mp4 必然丢失——锁定病根认知不退化
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("stereo_mp4").join("out.mp4");
+    // 手工跑一条等价 mp4 命令（不经过预设——预设已是 mkv）
+    let st = std::process::Command::new(bins().ffmpeg.clone())
+        .args(["-y", "-i"]).arg(dir.join("sbs.mkv"))
+        .args(["-t", "1", "-c:v", "libx264", "-crf", "30", "-s", "800x240",
+               "-metadata:s:v:0", "stereo_mode=left_right", "-f", "mp4"])
+        .arg(&out)
+        .status().expect("ffmpeg 运行");
+    assert!(st.success());
+    let output = std::process::Command::new(bins().ffprobe.clone())
+        .args(["-v", "error", "-show_streams", "-select_streams", "v:0"])
+        .arg(&out)
+        .output().expect("ffprobe 运行");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("side_data_type=Stereo 3D"), "mp4 必须丢失 side data（阴性对照）");
+}
+
+#[test]
 fn e2e_hsbs_aspect_restored() {
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("hsbs").join("out.mp4");
+    let out = out_dir("hsbs").join("out.mkv");
     let spec = make_spec("3ds-sbs", &dir.join("hsbs.mkv"), &out, Input3DFormat::SbsHalf);
     assert!(run_ffmpeg(&spec), "HSBS 转换必须成功");
     let pr = probe_out(&out);
@@ -726,15 +773,18 @@ fn e2e_psvita_preset() {
 }
 
 #[test]
-fn e2e_no_stereo_metadata_leak() {
+fn e2e_packed_output_carries_stereo_metadata() {
+    // v0.7.1 信念反转：旧测试断言"不得带 stereo 元数据"——那是错误认知的化身，
+    // 正是它导致 Video player for 3DS 无法识别 3D（用户实测）。正确行为：
+    // packed 输出（SBS/OU 族）必须显式注入 stereo_mode——hstack 后 side data 自然
+    // 消除恰恰是要修复的问题，不是期望行为。
     ensure_assets();
     let dir = assets_dir();
-    let out = out_dir("nostereo").join("out.mp4");
+    let out = out_dir("nostereo").join("out.mkv");
     let spec = make_spec("3ds-sbs", &dir.join("sbs.mkv"), &out, Input3DFormat::Sbs);
     assert!(run_ffmpeg(&spec));
     let pr = probe_out(&out);
-    // 输出不应携带 stereo_mode side data（hstack 合成后自然消除）
-    assert!(pr.stereo_mode.is_none(), "输出不得带 stereo 元数据: {:?}", pr.stereo_mode);
+    assert!(pr.stereo_mode.is_some(), "packed 输出必须带 stereo 元数据（3DS 播放器检测依赖）: {:?}", pr.stereo_mode);
 }
 
 /// v0.5.4 审计六轮：输入×输出格式全矩阵验证——14 输入 × 9 输出 = 126 组合，

@@ -473,6 +473,19 @@ impl Output3DFormat {
         }
     }
 
+    /// 立体排布元数据（v0.7.1）——matroska 容器转为原生 StereoMode 元素，
+    /// Video player for 3DS 等播放器据此检测 3D 并切分双眼；mp4 丢弃（无害）。
+    /// 眼序语义：帧内左半/右半（或上半/下半）分别属于哪只眼。
+    pub fn stereo_mode_metadata(&self) -> Option<&'static str> {
+        match self {
+            Self::Sbs | Self::SbsHalf => Some("left_right"),
+            Self::SbsReversed | Self::SbsHalfReversed => Some("right_left"),
+            Self::Ou | Self::OuHalf => Some("top_bottom"),
+            Self::OuReversed | Self::OuHalfReversed => Some("bottom_top"),
+            _ => None,
+        }
+    }
+
     /// Auto 解析：按预设推导
     pub fn resolve(&self, preset_requires_sbs: bool) -> Self {
         match self {

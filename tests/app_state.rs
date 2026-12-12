@@ -71,7 +71,7 @@ fn build_task_composes_spec() {
     let task = app.build_task(id).expect("任务构建");
     assert_eq!(task.job_id, id);
     assert_eq!(task.spec.preset.meta.id, "3ds-sbs");
-    assert!(task.spec.output.to_string_lossy().ends_with(".mp4"), "输出为 mp4: {}", task.spec.output.display());
+    assert!(task.spec.output.to_string_lossy().ends_with(".mkv"), "3ds-sbs 输出为 mkv（v0.7.1 stereo 元数据载体）: {}", task.spec.output.display());
 }
 
 #[test]

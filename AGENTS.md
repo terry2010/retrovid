@@ -18,7 +18,7 @@ open target/release/RetroVid.app # 实机验证打包品
 3. **`-ss` 输入 seek 会重置输出时间戳**——生成的 ASS 字幕事件必须按 seek_secs 平移，否则试转/测试弹窗里字幕永不出现。
 4. **`-map` 一旦使用，ffmpeg 自动流选择全部失效**——视频+音频必须成对显式映射。
 5. **crop 滤镜 x/y 表达式中输出宽度是 `ow` 不是 `w`**。
-6. **`-stereo_mode` 不是 matroska muxer 选项**——不要用。
+6. **`-stereo_mode` 不是 matroska muxer 选项**——不要用；但 **`-metadata:s:v:0 stereo_mode=left_right` 是 3D 输出的必需标注**：matroska muxer 会把它转成原生 StereoMode 元素（Video player for 3DS 靠 AV_PKT_DATA_STEREO3D side data 检测 3D 并切眼，缺则永远平面播放）；mp4 容器保不住此元数据——3D 输出必须用 mkv。build_args 已按 output3d 自动注入。
 7. UI 必须是纯渲染薄层，状态机/逻辑全在 `app.rs` 无头模块（覆盖率门禁前提）。
 8. SBS 拆分链末尾必须 `pad=400:240`——窄幅内容不补黑边 topos 不认。
 

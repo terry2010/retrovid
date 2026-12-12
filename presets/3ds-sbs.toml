@@ -1,7 +1,7 @@
 [meta]
 id = "3ds-sbs"
 name = "3DS (SBS 3D)"
-description = "SBS 3D -> 800x240 H.264 for topos player"
+description = "SBS 3D -> 800x240 MKV for Video player for 3DS (stereo tagged)"
 category = "nintendo"
 requires_sbs = true
 
@@ -24,15 +24,18 @@ colorspace = "bt709"
 [audio]
 # 响度归一化（EBU R128——便携设备小扬声器默认开；改 false 关闭）
 loudnorm = true
-codec = "aac"
+# vorbis——Video player for 3DS 官方对 mkv 容器的推荐音频（aac 亦可，vorbis 更省内存）
+codec = "libvorbis"
 bitrate = "128k"
 sample_rate = 48000
 channels = 2
 
 [container]
-format = "mp4"
-extension = "mp4"
-movflags = "faststart"
+# v0.7.1 根治：mkv 是唯一保 StereoMode 的容器——mp4 静默丢弃 stereo 元数据导致
+# Video player for 3DS 无法识别 3D（实证：ffprobe 往返 mp4 无任何 side data）。
+# faststart 是 mp4 概念，mkv 无此选项。
+format = "matroska"
+extension = "mkv"
 
 [output]
 subdir = "3DS/"

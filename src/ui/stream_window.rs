@@ -33,6 +33,10 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
         playback_section(ui, state, lang);
         ui.add_space(metrics::SPACE_MD);
         ui.separator();
+        // ——— 诊断信标区（3DS /diag 实验回传——v0.8.4 平台实证）———
+        diag_section(ui, state, lang);
+        ui.add_space(metrics::SPACE_MD);
+        ui.separator();
 
         // ——— 文件列表 ———
         files_section(ui, state, lang);
@@ -132,6 +136,36 @@ fn playback_section(ui: &mut egui::Ui, state: &mut AppState, lang: crate::i18n::
             ui.label(egui::RichText::new(name).size(metrics::FONT_SMALL));
             ui.label(egui::RichText::new(p.position_desc).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::accent()));
         });
+    }
+}
+
+/// 诊断信标区——3DS 浏览器 /diag 实验回传逐条显示（最新 12 条，新的在前）
+/// 用户在 Mac 上实时看到 3DS 的每个实验结果——截图或抄录发回即可定位平台真相
+fn diag_section(ui: &mut egui::Ui, state: &mut AppState, lang: crate::i18n::Lang) {
+    section_label(ui, t!(lang, "Diagnostics"));
+    let Some(srv) = &state.lan_server else {
+        crate::ui::theme::dim_text(ui, t!(lang, "Server is stopped"));
+        return;
+    };
+    let msgs: Vec<String> = srv
+        .shared
+        .access
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .filter_map(|a| match &a.kind {
+            lanserver::AccessKind::Diag(m) => Some(m.clone()),
+            _ => None,
+        })
+        .take(12)
+        .collect();
+    if msgs.is_empty() {
+        crate::ui::theme::dim_text(ui, t!(lang, "3DS: open /diag to run tests"));
+        return;
+    }
+    for m in msgs {
+        ui.label(egui::RichText::new(m).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text_dim()));
     }
 }
 

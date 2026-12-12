@@ -75,6 +75,8 @@ pub fn index(dev: DeviceKind, rows: &[Row], server_url: &str) -> String {
             body.push_str("</div>");
         }
     }
+    // 诊断入口——平台实证工具（v0.8.4）；3DS 浏览器问题排查的第一步
+    body.push_str("<div style=\"font-size:12px;padding:4px 0\"><a style=\"color:#8a8\" href=\"/diag\">diag 诊断</a></div>");
     format!("{head}{body}</body></html>")
 }
 

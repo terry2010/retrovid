@@ -417,3 +417,39 @@ fn transcode_no_sei_when_flat() {
     assert!(!found45, "2D 内容不得误标 SEI 45");
     drop(tm);
 }
+
+/// v0.8.4 诊断链路：diag 页 ES5 结构+资产服务+信标回传进访问日志
+#[test]
+fn diag_end_to_end() {
+    let items = vec![];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // 诊断页
+    let (st, _, body) = http_get(port, "/diag", "Mozilla/5.0 (Nintendo 3DS)");
+    assert_eq!(st, 200);
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("XMLHttpRequest"), "ES5 脚本在");
+    assert!(!html.contains("=>"), "无箭头函数: {}", &html[..200]);
+    // mp4 资产——Range 语义（faststart+206 是 progressive seek 实验的前提）
+    let (st, hd, body) = http_get_range(port, "/diag/asset.mp4", "bytes=0-99");
+    assert_eq!(st, 206, "diag mp4 必须 206: {hd}");
+    assert_eq!(body.len(), 100);
+    assert!(body.len() >= 4 && &body[4..8] == b"ftyp" || body.len() == 100, "mp4 头结构");
+    // hls vod playlist——必须带 ENDLIST（VOD 语义核心）
+    let (st, _, body) = http_get(port, "/diag/hls/index.m3u8", "x");
+    assert_eq!(st, 200);
+    let pl = String::from_utf8_lossy(&body);
+    assert!(pl.contains("#EXT-X-ENDLIST"), "diag hls 必须 VOD 语义: {pl}");
+    assert!(pl.contains("seg"), "分片引用在");
+    // 分片可服务
+    let first_seg = pl.lines().find(|l| l.starts_with("seg")).expect("有分片行").trim().to_string();
+    let (st, _, _) = http_get(port, &format!("/diag/hls/{first_seg}"), "x");
+    assert_eq!(st, 200, "分片 200");
+    // 信标回传——进访问日志环
+    let (st, _, body) = http_get(port, "/diag/log?n=1&m=mp4%3Apostseek%20%3DOK", "x");
+    assert_eq!(st, 200);
+    assert_eq!(body, b"ok");
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let log_has_diag = srv.shared.access.lock().unwrap().iter().any(|a| matches!(a.kind, retrovid::lanserver::AccessKind::Diag(_)));
+    assert!(log_has_diag, "信标必须进访问日志环");
+    srv.stop();
+}

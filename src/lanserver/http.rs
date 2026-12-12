@@ -65,6 +65,11 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/sub/{id}", get(subtitle_serve))
         .route("/vod/{id}/{dev}", get(vod_serve))
         .route("/vodstatus/{id}/{dev}", get(vod_status))
+        .route("/diag", get(diag_page))
+        .route("/diag/asset.mp4", get(diag_mp4))
+        .route("/diag/hls/index.m3u8", get(diag_hls_playlist))
+        .route("/diag/hls/{seg}", get(diag_hls_seg))
+        .route("/diag/log", get(diag_log))
         .route("/live/{id}/{dev}/index.m3u8", get(hls_playlist))
         .route("/live/{id}/{dev}/{seg}", get(hls_segment))
         .route("/{dev}", get(index_manual))
@@ -329,6 +334,54 @@ async fn vod_status(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u6
         [(header::CONTENT_TYPE, "text/plain"), (header::CACHE_CONTROL, "no-cache, no-store")],
         if ready { "1" } else { "0" },
     ).into_response()
+}
+
+// ———— 诊断端点（v0.8.4 平台实证）————
+
+async fn diag_page() -> Response {
+    Html(super::diag::page()).into_response()
+}
+
+async fn diag_mp4(State(shared): State<Arc<Shared>>, req: Request) -> Response {
+    let Some(a) = super::diag::ensure_assets(&shared.ffmpeg) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "asset gen failed").into_response();
+    };
+    serve_file_req(&a.mp4, req).await
+}
+
+async fn diag_hls_playlist(State(shared): State<Arc<Shared>>) -> Response {
+    let Some(a) = super::diag::ensure_assets(&shared.ffmpeg) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "asset gen failed").into_response();
+    };
+    serve_hls_file(&a.hls_dir.join("index.m3u8"), false).await
+}
+
+async fn diag_hls_seg(State(shared): State<Arc<Shared>>, Path(seg): Path<String>) -> Response {
+    if !seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') || seg.contains("..") {
+        return (StatusCode::BAD_REQUEST, "bad segment").into_response();
+    }
+    let Some(a) = super::diag::ensure_assets(&shared.ffmpeg) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "asset gen failed").into_response();
+    };
+    serve_hls_file(&a.hls_dir.join(&seg), false).await
+}
+
+/// 诊断信标——3DS 实验结果回传：访问日志环+stderr 双通道
+/// （stderr 给终端盯梢，日志环给串流窗口 UI——用户任选通路发回）
+async fn diag_log(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let m = params.get("m").cloned().unwrap_or_default();
+    eprintln!("[3DS-DIAG] {}", m);
+    log_access(&shared, Access {
+        ts: std::time::Instant::now(),
+        client: peer.ip().to_string(),
+        device: DeviceKind::N3ds,
+        kind: AccessKind::Diag(m),
+    });
+    (StatusCode::OK, [(header::CACHE_CONTROL, "no-cache, no-store")], "ok").into_response()
 }
 
 async fn hls_playlist(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, String)>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, headers: HeaderMap) -> Response {

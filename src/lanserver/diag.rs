@@ -1,0 +1,208 @@
+//! 3DS 浏览器能力诊断页——平台未知数的仪器化实证（v0.8.4）
+//!
+//! 设计动机：串流 seek/自动3D 的修复连续两版无效——根因是平台行为全黑盒：
+//! 播放中页面 JS 是否存活？progressive mp4 seek 可用否？HLS VOD seek 可用否？
+//! 本地无法验证，搜索无人解决——让 3DS 自己回答：
+//! /diag 页跑仪器化实验，结果 XHR 回传服务器+屏幕显示（用户截图）
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// 诊断资产——mp4 faststart+hls vod 各一份 10s 小样
+pub struct DiagAssets {
+    pub mp4: PathBuf,
+    pub hls_dir: PathBuf,
+}
+
+static ASSETS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// 确保资产已生成（一次性，ffmpeg lavfi 合成；失败返回 None——诊断页报缺）
+pub fn ensure_assets(ffmpeg: &Path) -> Option<DiagAssets> {
+    let mut guard = ASSETS.lock().unwrap();
+    if let Some(dir) = guard.as_ref() {
+        return mk(dir);
+    }
+    let dir = std::env::temp_dir()
+        .join(format!("retrovid-live-{}", std::process::id()))
+        .join("diag");
+    let mp4 = dir.join("asset.mp4");
+    let hls_pl = dir.join("hls").join("index.m3u8");
+    if !mp4.exists() || !hls_pl.exists() {
+        let _ = std::fs::create_dir_all(dir.join("hls"));
+        // 10s 400x240 faststart mp4——3DS 兼容包线正中
+        let ok1 = std::process::Command::new(ffmpeg)
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=400x240:duration=10:rate=24",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-movflags", "+faststart",
+                mp4.to_str()?,
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        // 同款源转完整 VOD HLS（带 ENDLIST——静态 playlist 语义）
+        let ok2 = std::process::Command::new(ffmpeg)
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=400x240:duration=10:rate=24",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                "-force_key_frames", "expr:gte(t,n_forced*2)",
+                "-c:a", "aac",
+                "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+                "-hls_playlist_type", "vod",
+                "-hls_segment_filename", dir.join("hls").join("seg%03d.ts").to_str()?,
+                hls_pl.to_str()?,
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if !ok1 || !ok2 {
+            return None;
+        }
+    }
+    *guard = Some(dir.clone());
+    mk(&dir)
+}
+
+fn mk(dir: &Path) -> Option<DiagAssets> {
+    let mp4 = dir.join("asset.mp4");
+    let hls_dir = dir.join("hls");
+    if mp4.exists() && hls_dir.join("index.m3u8").exists() {
+        Some(DiagAssets { mp4, hls_dir })
+    } else {
+        None
+    }
+}
+
+/// 诊断页——ES5 严格兼容（WebKit 536）；实验序列仪器化
+/// 结果信标：GET /diag/log?m=KEY —— 服务器 stderr+访问日志双通道
+pub fn page() -> String {
+    r#"<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>diag</title></head>
+<body style="margin:0;background:#111;color:#eee;font-size:14px">
+<div style="padding:8px">
+<b>RetroVid 3DS 诊断 / Diagnostics</b><br>
+<span id="st">tap START / 点开始</span>
+</div>
+<button id="go" style="font-size:20px;padding:12px;margin:8px">START</button>
+<video id="v" controls style="width:100%;background:#000;display:none"></video>
+<div id="res" style="padding:8px;font-size:12px;color:#8f8"></div>
+<script>
+(function(){
+var n=0,res=[];
+function log(m){
+  res.push(m);
+  var el=document.getElementById('res');
+  el.innerHTML=res.join('<br>');
+  try{
+    var x=new XMLHttpRequest();
+    x.open('GET','/diag/log?n='+(n++)+'&m='+encodeURIComponent(m),true);
+    x.send(null);
+  }catch(e){}
+}
+function beat(tag){
+  var x=new XMLHttpRequest();
+  x.open('GET','/diag/log?n='+(n++)+'&m=beat-'+tag+'-'+(n),true);
+  x.send(null);
+}
+// 基线心跳×3——未播放状态 JS/XHR 活性
+beat('base');setTimeout(function(){beat('base');},800);setTimeout(function(){beat('base');},1600);
+log('ua:'+navigator.userAgent.substring(0,60));
+
+document.getElementById('go').onclick=function(){
+  this.style.display='none';
+  var vid=document.getElementById('v');
+  vid.style.display='block';
+  document.getElementById('st').innerHTML='phase1: mp4 progressive';
+  runMp4(vid);
+};
+
+function armEvents(vid,tag){
+  var evs=['play','playing','seeking','seeked','error','loadedmetadata','timeupdate','stalled','waiting'];
+  for(var i=0;i<evs.length;i++){
+    (function(ev){
+      vid.addEventListener(ev,function(){
+        if(ev=='timeupdate')return; // 太吵——只关心离散事件
+        log(tag+':'+ev+(ev=='error'?(' code='+(vid.error?vid.error.code:'?')):''));
+      });
+    })(evs[i]);
+  }
+}
+
+function runMp4(vid){
+  armEvents(vid,'mp4');
+  vid.src='/diag/asset.mp4';
+  vid.play();
+  // 播放中心跳×5——页面 JS 活性判决（系统播放器接管时页面是否冻结）
+  var hb=0;
+  var iv=setInterval(function(){
+    hb++;
+    beat('during-mp4');
+    if(hb>=5)clearInterval(iv);
+  },1000);
+  // 2.5s 后 JS seek 测试
+  setTimeout(function(){
+    log('mp4:preseek ct='+vid.currentTime.toFixed(1)+' dur='+vid.duration);
+    var fired=false;
+    vid.addEventListener('seeked',function(){fired=true;});
+    try{vid.currentTime=6;}catch(e){log('mp4:seek-exc');}
+    setTimeout(function(){
+      log('mp4:postseek ct='+vid.currentTime.toFixed(1)+' seeked='+fired
+        +(Math.abs(vid.currentTime-6)<1.5?' =OK':' =FAIL'));
+      runHls(vid);
+    },1500);
+  },2500);
+}
+
+function runHls(vid){
+  document.getElementById('st').innerHTML='phase2: hls vod';
+  armEvents(vid,'hls');
+  vid.src='/diag/hls/index.m3u8';
+  vid.play();
+  setTimeout(function(){
+    log('hls:preseek ct='+vid.currentTime.toFixed(1)+' dur='+vid.duration+' seekable='+(vid.seekable&&vid.seekable.length?vid.seekable.end(0).toFixed(1):'none'));
+    var fired=false;
+    vid.addEventListener('seeked',function(){fired=true;});
+    try{vid.currentTime=6;}catch(e){log('hls:seek-exc');}
+    setTimeout(function(){
+      log('hls:postseek ct='+vid.currentTime.toFixed(1)+' seeked='+fired
+        +(Math.abs(vid.currentTime-6)<1.5?' =OK':' =FAIL'));
+      manualPhase(vid);
+    },1500);
+  },2500);
+}
+
+function manualPhase(vid){
+  document.getElementById('st').innerHTML='phase3: 请手动拖动进度条 / drag the seek bar manually';
+  log('MANUAL:请现在尝试手动拖动进度条');
+  var got=false;
+  vid.addEventListener('seeking',function(){
+    if(!got){got=true;log('manual:seeking-event YES');}
+  });
+  setTimeout(function(){
+    if(!got)log('manual:seeking-event NO(10s)');
+    log('DONE-请截图发回 / screenshot this page');
+    document.getElementById('st').innerHTML='DONE——截图下屏发回';
+  },10000);
+}
+})();
+</script>
+</body></html>"#.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn page_is_es5_compatible() {
+        let html = super::page();
+        // 禁 ES6+ 语法——3DS WebKit 536 会整段静默死亡（v0.8.3 升级脚本疑似死因）
+        assert!(!html.contains("=>"), "箭头函数禁止");
+        assert!(!html.contains("const ") && !html.contains("let "), "const/let 禁止");
+        assert!(html.contains("XMLHttpRequest"));
+        assert!(html.contains("/diag/log"));
+    }
+}

@@ -5,6 +5,7 @@
 //! - 不兼容文件：HLS 边转边播（transcode.rs 会话管理）
 
 pub mod device;
+pub mod diag;
 pub mod mp4fast;
 pub mod subtitlevtt;
 pub mod http;
@@ -128,6 +129,8 @@ pub enum AccessKind {
     HlsPlaylist { item: u64 },
     /// 索引页浏览
     Index,
+    /// 诊断信标——/diag/log 回传的实验结果（v0.8.4 平台实证通道）
+    Diag(String),
 }
 
 /// 服务器生命周期句柄——Drop 即停（应用退出清理链的一环）
@@ -242,6 +245,7 @@ pub fn infer_playback(shared: &Shared) -> Vec<PlaybackInfo> {
             }
             AccessKind::HlsPlaylist { item } => (*item, "0:00".into()),
             AccessKind::Index => continue,
+            AccessKind::Diag(_) => continue, // 诊断信标不是播放状态——stderr/UI 日志通道承载
         };
         by_client.insert(key.clone(), PlaybackInfo {
             client: key,

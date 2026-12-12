@@ -356,6 +356,8 @@ fn ja(key: &'static str) -> &'static str {
         "Vita: enter in NetStream/browser" => "Vita：NetStream/ブラウザに入力",
         "PSP: Tilefinch address bar" => "PSP：Tilefinch アドレスバーに入力",
         "Now playing" => "再生中",
+        "Diagnostics" => "診断（3DS /diag）",
+        "3DS: open /diag to run tests" => "3DSブラウザで /diag を開いてテスト実行",
         "No active playback" => "再生なし",
         "Files" => "ファイル",
         "drop to add" => "ドロップで追加",

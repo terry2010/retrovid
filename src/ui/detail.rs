@@ -22,12 +22,44 @@ fn set_expanded(ui: &egui::Ui, job_id: u64, section: &str, v: bool) {
 
 /// 区块行首徽章（#1——边框+文字徽章，队列 DEMO 同款风格）
 const FORM_LABEL_W: f32 = 74.0;
+/// 控制区右缘留白（v0.6.2）
+const FORM_RIGHT_MARGIN: f32 = 4.0;
+
+/// 表单控制区统一宽度（v0.6.2 用户反馈）——必须在 horizontal 之外测量：
+/// 全部行共享同一宽度，左右两缘构造性像素对齐，不再各行自算参差的。
+/// 表单行内间距（v0.6.2）——常量而非环境读取：闭包内显式钉死同一值，
+/// 不受任何外层/前序行 spacing_mut 污染，左右缘对齐是构造性保证的。
+const FORM_SPACING: f32 = 8.0;
+
+fn form_ctrl_width(ui: &egui::Ui) -> f32 {
+    let row_w = ui.available_width();
+    (row_w - FORM_LABEL_W - FORM_SPACING - FORM_RIGHT_MARGIN).max(80.0)
+}
 
 fn section_icon(ui: &mut egui::Ui, badge: &str) {
-    // v0.6.1 用户反馈：固定宽度列——所有行控件左缘表格式对齐
-    ui.allocate_ui(egui::vec2(FORM_LABEL_W, 22.0), |ui| {
-        crate::ui::theme::text_badge(ui, badge);
-    });
+    // v0.6.2 根因修复终版：egui 0.38 的 allocate_ui/scope 都按"内容实际使用"
+    // 空间回填布局——固定列经子 ui 必然失效（accesskit 实测左缘随徽章宽漂移）。
+    // 唯一零歧义路径：allocate_exact_size 推进游标 + painter 手绘制矩形内，
+    // 徽章根本不参与布局系统。
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(FORM_LABEL_W, 22.0), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    let font = egui::FontId::proportional(metrics::FONT_SMALL);
+    let galley = painter.layout_no_wrap(badge.to_string(), font.clone(), colors::text_dim());
+    let pad_x = 4.0;
+    let pad_y = 2.0;
+    let bw = galley.size().x + pad_x * 2.0;
+    let bh = galley.size().y + pad_y * 2.0;
+    let by = rect.top() + (rect.height() - bh) / 2.0;
+    let badge_rect = egui::Rect::from_min_size(egui::pos2(rect.left(), by), egui::vec2(bw, bh));
+    painter.rect_stroke(badge_rect, 3.0, egui::Stroke::new(1.0, colors::border()), egui::StrokeKind::Inside);
+    painter.galley(
+        egui::pos2(badge_rect.left() + pad_x, badge_rect.top() + pad_y),
+        galley,
+        colors::text_dim(),
+    );
 }
 
 /// 右侧详情面板
@@ -214,10 +246,13 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
     let preset_name = state.registry.get(&cur_preset).map(|p| crate::i18n::localized_preset_name(lang, &p.meta.name))
         .unwrap_or_else(|| cur_preset.clone());
 
+    let ctrl_w = form_ctrl_width(ui);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FORM_SPACING;
         section_icon(ui, t!(lang, "Output"));
         egui::ComboBox::from_id_salt("detail_preset")
-            .width(ui.available_width() - 24.0)
+            .width(ctrl_w)
+            .truncate()
             .selected_text(&preset_name)
             .show_ui(ui, |ui| {
                 for pid in state.registry.ids() {
@@ -325,10 +360,13 @@ fn show_audio_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &cr
         .and_then(|t| p.audio_streams.iter().find(|a| a.index == t))
         .map(|a| a.label())
         .unwrap_or_else(|| trf(lang, "Default ({})", &[&p.audio_streams[0].label()]));
+    let ctrl_w = form_ctrl_width(ui);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FORM_SPACING;
         section_icon(ui, t!(lang, "Audio"));
         egui::ComboBox::from_id_salt("audio_track")
-            .width(ui.available_width() - 24.0)
+            .width(ctrl_w)
+            .truncate()
             .selected_text(truncate_name(&cur_label, 28))
             .show_ui(ui, |ui| {
                 if ui.selectable_label(cur_track.is_none(), t!(lang, "Default (first track)")).clicked()
@@ -369,12 +407,15 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
     // 行宽在行外测量——egui 0.38 Panel 按内容自适应，行内 available_width 计算
     // 若漏算间距/箭头会溢出几像素，面板每帧被撑大形成反馈循环（实测撑满全窗）。
     // 预算 30px 覆盖箭头(~9)+三处间距(18)+取整余量，保证行总宽恒小于面板宽。
-    let row_w = ui.available_width();
+    let ctrl_w = form_ctrl_width(ui);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FORM_SPACING;
         section_icon(ui, "3D");
-        let half = ((row_w - FORM_LABEL_W - 30.0) / 2.0).max(60.0);
+        // 箭头固定 12px 容器——两半+间距+箭头精确拼满 ctrl_w，右缘与其余行像素对齐
+        let half = ((ctrl_w - 18.0 - 2.0 * FORM_SPACING) / 2.0).max(60.0);
         egui::ComboBox::from_id_salt("input3d")
             .width(half)
+            .truncate()
             .height(420.0)
             .selected_text(if cur3d == Input3DFormat::Auto { auto_label.clone() } else { crate::i18n::tr(lang, cur3d.label()).to_string() })
             .show_ui(ui, |ui| {
@@ -386,9 +427,14 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
                         }
                 }
             });
-        ui.label(egui::RichText::new("→").size(metrics::FONT_SMALL).color(colors::accent()));
+        ui.allocate_ui(egui::vec2(12.0, 20.0), |ui| {
+            ui.centered_and_justified(|ui| {
+                ui.label(egui::RichText::new("→").size(metrics::FONT_SMALL).color(colors::accent()));
+            });
+        });
         egui::ComboBox::from_id_salt("output3d")
             .width(half)
+            .truncate()
             .height(420.0)
             .selected_text(if out_cur == Output3DFormat::Auto { out_auto_label.clone() } else { crate::i18n::tr(lang, out_cur.label()).to_string() })
             .show_ui(ui, |ui| {
@@ -427,10 +473,13 @@ fn show_subtitle_section(
         SubtitleSource::Embedded { track } => trf(lang, "Embedded track {track}", &[&track]),
         SubtitleSource::External(p) => trf(lang, "External: {}", &[&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]),
     };
+    let ctrl_w = form_ctrl_width(ui);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FORM_SPACING;
         section_icon(ui, t!(lang, "Subtitle"));
         egui::ComboBox::from_id_salt("sub_source")
-            .width(ui.available_width() - 24.0)
+            .width(ctrl_w)
+            .truncate()
             .selected_text(truncate_name(&source_label, 24))
             .show_ui(ui, |ui| {
                 if ui.selectable_label(matches!(job.subtitles.source, SubtitleSource::None), t!(lang, "None")).clicked()
@@ -473,10 +522,13 @@ fn show_subtitle_section(
     });
 
     // 烧录模式——独立一行（#15）
+    let ctrl_w = form_ctrl_width(ui);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FORM_SPACING;
         section_icon(ui, t!(lang, "Burn"));
         egui::ComboBox::from_id_salt("sub_mode")
-            .width(ui.available_width() - 24.0)
+            .width(ctrl_w)
+            .truncate()
             .selected_text(crate::i18n::tr(lang, job.subtitles.mode.label()))
             .show_ui(ui, |ui| {
                 for mode in SubtitleMode::ALL {

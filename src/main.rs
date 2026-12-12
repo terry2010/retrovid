@@ -10,6 +10,12 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
+    // v0.5.2：启动清扫历史遗留临时目录（死 PID 的试转输出/字幕缓存）
+    let swept = retrovid::tempclean::sweep_temp_dirs();
+    if swept > 0 {
+        tracing::info!("启动清扫：移除 {swept} 个遗留临时目录");
+    }
+
     // CLI 冒烟测试出口（CI 用）
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {

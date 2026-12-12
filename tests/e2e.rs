@@ -46,6 +46,8 @@ fn ff(args: &[&str]) -> bool {
 // ——— 资产合成 ———
 
 fn ensure_assets() {
+    // v0.5.2：顺扫死 PID 遗留输出目录（历史观察到 258MB 堆积）
+    let _ = retrovid::tempclean::sweep_temp_dirs();
     let dir = assets_dir();
     // 2D 基础视频：testsrc2 + 440Hz 音轨，5s
     gen_once(&dir.join("2d.mkv"), &[

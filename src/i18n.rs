@@ -109,12 +109,16 @@ pub fn tr_binsource(lang: Lang, source: crate::ffmpeg::BinSource) -> &'static st
 pub fn trf(lang: Lang, key: &'static str, args: &[&dyn std::fmt::Display]) -> String {
     let template = tr(lang, key);
     let mut out = template.to_string();
+    // 游标追踪：只在上次替换点**之后**找下一个占位符——
+    // 否则参数自身含 {} （如文件名带花括号）会被误当占位符二次替换（v0.5.2 审计修复）
+    let mut cursor = 0usize;
     for a in args {
         // 消费下一个占位符——支持 {} 与带格式 spec 的 {:.2} 等（spec 由调用方预先格式化）
-        if let Some(start) = out.find('{')
-            && let Some(end) = out[start..].find('}') {
-                out.replace_range(start..start + end + 1, &a.to_string());
-            }
+        let Some(start) = out[cursor..].find('{').map(|i| i + cursor) else { break };
+        let Some(end) = out[start..].find('}') else { break };
+        let replacement = a.to_string();
+        out.replace_range(start..start + end + 1, &replacement);
+        cursor = start + replacement.len();
     }
     out
 }
@@ -528,5 +532,15 @@ mod tests {
         // 环境依赖——只验证不 panic 且返回合法值
         let l = Lang::detect_system();
         assert!(Lang::ALL.contains(&l));
+    }
+}
+
+#[cfg(test)]
+mod trf_regression_tests {
+    #[test]
+    fn trf_arg_with_braces() {
+        // v0.5.2：参数含花括号不得错位——模板两占位+首参带 {}
+        let out = super::trf(super::Lang::En, "a {} b {}", &[&"{x}", &"Y"]);
+        assert_eq!(out, "a {x} b Y");
     }
 }

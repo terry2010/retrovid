@@ -7,6 +7,7 @@ pub mod preview;
 pub mod queue;
 pub mod settings;
 pub mod subtitles;
+pub mod tempclean;
 pub mod ui;
 pub mod worker;
 

@@ -82,9 +82,13 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             vt_bitrate: "500k",
             use_vt: false,
         },
-        // New 3DS 浏览器：H.264 上限 854×480@L3.2，HLS 支持实证
+        // New 3DS 浏览器：H.264 标称上限 854×480@L3.2——但 v0.9.4 真机判决：
+        // 854×480@24 宏块率 38880MB/s 超 L3.2 预算 21600 达 80%，032-2902 解码失败；
+        // 全部可播实证（diag 400x240/demo 800x240）宏块率均合规。
+        // 800x240 无损论：上屏物理 400x240，3D 半宽每眼精确匹配，
+        // 2D 等比缩放同效果——超出屏素的像素本来就是浪费
         DeviceKind::N3ds => DeviceProfile {
-            max_w: 854, max_h: 480,
+            max_w: 800, max_h: 240,
             vprofile: "main", level: "3.2",
             x264_params: "ref=3",
             audio_bitrate: "128k", crf: 23,

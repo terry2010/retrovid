@@ -522,10 +522,10 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
                 kind: AccessKind::HlsSegment { item: id, seq },
             });
         }
-    // 会话可能已被清——目录按规则重建路径查询
-    let dir = std::env::temp_dir()
-        .join(format!("retrovid-live-{}", std::process::id()))
-        .join(format!("{id}-{}", d.key()));
+    // 目录必须来自会话——缓存 hash 不可重建（v0.9.2 架构）
+    let Some(dir) = shared.transcoder.dir_of(id, d) else {
+        return (StatusCode::NOT_FOUND, "no session").into_response();
+    };
     let path: PathBuf = dir.join(&seg);
     if !path.exists() {
         return (StatusCode::NOT_FOUND, "segment gone").into_response();

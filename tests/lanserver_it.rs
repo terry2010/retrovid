@@ -12,10 +12,13 @@ fn bins() -> Option<(PathBuf, PathBuf)> {
 /// 最小 HTTP/1.0 GET——返回 (status, headers_text, body)
 fn http_get(port: u16, path: &str, ua: &str) -> (u16, String, Vec<u8>) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    // 读超时——无超时的 read_to_end 会把服务器端异常变成测试进程永久挂死
+    // （v0.9.2 并行踩踏调查教训：hang 比 fail 难诊断一个数量级）
+    s.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
     let req = format!("GET {path} HTTP/1.0\r\nHost: x\r\nUser-Agent: {ua}\r\n\r\n");
     s.write_all(req.as_bytes()).unwrap();
     let mut buf = Vec::new();
-    s.read_to_end(&mut buf).unwrap();
+    s.read_to_end(&mut buf).expect("read_to_end——服务器 20s 未关流（响应异常）");
     let text = String::from_utf8_lossy(&buf);
     let status: u16 = text.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0);
     let split = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4).unwrap_or(buf.len());
@@ -25,6 +28,7 @@ fn http_get(port: u16, path: &str, ua: &str) -> (u16, String, Vec<u8>) {
 
 fn http_get_range(port: u16, path: &str, range: &str) -> (u16, String, Vec<u8>) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    s.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
     let req = format!("GET {path} HTTP/1.0\r\nHost: x\r\nRange: {range}\r\n\r\n");
     s.write_all(req.as_bytes()).unwrap();
     let mut buf = Vec::new();
@@ -55,6 +59,30 @@ fn start_with_items(items: Vec<ServeItem>) -> Option<(LanServer, u16)> {
     drop(st);
     *srv.shared.library.write().unwrap() = items;
     Some((srv, port))
+}
+
+/// per-item 隔离输入——v0.9.2 持久缓存时代必须：
+/// cache key=输入路径 hash，并行测试共享输入=共享缓存目录=
+/// 跨测试互删互踩（实证：A 测试 kill_all 删半成品目录，B 测试消费端死等）
+/// 复制 1MB 资产微不足道，换来测试间零耦合
+fn test_video_isolated(item: u64) -> PathBuf {
+    let src = test_video();
+    if !src.exists() {
+        return src;
+    }
+    // pid+item+counter 唯一目录——v0.9.2 缓存跨轮残留的根解：
+    // cache key=路径 hash，路径唯一则 key 唯一，跨轮永不误命中，
+    // 且无需 purge（purge 在并行下是核武——会删别测试正在写的目录，实证事故）
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static CNT: AtomicU32 = AtomicU32::new(0);
+    let n = CNT.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("retrovid-it-iso-{}-{item}-{n}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let dst = dir.join("2d.mkv");
+    if !dst.exists() {
+        let _ = std::fs::copy(&src, &dst);
+    }
+    dst
 }
 
 fn test_video() -> PathBuf {
@@ -135,7 +163,7 @@ fn file_serve_range_semantics() {
 
 #[test]
 fn hls_live_transcode_end_to_end() {
-    let input = test_video();
+    let input = test_video_isolated(7);
     if !input.exists() {
         eprintln!("e2e 资产缺失——跳过（先跑 e2e 资产生成）");
         return;
@@ -169,7 +197,7 @@ fn hls_live_transcode_end_to_end() {
 /// 转码完成→vod.mp4 自动 remux+faststart+/vod Range 服务（v0.8.2 seek 修复核心证据链）
 #[test]
 fn vod_remux_end_to_end() {
-    let input = test_video();
+    let input = test_video_isolated(9);
     if !input.exists() {
         return;
     }
@@ -212,7 +240,7 @@ fn vod_remux_end_to_end() {
 /// 字幕 vtt 全链——外挂 srt 转换+track 注入+内容正确性
 #[test]
 fn subtitle_vtt_end_to_end() {
-    let input = test_video();
+    let input = test_video_isolated(11);
     if !input.exists() {
         return;
     }
@@ -276,7 +304,7 @@ fn embedded_subtitle_extraction() {
 /// v0.8.3 核心：live 初始页必须注入升级轮询脚本+vodstatus 端点生命周期
 #[test]
 fn player_injects_upgrade_poll_when_live() {
-    let input = test_video();
+    let input = test_video_isolated(21);
     if !input.exists() {
         return;
     }
@@ -298,7 +326,7 @@ fn player_injects_upgrade_poll_when_live() {
 /// v0.8.3：progressive 直发页不得注入升级脚本——无事生非会打断播放
 #[test]
 fn player_no_upgrade_when_progressive() {
-    let input = test_video();
+    let input = test_video_isolated(23);
     if !input.exists() {
         return;
     }
@@ -319,7 +347,7 @@ fn player_no_upgrade_when_progressive() {
 /// v0.8.3：stereo 投影的 player 页必须含 3D 操作提示
 #[test]
 fn player_stereo_hint() {
-    let input = test_video();
+    let input = test_video_isolated(25);
     if !input.exists() {
         return;
     }
@@ -336,52 +364,38 @@ fn player_stereo_hint() {
 /// frame-packing SEI（payloadType 45）——编码层信号容器无关，浏览器解码栈
 /// 若识别即自动 3D（真机验证前置的码流层实证）
 #[test]
-fn transcode_injects_frame_packing_sei() {
-    let input = test_video();
+fn transcode_vt_produces_valid_hls_for_3ds() {
+    // v0.9.2 架构实证：3ds 档走 VideoToolbox 硬编。
+    // frame-packing SEI 测试在此退役——真机判决：3DS 不认 SEI 自动 3D
+    // （用户亲证必须手动选 3D Display），x264 软编时代随之结束。
+    // 本测试锁定新现实：vt 路径产出合法 HLS 且分片关键帧对齐。
+    let input = test_video_isolated(778);
     if !input.exists() {
         return;
     }
     let (ff, _) = match bins() { Some(b) => b, None => return };
     let tm = retrovid::lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure(777, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::lanserver::StereoKind::Sbs, Some(5.0)).expect("会话创建");
-    // 等首个分片产出
-    let dir = sess.lock().unwrap().dir.clone();
-    let mut seg = None;
-    for _ in 0..100 {
-        if let Ok(rd) = std::fs::read_dir(&dir)
-            && let Some(e) = rd.flatten().find(|e| e.file_name().to_string_lossy().starts_with("seg")) {
-                seg = Some(e.path());
-                break;
-            }
+    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::lanserver::StereoKind::Sbs, Some(5.0)).expect("会话创建");
+    // 等完成——5s 片 vt 秒级
+    for _ in 0..150 {
+        if sess.lock().unwrap().done { break; }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let seg = seg.expect("分片应产出");
-    // 扫 TS 负载内 H264 NAL——frame-packing SEI payloadType 45
-    // TS 解封装复杂——退化实证：二进制扫 annexb start code+SEI NAL。
-    // TS 内 PES 负载是原样 H264 字节流，start code 明文可扫
-    let data = std::fs::read(&seg).unwrap();
-    let mut found45 = false;
-    let mut i = 0;
-    while i + 6 < data.len() {
-        if data[i] == 0 && data[i+1] == 0 && data[i+2] == 1 && (data[i+3] & 0x1f) == 6 {
-            let mut j = i + 4;
-            let mut pt = 0u32;
-            while j < data.len() && data[j] == 0xff { pt += 255; j += 1; }
-            if j < data.len() {
-                pt += data[j] as u32;
-                if pt == 45 { found45 = true; break; }
-            }
-        }
-        i += 1;
-    }
-    assert!(found45, "SBS 转码分片必须载 frame-packing SEI(45)——否则自动 3D 赌局未开局已输");
-    drop(tm);
+    let sg = sess.lock().unwrap();
+    assert!(sg.done, "vt 转码应完成: {}", sg.stderr_tail.lock().unwrap());
+    let pl = std::fs::read_to_string(sg.playlist()).unwrap();
+    assert!(pl.contains("#EXT-X-ENDLIST"), "ENDLIST: {pl}");
+    // 关键帧对齐实证——每分片必须恰好 4s（末片除外）——老解码器分片边界不花屏的前提
+    let extinfs: Vec<&str> = pl.lines().filter(|l| l.starts_with("#EXTINF")).collect();
+    assert!(extinfs.len() >= 2, "至少 2 分片: {pl}");
+    assert!(extinfs[0].contains("4.000000"), "首分片精确 4s(vt 尊重 force_key_frames): {}", extinfs[0]);
+    drop(sg);
+    tm.kill_all();
 }
 
-/// 对照：stereo=None 不得注入——2D 内容误标=浏览器误切 3D 事故
 #[test]
 fn transcode_no_sei_when_flat() {
-    let input = test_video();
+    let input = test_video_isolated(778);
     if !input.exists() {
         return;
     }
@@ -457,7 +471,7 @@ fn diag_end_to_end() {
 /// v0.8.5 核心：转码进度在索引页可见——live 徽章带百分比，完成后 ready
 #[test]
 fn index_shows_transcode_progress() {
-    let input = test_video();
+    let input = test_video_isolated(31);
     if !input.exists() {
         return;
     }
@@ -488,7 +502,7 @@ fn index_shows_transcode_progress() {
 /// v0.8.5：live 初始页必须含预期管理提示（转码中不可拖+自动升级承诺）
 #[test]
 fn player_live_shows_expectation_hint() {
-    let input = test_video();
+    let input = test_video_isolated(33);
     if !input.exists() {
         return;
     }
@@ -505,7 +519,7 @@ fn player_live_shows_expectation_hint() {
 /// 视频流 copy（不重编码）、playlist 出生即 VOD（ENDLIST）、就绪速度数量级提升
 #[test]
 fn remux_slice_end_to_end() {
-    let input = test_video(); // mkv h264
+    let input = test_video_isolated(41); // mkv h264
     if !input.exists() {
         return;
     }
@@ -542,7 +556,7 @@ fn remux_slice_end_to_end() {
 /// v0.9.0：3DS 的 player 页升级目标必须是 HLS 重载不是 progressive mp4
 #[test]
 fn player_upgrade_targets_hls_not_mp4() {
-    let input = test_video();
+    let input = test_video_isolated(43);
     if !input.exists() {
         return;
     }
@@ -580,7 +594,7 @@ fn n3ds_always_hls_even_for_compatible_mp4() {
 /// 这是 3DS 平台无 seek 能力下"伪拖动"的服务器端解法本身
 #[test]
 fn playlist_surgery_seek_simulation() {
-    let input = test_video();
+    let input = test_video_isolated(51);
     if !input.exists() {
         return;
     }
@@ -619,7 +633,7 @@ fn playlist_surgery_seek_simulation() {
 /// v0.9.1：player 页带 seg 参数——src 必须是手术 playlist URL
 #[test]
 fn player_seg_param_flows_to_src() {
-    let input = test_video();
+    let input = test_video_isolated(53);
     if !input.exists() {
         return;
     }
@@ -644,7 +658,7 @@ fn player_seg_param_flows_to_src() {
 /// 旧 vid.src 切换在系统播放器接管态可靠性从未证实，按钮+手术是全实证链
 #[test]
 fn upgrade_button_uses_surgery_not_hotswap() {
-    let input = test_video();
+    let input = test_video_isolated(55);
     if !input.exists() {
         return;
     }

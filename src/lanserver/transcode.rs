@@ -16,8 +16,6 @@ use std::time::{Duration, Instant};
 use super::device::{self, DeviceKind};
 
 pub const SEG_SECS: u32 = 4;
-const IDLE_KILL: Duration = Duration::from_secs(300);
-const DONE_KEEP: Duration = Duration::from_secs(1800);
 
 pub struct Session {
     pub dir: PathBuf,
@@ -140,7 +138,7 @@ impl TranscodeManager {
         ffmpeg: &Path,
         input_secs: Option<f64>,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
-        self.ensure_inner(item, dev, input, ffmpeg, super::StereoKind::None, input_secs, true)
+        self.ensure_inner(item, dev, input, ffmpeg, crate::lanserver::StereoKind::None, input_secs, true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -166,9 +164,63 @@ impl TranscodeManager {
             return Err(format!("输入不存在: {}", input.display()));
         }
 
-        let dir = session_dir(item, dev);
-        let _ = std::fs::remove_dir_all(&dir); // 前次残骸
+        let dir = cache_dir(input, dev, stereo, remux);
+        // 冷命中——完成品缓存跨重启复用：零 ffmpeg 零等待，直接完成态会话。
+        // 这是长片体验的结构性质变：Avatar 一生只转一次（v0.9.2 核心）
+        if cache_complete(&dir) {
+            let sess = std::sync::Arc::new(Mutex::new(Session {
+                dir: dir.clone(),
+                started: Instant::now(),
+                last_touch: Instant::now(),
+                done: true,
+                failed: false,
+                child: None,
+                stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+                input_secs,
+            }));
+            let mut map = self.sessions.lock().unwrap();
+            if let Some(existing) = map.get(&(item, dev)) {
+                existing.lock().unwrap().last_touch = Instant::now();
+                return Ok(existing.clone());
+            }
+            map.insert((item, dev), sess.clone());
+            tracing::info!("HLS 缓存命中: {}", dir.display());
+            return Ok(sess);
+        }
+        // in-progress 抢占协议（v0.9.2）——持久缓存引入跨实例共享后：
+        // 并行测试/多客户端同 key 会互删目录互踩ffmpeg（实证事故）。
+        // 他方活跃转码中（flag mtime 新鲜）→ 不重转，建"消费端会话"共享产物；
+        // flag 老化（孤儿残骸——进程崩死）→ 视为死转码，清零重开。
+        let ipf = dir.join("in-progress.flag");
+        if dir.exists() && !cache_complete(&dir)
+            && let Ok(meta) = std::fs::metadata(&ipf)
+            && let Ok(mtime) = meta.modified()
+            && mtime.elapsed().map(|e| e < Duration::from_secs(120)).unwrap_or(false)
+        {
+            let sess = std::sync::Arc::new(Mutex::new(Session {
+                dir: dir.clone(),
+                started: Instant::now(),
+                last_touch: Instant::now(),
+                done: false,
+                failed: false,
+                child: None, // 消费端——转码进程归他方会话管
+                stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+                input_secs,
+            }));
+            let mut map = self.sessions.lock().unwrap();
+            if let Some(existing) = map.get(&(item, dev)) {
+                existing.lock().unwrap().last_touch = Instant::now();
+                return Ok(existing.clone());
+            }
+            map.insert((item, dev), sess.clone());
+            tracing::info!("HLS 转码他方进行中——共享产物: {}", dir.display());
+            return Ok(sess);
+        }
+        // 半成品（前次中断/杀掉的残骸）——ffmpeg 无法续转，清零重来
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
+        // 抢占标记——心跳由监控线程刷新（防长转码被误判孤儿）
+        let _ = std::fs::write(&ipf, format!("{}", std::process::id()));
 
         let prof = device::profile(dev);
         if remux {
@@ -181,34 +233,56 @@ impl TranscodeManager {
         );
         let segpat = dir.join("seg%05d.ts");
         let playlist = dir.join("index.m3u8");
+        // 双编码器架构（v0.9.2）：
+        // - VideoToolbox（3ds/vita/pc）——编码卸载专用芯片，CPU 占用崩塌式下降，
+        //   "ffmpeg 偷偷烧满 CPU"体感根治。wall time 与 x264 superfast 相当
+        //   （1080p 输入瓶颈在解码+缩放不在编码），但 CPU 解放是结构性的。
+        //   SEI frame-packing 随软编时代退役——真机已判决（用户亲证手动选 3D）。
+        // - libx264 superfast（PSP）——vt level 全集无 2.x（Invalid argument 实证），
+        //   PSP 固件 L2.1 标签只有 x264 能表达；小分辨率软编不贵，确定性压倒收益。
         let mut args: Vec<std::ffi::OsString> = vec![
             "-hide_banner".into(), "-nostdin".into(),
             "-i".into(), input.into(),
             "-map".into(), "0:v:0".into(), "-map".into(), "0:a:0?".into(),
-            "-c:v".into(), "libx264".into(),
-            // superfast 而非 veryfast——边转边播的瓶颈是就绪等待时间（v0.8.4 真机实证：
-            // 2.5h 1080p 片 veryfast 需 15-30 分钟），240p 小屏上画质差异不可见而速度差 1.5-2x
-            "-preset".into(), "superfast".into(),
-            "-profile:v".into(), prof.vprofile.into(),
-            "-level".into(), prof.level.into(),
-            "-crf".into(), prof.crf.to_string().into(),
-            "-pix_fmt".into(), "yuv420p".into(),
-            "-vf".into(), vf.into(),
         ];
-        // x264-params 合并：设备档约束（PSP ref/bframes）与 frame-packing SEI 并存——
-        // SEI 是编码层 3D 信号，容器无关，HLS 的 TS 分片同样携带；
-        // 浏览器解码栈若识别即自动 3D（v0.8.3 实证 payloadType 45 写入）
-        let mut xp = prof.x264_params.to_string();
-        if let Some(fp) = stereo.frame_packing() {
-            if !xp.is_empty() {
-                xp.push(':');
+        if prof.use_vt {
+            // level 字符串 "3.2"→vt 整数 32（×10 语义，ffmpeg help 实证 1.3=13）
+            let vt_level = prof.level.replace('.', "").parse::<i32>().unwrap_or(32);
+            for a in [
+                "-c:v", "h264_videotoolbox",
+                "-b:v", prof.vt_bitrate,
+                "-profile:v", prof.vprofile,
+            ] {
+                args.push(a.into());
             }
-            xp.push_str(&format!("frame-packing={fp}"));
+            args.push("-level".into());
+            args.push(vt_level.to_string().into());
+            for a in ["-max_ref_frames", "3", "-pix_fmt", "yuv420p"] {
+                args.push(a.into());
+            }
+        } else {
+            for a in [
+                "-c:v", "libx264",
+                "-preset", "superfast",
+                "-profile:v", prof.vprofile,
+            ] {
+                args.push(a.into());
+            }
+            args.push("-level".into());
+            args.push(prof.level.into());
+            args.push("-crf".into());
+            args.push(prof.crf.to_string().into());
+            for a in ["-pix_fmt", "yuv420p"] {
+                args.push(a.into());
+            }
+            if !prof.x264_params.is_empty() {
+                args.push("-x264-params".into());
+                args.push(prof.x264_params.into());
+            }
         }
-        if !xp.is_empty() {
-            args.push("-x264-params".into());
-            args.push(xp.into());
-        }
+        args.push("-vf".into());
+        args.push(vf.into());
+        let _ = stereo; // SEI 时代残留——cache_key 仍含 stereo 防旧缓存错配
         // 关键帧对齐分片边界——独立于 fps 的强制表达
         for a in [
             "-force_key_frames", "expr:gte(t,n_forced*4)",
@@ -286,7 +360,10 @@ impl TranscodeManager {
                             sg.done = st.success();
                             sg.failed = !st.success();
                             sg.child = None;
+                            let _ = std::fs::remove_file(sg.dir.join("in-progress.flag"));
                             if st.success() {
+                                // 持久缓存完成证据——冷命中的判定锚点（v0.9.2）
+                                let _ = std::fs::write(sg.dir.join("done.flag"), b"ok");
                                 // remux faststart vod——独立线程，失败不致命（维持 HLS 桥）
                                 let (ff, pl, vod, tmp) = (ffmpeg_path.clone(), sg.playlist(), sg.vod(), sg.dir.join("vod.tmp.mp4"));
                                 std::thread::spawn(move || {
@@ -416,6 +493,10 @@ impl TranscodeManager {
                             sg.done = st.success();
                             sg.failed = !st.success();
                             sg.child = None;
+                            let _ = std::fs::remove_file(sg.dir.join("in-progress.flag"));
+                            if st.success() {
+                                let _ = std::fs::write(sg.dir.join("done.flag"), b"ok");
+                            }
                             break;
                         }
                         Ok(None) => {}
@@ -447,23 +528,28 @@ impl TranscodeManager {
     /// 访问刷新——vod/分片消费必须 touch，否则长片播放中被 evict 断播
     pub fn touch(&self, item: u64, dev: DeviceKind) {
         if let Some(s) = self.sessions.lock().unwrap().get(&(item, dev)) {
-            s.lock().unwrap().last_touch = Instant::now();
+            let mut sg = s.lock().unwrap();
+            sg.last_touch = Instant::now();
+            // LRU 活跃度落盘——内存 Instant 重启即失，flag mtime 才是持久证据
+            let flag = sg.dir.join("done.flag");
+            if flag.exists() {
+                let _ = std::fs::write(&flag, b"ok");
+            }
         }
     }
 
-    /// 清理：闲置超时未完的杀掉，完成超龄的删目录
+    /// 清理——v0.9.2 持久缓存语义：
+    /// - 转码中不再杀：跑完=永久缓存资产，杀掉=纯浪费还得重转
+    /// - 完成品不归内存驱逐管——磁盘 LRU（lru_evict）按总量上限裁
+    /// - 内存层只清 failed 会话（错误状态不值得保留）
     pub fn evict(&self) {
         let mut dead = Vec::new();
         {
             let map = self.sessions.lock().unwrap();
             for (k, s) in map.iter() {
                 let sg = s.lock().unwrap();
-                let idle = sg.last_touch.elapsed() > IDLE_KILL;
-                // 删除基准是最后访问而非转码完成——长片播放时长常超 30min，
-                // 播放中删 vod=断播事故（v0.8.2 审查发现）
-                let aged_done = sg.done && sg.last_touch.elapsed() > DONE_KEEP;
                 let failed_old = sg.failed && sg.last_touch.elapsed() > Duration::from_secs(60);
-                if (idle && !sg.done) || aged_done || failed_old {
+                if failed_old {
                     dead.push(*k);
                 }
             }
@@ -475,6 +561,52 @@ impl TranscodeManager {
         for k in dead {
             if let Some(s) = map.remove(&k) {
                 drop_session(s);
+            }
+        }
+    }
+
+    /// 磁盘 LRU 驱逐——缓存总量超上限删最旧完成品。
+    /// 活跃度代理=done.flag mtime（touch 时同步刷新——见 touch()）
+    /// 内存中有活会话的目录跳过——正在播的片不能删
+    pub fn lru_evict(&self) {
+        const CAP_BYTES: u64 = 8 * 1024 * 1024 * 1024; // 8GB——HLS 240p 约 0.5-1GB/电影
+        let root = cache_root();
+        let Ok(entries) = std::fs::read_dir(&root) else { return };
+        let mut dirs: Vec<(PathBuf, u64, u64)> = Vec::new(); // (dir, mtime_secs, size)
+        let mut total = 0u64;
+        for e in entries.flatten() {
+            let d = e.path();
+            if !d.is_dir() {
+                continue;
+            }
+            let size = dir_size(&d);
+            let mtime = std::fs::metadata(d.join("done.flag"))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            total += size;
+            dirs.push((d, mtime, size));
+        }
+        if total <= CAP_BYTES {
+            return;
+        }
+        dirs.sort_by_key(|(_, m, _)| *m);
+        let active: std::collections::HashSet<PathBuf> = {
+            let map = self.sessions.lock().unwrap();
+            map.values().map(|s| s.lock().unwrap().dir.clone()).collect()
+        };
+        for (d, _, size) in dirs {
+            if total <= CAP_BYTES {
+                break;
+            }
+            if active.contains(&d) {
+                continue; // 在播/在转——跳过
+            }
+            if std::fs::remove_dir_all(&d).is_ok() {
+                tracing::info!("HLS 缓存 LRU 驱逐: {}", d.display());
+                total = total.saturating_sub(size);
             }
         }
     }
@@ -499,11 +631,24 @@ impl TranscodeManager {
         Some(n)
     }
 
-    /// 单会话进度查询——(done, pct)；无会话 None
+    /// 会话目录查询——分片/vod 文件服务的唯一正确来源。
+    /// v0.9.2 缓存时代目录名是内容 hash——任何"按规则重建路径"的
+    /// 尝试都是错配（分片 404 事故就是旧 pid-temp 规则重建的残骸）
+    pub fn dir_of(&self, item: u64, dev: DeviceKind) -> Option<PathBuf> {
+        let map = self.sessions.lock().unwrap();
+        map.get(&(item, dev)).map(|s| s.lock().unwrap().dir.clone())
+    }
+
+    /// 单会话进度查询——(done, pct)；无会话 None。
+    /// 消费端会话（他方转码共享）惰性检测 done.flag——
+    /// 没有监控线程的会话靠查询驱动状态翻转，否则升级按钮永暗
     pub fn progress_of(&self, item: u64, dev: DeviceKind) -> Option<(bool, Option<u32>)> {
         let map = self.sessions.lock().unwrap();
         let s = map.get(&(item, dev))?;
-        let sg = s.lock().unwrap();
+        let mut sg = s.lock().unwrap();
+        if !sg.done && !sg.failed && cache_complete(&sg.dir) {
+            sg.done = true;
+        }
         Some((sg.done, sg.progress_pct()))
     }
 
@@ -526,18 +671,89 @@ fn drop_session(s: std::sync::Arc<Mutex<Session>>) {
         let _ = c.kill();
         let _ = c.wait();
     }
-    let _ = std::fs::remove_dir_all(&sg.dir);
+    // 完成品目录不删——持久缓存资产（v0.9.2）；半成品（中断残骸）清掉防占位
+    if !cache_complete(&sg.dir) {
+        let _ = std::fs::remove_dir_all(&sg.dir);
+    }
+}
+
+fn dir_size(d: &Path) -> u64 {
+    std::fs::read_dir(d)
+        .map(|rd| rd.flatten().map(|e| e.metadata().map(|m| m.len()).unwrap_or(0)).sum())
+        .unwrap_or(0)
 }
 
 /// 会话目录——tempclean 同族命名（死 PID 清扫免费获得）
-fn session_dir(item: u64, dev: DeviceKind) -> PathBuf {
+/// 持久化 HLS 缓存根——~/Library/Caches/retrovid-hls/
+/// v0.9.2 架构修正：pid-temp 会话目录意味着 app 重启全部归零——
+/// 2.5h 长片重编码 15-30 分钟，用户从未有哪个会话活到过完成
+/// （"永远转码中"谜团的真根因）。持久缓存让每部片一生只转一次。
+/// RETROVID_HLS_CACHE 可覆盖（测试隔离用）
+pub fn cache_root() -> PathBuf {
+    // env 每次读——OnceLock 缓存会让测试的进程级隔离失效
+    // （parallel test 同进程竞争 OnceLock 初始化，后设 env 全变哑弹）
+    if let Some(p) = std::env::var_os("RETROVID_HLS_CACHE") {
+        let d = PathBuf::from(p);
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
     static BASE: OnceLock<PathBuf> = OnceLock::new();
-    let base = BASE.get_or_init(|| {
-        let d = std::env::temp_dir().join(format!("retrovid-live-{}", std::process::id()));
+    BASE.get_or_init(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let d = home.join("Library").join("Caches").join("retrovid-hls");
         let _ = std::fs::create_dir_all(&d);
         d
-    });
-    base.join(format!("{item}-{}", dev.key()))
+    }).clone()
+}
+
+/// 缓存 key——输入身份+全部影响输出的参数的指纹。
+/// 漏任何一个参数=缓存错配事故（换了设备档却命中旧档产物）
+fn cache_key(input: &Path, dev: DeviceKind, stereo: super::StereoKind, remux: bool) -> String {
+    use std::hash::{Hash, Hasher};
+    let canonical = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
+    let (size, mtime) = std::fs::metadata(&canonical)
+        .map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0)))
+        .unwrap_or((0, 0));
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // v1——缓存格式版本号：参数/编码器变更时 bump，旧缓存自然失效
+    "v1".hash(&mut h);
+    canonical.to_string_lossy().hash(&mut h);
+    size.hash(&mut h);
+    mtime.hash(&mut h);
+    dev.key().hash(&mut h);
+    (stereo.frame_packing().unwrap_or(0)).hash(&mut h);
+    remux.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+fn cache_dir(input: &Path, dev: DeviceKind, stereo: super::StereoKind, remux: bool) -> PathBuf {
+    cache_root().join(cache_key(input, dev, stereo, remux))
+}
+
+/// 测试/维护用——清除指定输入的全部缓存（两路径四设备全排列）
+/// 进度徽章类测试的前提：转码必须真实进行，而跨轮残留冷命中会让"进行中"不存在
+pub fn purge_cache_for(input: &Path) {
+    for dev in [DeviceKind::N3ds, DeviceKind::Vita, DeviceKind::Psp, DeviceKind::Pc] {
+        for remux in [false, true] {
+            for fp in [0u8, 3, 4] {
+                let stereo = match fp {
+                    3 => super::StereoKind::Sbs,
+                    4 => super::StereoKind::Ou,
+                    _ => super::StereoKind::None,
+                };
+                let _ = std::fs::remove_dir_all(cache_dir(input, dev, stereo, remux));
+            }
+        }
+    }
+}
+
+/// 完成品证据——done.flag 落盘+playlist 带 ENDLIST。
+/// 两条件缺一不可：flag 是写入原子点，ENDLIST 是内容完整性证据
+fn cache_complete(dir: &Path) -> bool {
+    dir.join("done.flag").exists()
+        && std::fs::read_to_string(dir.join("index.m3u8"))
+            .map(|t| t.contains("#EXT-X-ENDLIST"))
+            .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -550,10 +766,34 @@ mod tests {
     }
 
     #[test]
-    fn session_dir_naming() {
-        let d = session_dir(42, DeviceKind::Psp);
-        assert!(d.to_string_lossy().contains("retrovid-live-"));
-        assert!(d.to_string_lossy().ends_with("42-psp"));
+    fn cache_key_stable_and_input_sensitive() {
+        // 缓存 key 必须：同输入同参数稳定；改参数必变（错配防线）
+        let dir = std::env::temp_dir().join(format!("ck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.bin");
+        std::fs::write(&f, b"x").unwrap();
+        let k1 = cache_key(&f, DeviceKind::N3ds, crate::lanserver::StereoKind::None, false);
+        let k2 = cache_key(&f, DeviceKind::N3ds, crate::lanserver::StereoKind::None, false);
+        assert_eq!(k1, k2, "同输入同参数必须稳定");
+        let k3 = cache_key(&f, DeviceKind::Psp, crate::lanserver::StereoKind::None, false);
+        assert_ne!(k1, k3, "换设备档必须变 key");
+        let k4 = cache_key(&f, DeviceKind::N3ds, crate::lanserver::StereoKind::None, true);
+        assert_ne!(k1, k4, "remux/重编码路径必须分 key");
+        // 内容变（mtime/size 变）key 变——文件被替换后旧缓存自然失效
+        std::fs::write(&f, b"xxxx").unwrap();
+        let k5 = cache_key(&f, DeviceKind::N3ds, crate::lanserver::StereoKind::None, false);
+        assert_ne!(k1, k5, "文件内容变化必须变 key");
+    }
+
+    #[test]
+    fn cache_complete_requires_flag_and_endlist() {
+        let dir = std::env::temp_dir().join(format!("cc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!cache_complete(&dir), "空目录非完成品");
+        std::fs::write(dir.join("done.flag"), b"ok").unwrap();
+        assert!(!cache_complete(&dir), "有 flag 无 ENDLIST 非完成品");
+        std::fs::write(dir.join("index.m3u8"), "#EXTM3U\n#EXT-X-ENDLIST\n").unwrap();
+        assert!(cache_complete(&dir), "flag+ENDLIST=完成品");
     }
 
     #[test]
@@ -598,6 +838,20 @@ mod tests {
         assert!(text.contains("seg00000.ts"), "首个分片在列");
         drop(sg);
         m.kill_all();
-        assert!(!pl.exists(), "kill_all 应清目录");
+        // v0.9.2 语义翻转——完成品目录是持久缓存资产，kill_all 不再删：
+        // 转码完成=永久资产（重启复用），杀掉=纯浪费还得重转
+        assert!(pl.exists(), "完成品目录必须保留（缓存资产）");
+        assert!(cache_complete(pl.parent().unwrap()), "done.flag+ENDLIST=完成品证据链");
+
+        // 冷命中实证——新 manager（模拟重启）ensure 同输入：零 ffmpeg 直接完成态
+        let m2 = TranscodeManager::new();
+        let sess2 = m2.ensure(999, DeviceKind::Psp, &input, &ff, crate::lanserver::StereoKind::None, None).expect("冷命中会话");
+        let sg2 = sess2.lock().unwrap();
+        assert!(sg2.done, "冷命中必须立即完成态——重启复用是长片救赎");
+        assert!(sg2.child.is_none(), "冷命中不起 ffmpeg");
+        drop(sg2);
+        m2.kill_all();
+        // 清场——缓存目录删除，防污染后续测试的关键假设
+        let _ = std::fs::remove_dir_all(cache_dir(&input, DeviceKind::Psp, crate::lanserver::StereoKind::None, false));
     }
 }

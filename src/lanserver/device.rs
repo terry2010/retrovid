@@ -59,6 +59,14 @@ pub struct DeviceProfile {
     pub x264_params: &'static str,
     pub audio_bitrate: &'static str,
     pub crf: u8,
+    /// VideoToolbox 硬编码率——vt 无 CRF 概念，按分辨率余量给足
+    /// （x264 crf23 同分辨率实测码率的 2x 余量——硬编效率低但带宽换 CPU 值）
+    pub vt_bitrate: &'static str,
+    /// 是否用 VideoToolbox 硬编——PSP 为例外：
+    /// vt 的 level 全集 1.3/3.0+（无 2.x——ffmpeg Invalid argument 实证），
+    /// PSP 固件要求 L2.1 标签只有 x264 能表达；且 PSP 480×272 规模小，
+    /// 软编本来就不贵——兼容确定性压倒 CPU 收益
+    pub use_vt: bool,
 }
 
 pub fn profile(dev: DeviceKind) -> DeviceProfile {
@@ -70,6 +78,8 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             vprofile: "baseline", level: "2.1",
             x264_params: "ref=3:bframes=0",
             audio_bitrate: "96k", crf: 23,
+            vt_bitrate: "500k",
+            use_vt: false,
         },
         // New 3DS 浏览器：H.264 上限 854×480@L3.2，HLS 支持实证
         DeviceKind::N3ds => DeviceProfile {
@@ -77,6 +87,8 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             vprofile: "main", level: "3.2",
             x264_params: "ref=3",
             audio_bitrate: "128k", crf: 23,
+            vt_bitrate: "1200k",
+            use_vt: true,
         },
         // Vita 浏览器封顶 L3.1——960×544=2040MB 在 L3.1 预算内（3600）
         DeviceKind::Vita => DeviceProfile {
@@ -84,6 +96,8 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             vprofile: "high", level: "3.1",
             x264_params: "",
             audio_bitrate: "128k", crf: 22,
+            vt_bitrate: "1500k",
+            use_vt: true,
         },
         // 桌面/未知——通用 720p 档
         DeviceKind::Pc => DeviceProfile {
@@ -91,6 +105,8 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             vprofile: "high", level: "4.0",
             x264_params: "",
             audio_bitrate: "128k", crf: 21,
+            vt_bitrate: "3000k",
+            use_vt: true,
         },
     }
 }

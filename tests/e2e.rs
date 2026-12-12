@@ -736,3 +736,42 @@ fn e2e_no_stereo_metadata_leak() {
     // 输出不应携带 stereo_mode side data（hstack 合成后自然消除）
     assert!(pr.stereo_mode.is_none(), "输出不得带 stereo 元数据: {:?}", pr.stereo_mode);
 }
+
+/// v0.5.4 审计六轮：输入×输出格式全矩阵验证——14 输入 × 9 输出 = 126 组合，
+/// 每个组合走生产 build_args 路径跑真实 ffmpeg（0.5s 极短输出验证链合法性）。
+/// 捕捉目标：特定组合的 filtergraph 构建错误（维度奇偶/stereo3d 参数/链路冲突）
+#[test]
+fn e2e_input_output_format_matrix() {
+    use retrovid::input3d::{Input3DFormat, Output3DFormat};
+    ensure_assets();
+    let dir = assets_dir();
+    let inputs = [
+        Input3DFormat::Flat2D, Input3DFormat::Sbs, Input3DFormat::SbsReversed,
+        Input3DFormat::SbsHalf, Input3DFormat::SbsHalfReversed,
+        Input3DFormat::Ou, Input3DFormat::OuReversed,
+        Input3DFormat::OuHalf, Input3DFormat::OuHalfReversed,
+        Input3DFormat::AnaglyphRedCyan, Input3DFormat::AnaglyphRedBlue, Input3DFormat::AnaglyphRedGreen,
+        Input3DFormat::InterleaveRows, Input3DFormat::InterleaveCols,
+    ];
+    let outputs = [
+        Output3DFormat::Sbs, Output3DFormat::SbsHalf, Output3DFormat::Ou, Output3DFormat::OuHalf,
+        Output3DFormat::Mono2D, Output3DFormat::AnaglyphRedCyan, Output3DFormat::AnaglyphGreenMagenta,
+        Output3DFormat::AnaglyphAmberBlue, Output3DFormat::InterleaveRows,
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    let mut total = 0;
+    for inp in inputs {
+        for out in outputs {
+            total += 1;
+            let out_path = out_dir("matrix").join(format!("m_{inp:?}_{out:?}.mkv"));
+            let mut spec = make_spec("psvita", &dir.join("hsbs.mkv"), &out_path, inp);
+            spec.output3d = out;
+            spec.duration_secs = Some(0.5); // 极短——只验证链合法不求内容
+            if !run_ffmpeg(&spec) {
+                failures.push(format!("{inp:?} → {out:?}"));
+            }
+            let _ = std::fs::remove_file(&out_path);
+        }
+    }
+    assert!(failures.is_empty(), "矩阵失败组合 ({}/{}): {}", failures.len(), total, failures.join(", "));
+}

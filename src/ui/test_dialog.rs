@@ -432,6 +432,15 @@ impl TestDialogState {
         pos.max(0.0)
     }
 
+    /// 测试桥：注入播放位置（v0.5.3 flake 修复——harness 测试确定性 seek）
+    /// 注：不能 #[cfg(test)]——集成测试链接的是无 cfg(test) 的 lib
+    #[doc(hidden)]
+    pub fn test_set_position(&mut self, secs: f64) {
+        self.pos_base = secs;
+        self.seek_secs = secs;
+        self.playing_since = None;
+    }
+
     fn open_output_preview(&mut self, state: &AppState) {
         self.open_output_at(state, 0.0);
     }

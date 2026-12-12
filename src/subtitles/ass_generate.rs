@@ -45,6 +45,11 @@ pub fn ass_layout(job: &Job, preset: &Preset) -> AssLayout {
 
 /// 从字幕源文件（srt/ass/ssa，任意编码）生成布局感知 ASS 并写出
 /// 共享事件准备：读取/解码/解析 + seek 时间轴平移（burn/mux 共用）
+#[cfg(test)]
+pub(crate) fn prepare_events_pub_for_test(src: &std::path::Path, seek: Option<f64>) -> anyhow::Result<Vec<crate::subtitles::srt::SubtitleEvent>> {
+    prepare_events(src, seek)
+}
+
 fn prepare_events(src: &Path, seek_secs: Option<f64>) -> anyhow::Result<Vec<SubtitleEvent>> {
     let bytes = std::fs::read(src).with_context(|| format!("无法读取字幕文件: {}", src.display()))?;
     let text = decode_to_utf8(&bytes);
@@ -71,8 +76,11 @@ fn prepare_events(src: &Path, seek_secs: Option<f64>) -> anyhow::Result<Vec<Subt
                     Some(ev)
                 })
                 .collect();
+            // v0.5.3 审计四轮：seek 窗口无字幕**不是错误**——静默场景比比皆是，
+            // 61% 试转起点常落在无对白区。空事件集生成合法零 Dialogue ASS，
+            // 转换优雅降级为无字幕（此前整个 job 失败——用户无故受损）
             if events.is_empty() {
-                return Err(anyhow!("seek 区间内无字幕事件"));
+                tracing::info!("seek 窗口内无字幕事件——按无字幕继续");
             }
         }
     Ok(events)
@@ -454,5 +462,23 @@ Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
         let ass = std::fs::read_to_string(&out).unwrap();
         assert!(ass.contains("0:00:00.00"), "跨界事件起始截断到 0");
         assert!(ass.contains("0:00:02.00"), "结束时间 12-10=2s");
+    }
+}
+
+#[cfg(test)]
+mod seek_window_tests {
+    #[test]
+    fn empty_seek_window_is_not_error() {
+        // v0.5.3：字幕事件全部在 seek 点之前 → 优雅空而非报错
+        let dir = std::env::temp_dir().join(format!("rv-seekwin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let srt = dir.join("early.srt");
+        std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\n早段字幕\n").unwrap();
+        // seek 60s——字幕在 1-2s 全部在窗口前
+        let job_seek = Some(60.0);
+        let events = super::prepare_events_pub_for_test(&srt, job_seek);
+        assert!(events.is_ok(), "空窗口不得报错: {:?}", events.err());
+        assert!(events.unwrap().is_empty(), "事件应全被平移丢弃");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -517,6 +517,29 @@ fn worker_loop(
     let converter = Converter::new(bins);
     for task in rx {
         let id = task.job_id;
+        // v0.5.3 审计四轮：panic 隔离——worker 线程 panic 不再静默杀死整个转换系统
+        // （线程死后 job 永卡 Running+队列后续全灭）。单任务 panic 降级为该任务失败
+        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            process_task(&converter, task, &tx, &cancel);
+        })) {
+            let msg = payload.downcast_ref::<&str>().map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "未知 panic".into());
+            tracing::error!("worker 任务 panic（已隔离）: {msg}");
+            let _ = tx.send(JobEvent::Failed { id, error: format!("内部错误（已隔离，队列继续）: {msg}") });
+        }
+    }
+}
+
+/// 单任务处理（v0.5.3 从 worker_loop 提取——catch_unwind 隔离边界）
+fn process_task(
+    converter: &Converter,
+    task: ConversionTask,
+    tx: &Sender<JobEvent>,
+    cancel: &Arc<AtomicBool>,
+) {
+    {
+        let id = task.job_id;
         // 1. 字幕准备（抽取/生成 ASS）
         let prep = converter.prepare_subtitles(&task.job.input, &task.job, &task.preset, &task.work_dir);
         let mut spec = task.spec.clone();
@@ -537,7 +560,7 @@ fn worker_loop(
             }
             Err(e) => {
                 let _ = tx.send(JobEvent::Failed { id, error: format!("字幕准备失败: {e}") });
-                continue;
+                return;
             }
         }
 
@@ -552,7 +575,7 @@ fn worker_loop(
                 let _ = txl.send(JobEvent::Log { id, line: line.to_string() });
             },
         };
-        match converter.convert(&spec, &cancel, &mut sink) {
+        match converter.convert(&spec, cancel, &mut sink) {
             Ok(output) => {
                 let _ = tx.send(JobEvent::Done { id, output });
             }

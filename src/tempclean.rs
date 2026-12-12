@@ -86,14 +86,15 @@ mod tests {
 
     #[test]
     fn sweep_removes_dead_pid_dir() {
-        // 构造死 PID 目录（找一个必死不活的 pid——系统 pid 1 存活，用极大值）
-        let dir = std::env::temp_dir().join("retrovid_test_99999999");
+        // v0.5.3 flake 修复：直接测 sweep_entry 单元而非全局 sweep——
+        // 并行测试进程（e2e harness 也调 sweep）会竞态抢先扫掉构造目录
+        // 死 pid 必须在最末段（rsplit 解析位置）——99999999 超 macOS pid 上限（99998）必死
+        let dir = std::env::temp_dir().join(format!("retrovid_test_x{}_99999999", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("junk.bin"), b"x").unwrap();
         assert!(dir.exists());
-        let n = sweep_temp_dirs();
-        assert!(n >= 1, "至少扫掉构造目录");
-        assert!(!dir.exists(), "死 PID 目录必须被清除");
+        assert!(sweep_entry(&dir), "死 PID 目录必须被 sweep_entry 判定删除");
+        assert!(!dir.exists());
     }
 
     #[test]

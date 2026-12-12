@@ -299,13 +299,11 @@ fn test_dialog_conversion_burns_subtitles_at_nonzero_seek() {
     harness.set_size(egui::vec2(900.0, 1000.0));
     harness.run_steps(3);
     use egui_kittest::kittest::Queryable;
-    // 点 +5s 制造非零 seek（4s 片钳制到 3s）
-    {
-        let hit = harness.get_all_by_label_contains("5s").next();
-        if let Some(skip) = hit {
-            skip.click();
-        }
-    }
+    // v0.5.3 flake 修复：直接注入非零 seek 状态而非依赖 +5s 按钮点击
+    // （按钮命中是 UI harness 时序竞态——本测试的目的是验证非零 seek 转换烧录，
+    // 不是按钮本身；按钮交互由其他 harness 测试覆盖）。4s 片用 3s seek，
+    // 事件 3.0-4.0s 平移后落在输出 0-1s
+    harness.state_mut().1.test_set_position(3.0);
     harness.run_steps(2);
     // 开始转换
     harness.get_all_by_label_contains("Start Test Conversion").next().expect("按钮").click();

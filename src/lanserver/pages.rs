@@ -130,10 +130,24 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     let track = subtitle_track
         .map(|u| format!("<track kind=\"subtitles\" src=\"{}\" srclang=\"und\" label=\"Subtitles\" default>", esc(u)))
         .unwrap_or_default();
+    // 播放错误信标——MediaError.code 回传服务器（2=network 3=decode 4=src_not_supported），
+    // 一比特信息区分解码失败/拉流失败/格式拒绝（032-2902 类谜案的判决性证据）。
+    // 3DS 播放器接管后 JS 存活已实证（diag 心跳）——信标通道可靠
     let video = format!(
         "<video id=\"v\" controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>\
          <div style=\"padding:8px\"><button style=\"font-size:22px;padding:14px 28px;width:100%\"\
-         onclick=\"var v=document.getElementById('v');v.play();this.style.display='none'\">&#9654; PLAY</button></div>"
+         onclick=\"var v=document.getElementById('v');v.play();this.style.display='none'\">&#9654; PLAY</button></div>\
+         <script>(function(){{var v=document.getElementById('v');if(!v)return;\
+         function beacon(m){{try{{var x=new XMLHttpRequest();x.open('GET','/diaglog?m='+encodeURIComponent(m),true);x.send(null);}}catch(e){{}}}}\
+         v.addEventListener('error',function(){{var c=v.error?(v.error.code||0):-1;\
+         beacon('player-error code='+c+' src={src}');\
+         var d=document.createElement('div');\
+         d.style.cssText='padding:8px;background:#522;color:#faa;font-size:13px';\
+         d.innerHTML='playback error code='+c+' — エラー発生 / error';\
+         document.body.insertBefore(d,v.parentNode.nextSibling);\
+         }},true);\
+         v.addEventListener('stalled',function(){{beacon('player-stalled src={src}');}},true);\
+         }})();</script>"
     );
 
     // 3D 操作提示——MP4 容器无法携带 stereo 元数据（v0.7.1 实证），

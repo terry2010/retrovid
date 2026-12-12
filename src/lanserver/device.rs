@@ -62,10 +62,11 @@ pub struct DeviceProfile {
     /// VideoToolbox 硬编码率——vt 无 CRF 概念，按分辨率余量给足
     /// （x264 crf23 同分辨率实测码率的 2x 余量——硬编效率低但带宽换 CPU 值）
     pub vt_bitrate: &'static str,
-    /// 是否用 VideoToolbox 硬编——PSP 为例外：
-    /// vt 的 level 全集 1.3/3.0+（无 2.x——ffmpeg Invalid argument 实证），
-    /// PSP 固件要求 L2.1 标签只有 x264 能表达；且 PSP 480×272 规模小，
-    /// 软编本来就不贵——兼容确定性压倒 CPU 收益
+    /// 是否用 VideoToolbox 硬编——v0.9.3 全档冻结为 false：
+    /// v0.9.2 vt 上线后真机报 032-2902 动画再生失败（v0.9.1 x264 产物亲证可播），
+    /// vt 输出与 x264 的 GOP 结构实测差异巨大（0.5s 强制 IDR vs 4s 精确 GOP），
+    /// 真凶未钉死前确定性压倒 CPU 收益。vt 兼容性待 diag 资产化真机验证后逐档解禁。
+    /// （PSP 另有硬约束：vt level 全集无 2.x，L2.1 标签只有 x264 能表达）
     pub use_vt: bool,
 }
 
@@ -88,7 +89,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             x264_params: "ref=3",
             audio_bitrate: "128k", crf: 23,
             vt_bitrate: "1200k",
-            use_vt: true,
+            use_vt: false,
         },
         // Vita 浏览器封顶 L3.1——960×544=2040MB 在 L3.1 预算内（3600）
         DeviceKind::Vita => DeviceProfile {
@@ -97,7 +98,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             x264_params: "",
             audio_bitrate: "128k", crf: 22,
             vt_bitrate: "1500k",
-            use_vt: true,
+            use_vt: false,
         },
         // 桌面/未知——通用 720p 档
         DeviceKind::Pc => DeviceProfile {
@@ -106,7 +107,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             x264_params: "",
             audio_bitrate: "128k", crf: 21,
             vt_bitrate: "3000k",
-            use_vt: true,
+            use_vt: false,
         },
     }
 }

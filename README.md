@@ -1,16 +1,36 @@
-# RetroVid — Video Converter for Nintendo 3DS, PSP & PS Vita
+# RetroVid — Stream or Convert Videos for Nintendo 3DS, PSP & PS Vita
 
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-RetroVid is a desktop video converter that turns ordinary videos into formats that play on the **Nintendo 3DS** (including 3D side-by-side video), **PSP**, and **PS Vita** — in one click. It bundles its own ffmpeg, so nothing else needs to be installed. It runs on macOS, Windows, and Linux, and is written in Rust with the egui GUI toolkit.
+[![Latest release](https://img.shields.io/github/v/release/terry2010/retrovid)](../../releases)
+[![License: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#download)
+
+**RetroVid is the easiest way to watch movies and videos on retro handheld game consoles.** It works in two ways:
+
+1. **Stream over WiFi (LAN streaming)** — pick a video on your computer, point your console's browser at the local address RetroVid shows you (or scan its QR code), and the video plays. Live transcoding starts in seconds, seeking is near-instant, and **no homebrew, hacking, or modding is required on a New Nintendo 3DS/2DS or PS Vita**.
+2. **Convert to files** — turn ordinary videos into console-ready formats in one click: 3D side-by-side MKV for the Nintendo 3DS, MP4 for PSP, MKV for PS Vita. Copy to the SD card and play offline.
+
+RetroVid bundles its own ffmpeg — nothing else needs to be installed. It runs on macOS, Windows, and Linux, and is written in Rust with the egui GUI toolkit.
 
 ![RetroVid main window (English)](.github/screenshots/main-en.png)
 
-## Features
+## LAN Streaming Features
 
-- **3DS 3D video**: auto-detects 12 kinds of 3D sources (SBS / over-under / anaglyph / half-width variants) → 800×240 SBS MKV ready for the topos 3DS video player
+- **Stream video to a Nintendo 3DS browser** (New 3DS / New 2DS models — the original 3DS browser has no HTML5 video): hardware-decoded HLS playback up to 854×480-class output, no homebrew required
+- **Automatic 3D playback on New 3DS**: side-by-side 3D sources are transcoded with frame-packing SEI metadata, so the 3DS switches into 3D mode by itself — no manual toggling
+- **Near-instant seeking**: seek-driven transcoding kills and restarts the encoder at your seek position within 1–3 seconds instead of transcoding linearly from the start
+- **Watch-gated transcoding**: the encoder runs only while you watch — zero background CPU, zero wasted disk (pause-resume preserves all progress)
+- **Subtitle tracks in the browser**: external subtitles (.srt/.ass, GBK/BIG5/UTF-8 auto-transcoded) become selectable native browser subtitle tracks, with real labels parsed from filenames (`Movie.chs.srt` → 简体中文, `Movie.eng.srt` → English)
+- **PS Vita browser streaming** (no homebrew) and **PSP streaming** via the Tilefinch browser
+- **QR code pairing**: scan with the console's camera — no typing URLs on a gamepad
+- **Per-device encoding profiles**: H.264 Baseline (≤3 refs, no B-frame pyramid) for PSP firmware decoders, Level 3.2 AAC-LC HLS for the 3DS browser media stack
+
+## File Conversion Features
+
+- **3DS 3D video**: auto-detects 12 kinds of 3D sources (SBS / over-under / anaglyph / half-width variants) → 800×240 SBS MKV ready for homebrew 3DS video players (topos / Video player for 3DS)
 - **PSP / PS Vita**: 480×272 MP4 (AVC baseline), 960×544 MKV (High profile)
-- **Hardcoded subtitles**: external or embedded tracks (GBK/BIG5/UTF-8 auto-transcoded), dual-eye subtitles with 3D depth offset on SBS sources
+- **Hardcoded subtitles**: external or embedded tracks burned into the picture — the only way to get readable Chinese subtitles on a 3DS, whose browser font lacks simplified Chinese glyphs. Dual-eye subtitles with 3D depth offset on SBS sources
 - **Audio track selection**: pick any track from multi-audio sources
 - **Test conversion window**: preview source and output with sound, test-convert any 3s/5s/10s/30s range, save sample clips
 - **Batch queue**: drag & drop, sequential conversion, `.part` incomplete-file protection, automatic cleanup on failure
@@ -41,26 +61,40 @@ cargo llvm-cov                # coverage (gate: ≥90%)
 
 ## FAQ
 
-### What is RetroVid?
+### How can I watch videos on my Nintendo 3DS?
 
-RetroVid is a free, source-available desktop app that converts video files for Nintendo 3DS, PSP, and PS Vita. It supports 3DS 3D output, hardcoded subtitles, audio track selection, and batch conversion.
+Two ways with RetroVid: (1) **Stream over WiFi** — on a New 3DS or New 2DS, open the web browser, go to the LAN address RetroVid displays (or scan the QR code), and play instantly with no homebrew required; (2) **Convert and copy** — convert videos to 800×240 MKV files, copy them to the SD card, and play them with a homebrew video player such as topos or Video player for 3DS, which works on all 3DS models including the original ones.
 
-### Which devices and formats does RetroVid support?
+### Do I need homebrew or a hacked console?
 
-- **Nintendo 3DS**: 3D video as 800×240 side-by-side (SBS) MKV, for the topos player
-- **PSP and PS Vita**: 480×272 MP4 (AVC baseline) and 960×544 MKV (High profile)
+Not for streaming on a **New Nintendo 3DS/2DS** or **PS Vita** — their built-in web browsers play RetroVid's HLS streams directly, no hacking or modding required. PSP streaming uses the homebrew Tilefinch browser, and file-based playback on any 3DS model requires a homebrew video player.
+
+### Can I watch 3D movies on a Nintendo 3DS?
+
+Yes — and RetroVid is one of the very few tools that makes 3D playback *automatic*. It transcodes side-by-side 3D sources with frame-packing SEI metadata embedded in the H.264 stream, so the New 3DS browser switches into stereoscopic 3D mode by itself when you press play. For offline playback, RetroVid converts 12 kinds of 3D sources into 800×240 SBS MKV with the stereo metadata homebrew players need.
+
+### How do I stream video from my computer to a 3DS, PSP, or PS Vita over WiFi?
+
+Install RetroVid on your Mac, Windows PC, or Linux machine, drag a video into it, and open the streaming server window. RetroVid shows a LAN URL and a QR code. On the console, open the browser (New 3DS/2DS, PS Vita) or Tilefinch (PSP), enter the URL or scan the QR code, and tap play. Transcoding happens live on your computer — the first seconds of video start almost immediately, and seeking restarts the encoder at the new position in 1–3 seconds.
+
+### Does streaming transcode the whole movie in advance?
+
+No. RetroVid transcodes on demand while you watch and **stops the moment you stop watching** — it never silently fills your disk with completed transcodes of entire movies. If you want a full converted file, use the conversion queue on the main window instead.
+
+### What video and audio formats does RetroVid output?
+
+- **3DS streaming**: HLS (H.264 + AAC-LC), 800×240 for stereoscopic 3D, respecting the 3DS browser's H.264 Level 3.2 / 854×480 ceiling
+- **3DS files**: 800×240 SBS MKV (stereo metadata required by homebrew players — MP4 cannot carry it)
+- **PSP**: 480×272 MP4, H.264 Baseline profile, ≤3 reference frames, no B-frame pyramid, AAC-LC — exactly what the firmware decoder accepts
+- **PS Vita**: 960×544 MKV, H.264 High profile
 
 ### Do I need to install ffmpeg?
 
 No. Release builds include a static ffmpeg. Only building from source requires placing static ffmpeg/ffprobe builds in `bin/`.
 
-### Can it convert 3D videos for the 3DS?
-
-Yes. RetroVid detects 12 kinds of 3D sources, including side-by-side, over-under, anaglyph, and half-width layouts, and outputs 800×240 SBS MKV.
-
 ### Can it burn subtitles into the video?
 
-Yes. External and embedded subtitle tracks are hardcoded into the output. GBK, BIG5, and UTF-8 subtitles are transcoded automatically.
+Yes. External and embedded subtitle tracks are hardcoded into converted output. GBK, BIG5, and UTF-8 subtitles are transcoded automatically. For LAN streaming, subtitles are instead served as native browser subtitle tracks you can toggle — but note that **Chinese subtitle text renders as boxes (tofu) in the 3DS browser** because its system font lacks simplified Chinese glyphs; burn-in conversion is the reliable path for Chinese subtitles.
 
 ### Which operating systems are supported?
 

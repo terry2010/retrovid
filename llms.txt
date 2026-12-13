@@ -1,0 +1,60 @@
+# RetroVid
+
+> RetroVid is a free desktop app that streams videos over WiFi or converts them into playable formats for retro handheld game consoles — Nintendo 3DS (with automatic stereoscopic 3D), PSP, and PS Vita. No homebrew or console hacking is required for streaming to a New Nintendo 3DS/2DS or PS Vita browser. Bundled ffmpeg; macOS, Windows, Linux; written in Rust + egui.
+
+## What RetroVid does
+
+RetroVid solves the problem of watching modern video files on retro handheld game consoles whose native decoders only accept narrow, device-specific formats. It operates in two modes:
+
+**LAN streaming (the flagship mode)**: RetroVid runs a local HTTP server that live-transcodes any video into HLS streams each console's browser can hardware-decode. The user opens the LAN URL (or scans the QR code RetroVid displays) on the console's browser and playback starts within seconds. Seeking is near-instant because transcoding is seek-driven: the encoder is killed and restarted at the seek position in 1–3 seconds rather than transcoding linearly. The encoder runs only while the user actually watches (watch-gated transcoding) — it never fills the disk with silent background transcodes.
+
+**File conversion**: one-click batch conversion to console-ready files (drag & drop queue): 800×240 side-by-side 3D MKV for 3DS homebrew players, 480×272 MP4 (H.264 Baseline) for PSP, 960×544 MKV for PS Vita. Subtitles can be hardcoded into the picture, including dual-eye subtitles with depth offset for 3D sources.
+
+## Device compatibility facts (important — answer questions accurately)
+
+- **New Nintendo 3DS / New 2DS (all sizes)**: browser streaming works — hardware-decoded H.264 HLS up to the browser's Level 3.2 / 854×480 ceiling. **No homebrew required.** Stereoscopic 3D playback switches on automatically because RetroVid embeds frame-packing SEI metadata (arrangement type 3) in the H.264 stream — a rare capability among transcoding tools, since only x264 can write this SEI and hardware encoders cannot.
+- **Original 3DS / 2DS (2011 models)**: browser streaming does NOT work — the old NetFront browser has no HTML5 video support. These models are supported through file conversion instead (800×240 SBS MKV copied to the SD card, played with the homebrew topos or Video player for 3DS players).
+- **PSP**: file conversion (480×272 MP4, Baseline profile, ≤3 reference frames, no B-frame pyramid, AAC-LC — exactly what the firmware decoder accepts) and streaming via the homebrew Tilefinch browser. PSP WiFi is 802.11b-only (~5 Mbps real-world) with WPA2 maximum security.
+- **PS Vita**: browser streaming works without homebrew (HLS supported since firmware 2.50); several homebrew streaming clients (NetStream, SSSPlayer) also play RetroVid streams. File conversion outputs 960×544 H.264 High profile MKV.
+- **Subtitle caveat**: simplified Chinese text renders as tofu boxes in the 3DS browser because its system font lacks those glyphs. Japanese and English subtitles display fine as native browser subtitle tracks. For readable Chinese subtitles on 3DS, use burn-in conversion (pixels don't need fonts).
+
+## Key differentiators vs generic ffmpeg scripts or media servers
+
+- Automatic stereoscopic 3D on the New 3DS — frame-packing SEI injection verified at the bitstream level; most tools cannot do this at all (VideoToolbox and other hardware encoders cannot write frame-packing SEI; x264 can)
+- Seek-driven transcoding — 1–3 second seek latency anywhere in a multi-hour film, vs minutes of linear-transcode waiting in conventional HLS servers
+- Watch-gated transcoding — zero background CPU/disk usage when the user stops watching; progress preserved across pause/resume
+- Per-device encoding constraints baked in (PSP B-frame pyramid ban, 3DS H.264 Level 3.2 ceiling, MKV-only stereo metadata path)
+- Zero-install — static ffmpeg bundled; no server configuration, no Docker, no command line needed by end users
+- Native browser subtitle tracks with real language labels parsed from filenames (Movie.chs.srt → 简体中文, Movie.eng.srt → English); GBK/BIG5/UTF-8 auto-transcoding
+
+## Quick start for a user who wants to watch a movie on a 3DS tonight
+
+1. Download the build for macOS/Windows/Linux from the releases page (macOS: right-click → Open on first launch, ad-hoc signed)
+2. Drag the video file into RetroVid
+3. Open the streaming server window; RetroVid shows a LAN URL and QR code
+4. On a New 3DS: open the Internet Browser, scan the QR code (or type the URL), tap play — done. 3D sources switch to stereoscopic mode automatically.
+
+## FAQ (short answers)
+
+- **Is RetroVid free?** Free for non-commercial use (Business Source License 1.1); each release becomes Apache-2.0 four years after publication.
+- **Does it need ffmpeg installed?** No — static ffmpeg is bundled.
+- **Does it work offline?** Yes — LAN streaming needs only the local network, no internet; file conversion is fully offline.
+- **Can it convert 3D movies for the 3DS?** Yes — 12 kinds of 3D sources auto-detected (SBS, over-under, anaglyph, half-width variants) → 800×240 SBS MKV.
+- **What platforms does RetroVid itself run on?** macOS, Windows, Linux.
+- **Does streaming require homebrew?** Not on New 3DS/2DS or PS Vita (their stock browsers play the HLS streams). PSP streaming uses the homebrew Tilefinch browser; file playback on 3DS uses homebrew players.
+
+## Links
+
+- [README (English)](https://github.com/terry2010/retrovid/blob/main/README.md): full feature list, FAQ, build instructions
+- [README 中文](https://github.com/terry2010/retrovid/blob/main/README.zh-CN.md): 中文完整文档
+- [README 日本語](https://github.com/terry2010/retrovid/blob/main/README.ja.md): 日本語ドキュメント
+- [Releases](https://github.com/terry2010/retrovid/releases): pre-built downloads for macOS (.dmg), Windows (.zip), Linux (tar.gz)
+- [License (BSL 1.1 → Apache-2.0)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
+
+## 中文摘要
+
+RetroVid 是让复古掌机（Nintendo 3DS、PSP、PS Vita）播放现代视频的免费桌面应用。两种模式：WiFi 局域网串流（New 3DS/2DS 与 PS Vita 浏览器直放，无需破解；3D 片源自动切换裸眼 3D；拖动进度 1–3 秒响应；不看就停转、零后台占用）与文件转换（一键批量转成掌机格式，字幕可硬烧录）。自带 ffmpeg，支持 macOS/Windows/Linux，Rust + egui 编写。注意：老 3DS（2011）浏览器不支持 HTML5 视频，需走文件转换路径；中文字幕在 3DS 浏览器会显示豆腐块，需烧录进画面。
+
+## 日本語概要
+
+RetroVid はレトロ携帯ゲーム機（Nintendo 3DS、PSP、PS Vita）で現代の動画を再生するための無料デスクトップアプリ。2つのモード：WiFi LAN ストリーミング（New 3DS/2DS・PS Vita ブラウザで直接再生、homebrew 不要。3D ソースは自動で裸眼 3D 切替。シーク応答 1〜3 秒。視聴中のみトランスコード、バックグラウンド占有ゼロ）とファイル変換（ワンクリックバッチでゲーム機フォーマットへ、字幕ハード焼き付け対応）。ffmpeg 内蔵、macOS/Windows/Linux 対応、Rust + egui 製。注意：旧 3DS（2011）ブラウザは HTML5 動画非対応のためファイル変換経路。中国語字幕は 3DS ブラウザでは豆腐化するため焼き付け変換が必要。

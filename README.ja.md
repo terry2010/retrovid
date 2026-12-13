@@ -1,33 +1,53 @@
-# RetroVid — 3DS / PSP / PS Vita 向け動画変換ツール
+# RetroVid — Nintendo 3DS・PSP・PS Vita 向け動画ストリーミング&変換ツール
 
 [English](README.md) · [简体中文](README.zh-CN.md) · **日本語**
 
-RetroVid は、普通の動画をワンクリックで **Nintendo 3DS**（3D サイドバイサイド動画を含む）、**PSP**、**PS Vita** で再生できる形式に変換するデスクトップ向け動画変換ツールです。ffmpeg を内蔵しているため、追加のインストールは不要です。macOS、Windows、Linux に対応し、Rust と egui GUI フレームワークで開発されています。
+[![最新リリース](https://img.shields.io/github/v/release/terry2010/retrovid)](../../releases)
+[![ライセンス: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](LICENSE)
+[![プラットフォーム](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#ダウンロード)
 
-![RetroVid メインウィンドウ（日本語）](.github/screenshots/main-ja.png)
+**RetroVid はレトロ携帯ゲーム機で映画や動画を観る最も簡単な方法です。** 2つの使い方があります：
 
-## 特徴
+1. **WiFi ストリーミング（LAN 再生）**——コンピュータで動画を選び、RetroVid が表示する LAN アドレスをゲーム機のブラウザで開く（または QR コードをスキャン）だけで再生開始。ライブトランスコードは数秒で始まり、シークもほぼ即時。**New Nintendo 3DS/2DS と PS Vita では、homebrew・ハック・改造は一切不要**。
+2. **ファイル変換**——普通の動画をワンクリックでゲーム機対応フォーマットに変換：Nintendo 3DS 用 3D サイドバイサイド MKV、PSP 用 MP4、PS Vita 用 MKV。SD カードにコピーしてオフライン再生。
 
-- **3DS 3D 動画**：SBS / オーバーアンダー / アナグリフ / 半幅 など 12 種類の 3D ソースを自動認識 → topos 3DS 動画プレーヤー向けの 800×240 SBS MKV
+RetroVid は ffmpeg を内蔵——他に何もインストール不要。macOS・Windows・Linux で動作し、Rust + egui で書かれています。
+
+![RetroVid メイン画面（日本語）](.github/screenshots/main-ja.png)
+
+## LAN ストリーミング機能
+
+- **Nintendo 3DS ブラウザへの動画ストリーミング**（New 3DS / New 2DS のみ——旧 3DS のブラウザは HTML5 動画非対応）：ハードウェアデコードの HLS 再生、854×480 クラスの出力まで、homebrew 不要
+- **New 3DS で自動 3D 再生**：サイドバイサイド 3D ソースのトランスコード時に frame-packing SEI メタデータを書き込み、3DS が自動で 3D モードに切り替わる——手動設定不要
+- **ほぼ即時のシーク**：シーク駆動トランスコードが 1〜3 秒でエンコーダーをシーク位置に再起動——最初からのリニアなトランスコード不要
+- **視聴ゲート付きトランスコード**：視聴中のみエンコーダーが動作——バックグラウンド CPU ゼロ、ディスク消費ゼロ（一時停止・再開で進捗は完全保持）
+- **ブラウザ内字幕トラック**：外部字幕（.srt/.ass、GBK/BIG5/UTF-8 自動トランスコード）がブラウザネイティブの選択可能な字幕トラックに。ファイル名から解析した実ラベル付き（`Movie.chs.srt` → 简体中文、`Movie.eng.srt` → English）
+- **PS Vita ブラウザストリーミング**（homebrew 不要）、**PSP ストリーミング**は Tilefinch ブラウザ経由
+- **QR コードペアリング**：ゲーム機のカメラでスキャン——ゲーム機での URL 入力不要
+- **デバイス別エンコードプロファイル**：PSP ファームウェアデコーダ用 H.264 Baseline（参照フレーム ≤3、B フレームピラミッドなし）、3DS ブラウザメディアスタック用 Level 3.2 AAC-LC HLS
+
+## ファイル変換機能
+
+- **3DS 3D 動画**：12 種類の 3D ソースを自動検出（サイドバイサイド/上下/アナグリフ/ハーフ幅バリアント）→ 800×240 SBS MKV。homebrew 3DS プレイヤー（topos / Video player for 3DS）対応
 - **PSP / PS Vita**：480×272 MP4（AVC baseline）、960×544 MKV（High profile）
-- **字幕焼き付け**：外部/内蔵字幕（GBK/BIG5/UTF-8 自動変換）、SBS ソースでは両眼字幕+3D 深度オフセット対応
+- **字幕ハード焼き付け**：外部・内蔵字幕トラックを映像に直接焼き付け——3DS で読める中国語字幕を得る唯一の方法（3DS ブラウザのフォントは簡体字グリフなし）。SBS ソースでは 3D 深度オフセット付き両眼字幕
 - **音声トラック選択**：マルチ音声ソースから任意のトラックを選択
-- **テスト変換ウィンドウ**：音声付きで元映像と出力をプレビュー、任意区間を 3s/5s/10s/30s テスト変換、サンプルクリップ保存
+- **テスト変換ウィンドウ**：音声付きでソースと出力をプレビュー、任意の 3s/5s/10s/30s 区間をテスト変換、サンプルクリップ保存
 - **バッチキュー**：ドラッグ&ドロップ、順次変換、`.part` 未完成ファイル保護、失敗時自動クリーンアップ
-- **ffmpeg 同梱**：インストール不要ですぐ使える
-- **三カ国語 UI**：English / 中文 / 日本語、システム言語を自動検出
+- **ffmpeg 内蔵**：箱から出してすぐ使える——インストール不要
+- **三か国語 UI**：English / 中文 / 日本語、システム言語を自動検出
 
 ## ダウンロード
 
-[Releases](../../releases) ページ：macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。
+[Releases](../../releases) を参照：macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。
 
-macOS 版は ad-hoc 署名です——初回起動時は右クリック → 開く をご利用ください。
+macOS ではアプリは ad-hoc 署名——初回起動時は右クリック → 開く。
 
 ## ビルド
 
 ```bash
 cargo build --release
-# ffmpeg/ffprobe の静的ビルドを bin/ に置くと自動的にバンドルされます
+# 静的 ffmpeg/ffprobe ビルドを bin/ に配置——自動でバンドルされる
 ./target/release/retrovid
 ```
 
@@ -36,43 +56,57 @@ cargo build --release
 ```bash
 cargo test                    # ユニットテスト
 cargo test --test e2e         # 全自動 e2e（合成ソース→実変換→ピクセル/パラメータ検証）
-cargo llvm-cov                # カバレッジ（ゲート ≥90%）
+cargo llvm-cov                # カバレッジ（ゲート：≥90%）
 ```
 
 ## よくある質問
 
-### RetroVid とは何ですか？
+### Nintendo 3DS で動画を観るには？
 
-RetroVid は、動画ファイルを Nintendo 3DS、PSP、PS Vita 向けに変換する無料のソース公開型デスクトップアプリです。3DS 3D 出力、字幕焼き付け、音声トラック選択、バッチ変換に対応しています。
+RetroVid には 2 つの方法があります：（1）**WiFi ストリーミング**——New 3DS または New 2DS でブラウザを開き、RetroVid が表示する LAN アドレスにアクセス（または QR コードをスキャン）すれば即座に再生、homebrew 不要；（2）**変換してコピー**——動画を 800×240 MKV に変換し、SD カードにコピーして homebrew プレイヤー（topos / Video player for 3DS）で再生。こちらは旧 3DS を含む全モデルで利用可能。
 
-### どのデバイスと形式に対応していますか？
+### homebrew やハックが必要ですか？
 
-- **Nintendo 3DS**：3D 動画を 800×240 のサイドバイサイド（SBS）MKV に変換（topos プレーヤー向け）
-- **PSP / PS Vita**：480×272 MP4（AVC baseline）および 960×544 MKV（High profile）
+**New Nintendo 3DS/2DS** と **PS Vita** でのストリーミングには不要——内蔵ブラウザが RetroVid の HLS ストリームを直接再生します。ハックや改造は一切不要。PSP のストリーミングは homebrew の Tilefinch ブラウザを使用。3DS 全モデルのファイル再生には homebrew 動画プレイヤーが必要です。
+
+### Nintendo 3DS で 3D 映画は観られますか？
+
+はい——そして RetroVid は 3D 再生を**自動化**する数少ないツールの一つです。サイドバイサイドソースのトランスコード時に H.264 ストリームへ frame-packing SEI メタデータを埋め込むため、再生を押すと New 3DS ブラウザが自動で裸眼 3D モードに切り替わります。オフライン再生では 12 種類の 3D ソースを立体メタデータ付き 800×240 SBS MKV に変換（homebrew プレイヤーが必要とするメタデータ）。
+
+### コンピュータから 3DS・PSP・PS Vita へ WiFi で動画をストリーミングするには？
+
+Mac・Windows PC・Linux マシンに RetroVid をインストールし、動画をドラッグして、ストリーミングサーバーウィンドウを開きます。RetroVid が LAN の URL と QR コードを表示。ゲーム機でブラウザ（New 3DS/2DS、PS Vita）または Tilefinch（PSP）を開き、URL を入力または QR をスキャンして再生をタップ。トランスコードはコンピュータ上でライブ実行——動画の最初の数秒はほぼ即座に始まり、シーク時は 1〜3 秒で新しい位置からエンコーダーが再起動します。
+
+### ストリーミングは映画全体を事前にトランスコードしますか？
+
+いいえ。RetroVid は視聴中にオンデマンドでトランスコードし、**あなたが観るのをやめた瞬間に停止**します——映画全体のトランスコード済みファイルでディスクを黙って埋めることはありません。完全な変換ファイルが欲しい場合は、メイン画面の変換キューをお使いください。
+
+### RetroVid の出力フォーマットは？
+
+- **3DS ストリーミング**：HLS（H.264 + AAC-LC）、立体 3D は 800×240。3DS ブラウザの H.264 Level 3.2 / 854×480 上限に準拠
+- **3DS ファイル**：800×240 SBS MKV（homebrew プレイヤーが必要とする立体メタデータ——MP4 コンテナでは保持不可）
+- **PSP**：480×272 MP4、H.264 Baseline profile、参照フレーム ≤3、B フレームピラミッドなし、AAC-LC——ファームウェアデコーダの要求に正確に適合
+- **PS Vita**：960×544 MKV、H.264 High profile
 
 ### ffmpeg のインストールは必要ですか？
 
-不要です。リリース版には静的ビルドの ffmpeg が含まれています。ソースからビルドする場合のみ、静的ビルドの ffmpeg/ffprobe を `bin/` に置く必要があります。
-
-### 3DS 向けに 3D 動画を変換できますか？
-
-できます。サイドバイサイド、オーバーアンダー、アナグリフ、半幅などのレイアウトを含む 12 種類の 3D ソースを検出し、800×240 SBS MKV を出力します。
+不要です。リリースビルドには静的 ffmpeg が含まれます。ソースからのビルド時のみ、静的 ffmpeg/ffprobe を `bin/` に配置してください。
 
 ### 字幕を動画に焼き付けられますか？
 
-できます。外部字幕と内蔵字幕のどちらも出力動画に焼き付けられます。GBK、BIG5、UTF-8 の字幕は自動的に変換されます。
+はい。外部・内蔵字幕トラックは変換出力にハード焼き付けされます。GBK・BIG5・UTF-8 字幕は自動トランスコード。LAN ストリーミングでは字幕はブラウザネイティブの字幕トラックとして切替可能ですが、**中国語字幕テキストは 3DS ブラウザで四角（豆腐）化します**——システムフォントに簡体字グリフがないため。中国語字幕の確実な方法は焼き付け変換です。
 
-### 対応しているOSは？
+### 対応 OS は？
 
-macOS（.dmg）、Windows（.zip）、Linux（tar.gz）です。ビルド済みパッケージは [Releases](../../releases) ページにあります。
+macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。ビルド済みパッケージは [Releases](../../releases) ページにあります。
 
 ### RetroVid は無料ですか？
 
-非商用利用は無料で、ライセンスは Business Source License 1.1 です。商用の競合製品としての利用は禁止されています。各リリースは公開から 4 年後に自動的に Apache-2.0 へ移行します。詳細は [LICENSE](LICENSE) をご覧ください。
+Business Source License 1.1 のもと、非商用利用は無料です。商用競争は許可されません。各リリースは公開から 4 年後に自動的に Apache-2.0 に変換されます。[LICENSE](LICENSE) を参照。
 
 ## ライセンス
 
-**Business Source License 1.1** —— ソース公開、非商用利用は自由、商用競合は禁止。
-各リリースは公開から **4 年**後に自動的に **Apache-2.0**（真のオープンソース）へ移行します。詳細は [LICENSE](LICENSE)。
+**Business Source License 1.1**——ソース利用可能、非商用利用無料、商用競争禁止。
+各リリースは公開 **4 年**後に自動的に **Apache-2.0**（真のオープンソース）に変換。[LICENSE](LICENSE) を参照。
 
-同梱の FFmpeg は GPL ライセンスの独立プログラム（mere aggregation）です。そのソースとライセンス情報は [NOTICE](NOTICE) をご覧ください。
+バンドルされる FFmpeg は GPL ライセンスの独立プログラム（単なる集約）です。そのソースとライセンス情報は [NOTICE](NOTICE) にあります。

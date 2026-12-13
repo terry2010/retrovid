@@ -1,4 +1,4 @@
-use crate::input3d::Input3DFormat;
+use crate::input3d::{Input3DFormat, decrease_fit_dims, legacy_post_chain, zimg_post_chain};
 use crate::presets::Preset;
 use crate::subtitles::sbs_ass::{escape_filter_path, AssStyleSpec};
 use crate::subtitles::{SubtitleOptions, SubtitleSource};
@@ -27,6 +27,11 @@ pub struct ConvertSpec {
     pub mux_ass_file: Option<PathBuf>,
     /// 最终样式（预设+Job合并）——force_style 注入用
     pub final_style: AssStyleSpec,
+    /// 输入视频像素尺寸+显示矩阵旋转（probe 回填）——zimg 缩放链几何预计算用；
+    /// 0/0/0 = 未知，回退 legacy swscale 链（几何等价，重采样内核降级）
+    pub input_width: u32,
+    pub input_height: u32,
+    pub input_rotation: i32,
 }
 
 /// 构建完整 ffmpeg 参数向量（不含 ffmpeg 可执行名本身）
@@ -93,29 +98,42 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
     let out3d = spec.output3d;
     let in_flat = spec.input3d.is_flat();
 
+    // 旋转修正后的输入帧尺寸——ffmpeg autorotate 的 transpose 插入在一切
+    // 用户滤镜之前，滤镜链看到的即为旋转后尺寸（90/270 宽高互换）
+    let rot_swap = matches!(spec.input_rotation.rem_euclid(360), 90 | 270);
+    let (rfw, rfh) = if spec.input_width == 0 || spec.input_height == 0 {
+        (0u32, 0u32) // 未知——zimg 全链回退 legacy
+    } else if rot_swap {
+        (spec.input_height, spec.input_width)
+    } else {
+        (spec.input_width, spec.input_height)
+    };
+
     // 统一链构建：返回 filter_complex 串（含 [v] 输出标签）
     let build_fc = |spec: &ConvertSpec| -> String {
-        // 每眼/单帧后处理：AR 裁剪 → 缩放适配 → pad 补齐
-        let post = |w: u32, h: u32| -> String {
-            let ar = w as f64 / h.max(1) as f64;
-            format!(
-                "crop=w='min(iw,ih*{ar:.4})':h=ih:x='(iw-ow)/2',\
-scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
-pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
-            )
+        // 后处理链：zimg spline36（尺寸已知）或 legacy swscale（回退）——几何严格一致
+        // in_dims 为链输入帧实际尺寸（mono/立体为眼尺寸，平面为整帧）
+        let post = |w: u32, h: u32, in_dims: (u32, u32)| -> String {
+            // zimg 输入/输出维度偶数硬约束+整数预算全在 zimg_post_chain 内部——
+            // None（尺寸未知/奇数盒高/过小）即回退 legacy swscale
+            zimg_post_chain(in_dims.0, in_dims.1, w, h)
+                .unwrap_or_else(|| legacy_post_chain(w, h))
         };
         if in_flat {
             // 平面输入：任何输出都按普通 2D 处理（无眼可拆）——整帧缩放 pad
-            return format!("[0:v]{}{}[v]", post(fw, fh), subs_suffix);
+            return format!("[0:v]{}{}[v]", post(fw, fh, (rfw, rfh)), subs_suffix);
         }
         if out3d.is_mono() {
-            // Mono2D：左眼提取 → 整帧缩放
-            return format!("[0:v]{},{}{}[v]", spec.input3d.mono_eye_filter(), post(fw, fh), subs_suffix);
+            // Mono2D：左眼提取 → 整帧缩放——链输入为眼尺寸
+            let eye_dims = spec.input3d.eye_frame_dims(rfw, rfh);
+            return format!("[0:v]{},{}{}[v]", spec.input3d.mono_eye_filter(), post(fw, fh, eye_dims), subs_suffix);
         }
         // 立体输出：双眼拆分（眼尺寸参数化）→ 堆叠
         // 红蓝/行交错是单帧几何——眼需要全帧尺寸；SBS/OU 家族眼占半宽
         let (ew, eh) = if out3d.eye_is_fullframe() { (fw, fh) } else { (fw / 2, fh) };
-        let split = spec.input3d.split_filter_chain_sized(ew, eh);
+        let eye_in = spec.input3d.eye_frame_dims(rfw, rfh);
+        let eye_geom = if rfw > 0 { Some(eye_in) } else { None };
+        let split = spec.input3d.split_filter_chain_sized(ew, eh, eye_geom);
         format!("[0:v]{};{},format=yuv420p,setsar=1{}[v]", split, out3d.stack_filter(), subs_suffix)
     };
 
@@ -128,7 +146,9 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
             } else {
                 // 高级链（3DS SBS）：展开占位符——{STACK}（v0.4.3+）或字面 hstack 兼容
                 let (tew, teh) = if out3d.eye_is_fullframe() { (fw, fh) } else { (fw / 2, fh) };
-                let split = spec.input3d.split_filter_chain_sized(tew, teh);
+                let eye_in = spec.input3d.eye_frame_dims(rfw, rfh);
+                let eye_geom = if rfw > 0 { Some(eye_in) } else { None };
+                let split = spec.input3d.split_filter_chain_sized(tew, teh, eye_geom);
                 let mut fc = fc_template
                     .replace("{SPLIT_TO_EYES}", &split)
                     .replace("{SUBS}", &subs_suffix);
@@ -153,6 +173,28 @@ pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
         args.push("-map".into());
         args.push("0:v:0".into());
         let mut vf = v.vf.clone().unwrap_or_default();
+        // zimg 内核升级：preset vf 中的标准 scale 步骤替换为 zimg 链——
+        // 几何经 decrease_fit_dims 预计算严格一致，只换重采样内核+中间精度。
+        // 命中条件=内置 preset 的字面 scale 模式；用户自定义 vf 不受影响
+        let scale_pat = format!("scale={fw}:{fh}:force_original_aspect_ratio=decrease:force_divisible_by=2");
+        if rfw > 0 && fh.is_multiple_of(2) && vf.contains(&scale_pat) {
+            // zimg 输入维度偶数硬约束（code 1027——矩阵测试实证）——奇数输入
+            // 先裁 1px 到偶（中心裁剪），fit 数学用裁剪后尺寸保持零漂移
+            let cw = rfw - rfw % 2;
+            let ch = rfh - rfh % 2;
+            let (sw, sh) = decrease_fit_dims(cw, ch, fw, fh);
+            if sw > 0 && cw >= 2 && ch >= 2 {
+                let pre = if cw != rfw || ch != rfh {
+                    format!("crop=w={cw}:h={ch},")
+                } else {
+                    String::new()
+                };
+                let zimg_step = format!(
+                    "{pre}format=yuv420p16le,zscale=w={sw}:h={sh}:filter=spline36:dither=error_diffusion:min=bt709:m=bt709,format=yuv420p"
+                );
+                vf = vf.replace(&scale_pat, &zimg_step);
+            }
+        }
         if burn_active {
             let ass = spec.burn_ass_file.as_ref().unwrap();
             let bare = ass.file_name().map(|n| n.to_string_lossy().to_string())
@@ -394,9 +436,53 @@ mod tests {
             duration_secs: None,
             subtitles: SubtitleOptions::default(),
             burn_ass_file: None,
-        mux_ass_file: None,
+            mux_ass_file: None,
+            input_width: 0,
+            input_height: 0,
+            input_rotation: 0,
             final_style: AssStyleSpec::default(),
         }
+    }
+
+    // —— zimg 链内容与几何断言（topos 配方移植的回归锁）——
+    fn spec_with_dims(preset_id: &str, w: u32, h: u32, rot: i32) -> ConvertSpec {
+        let mut s = spec_for(preset_id);
+        s.input_width = w;
+        s.input_height = h;
+        s.input_rotation = rot;
+        s
+    }
+
+    #[test]
+    fn zimg_chain_emitted_when_dims_known() {
+        // 1920x1080 输入进 3ds-2d（800x240 盒子）：
+        // 输入宽高比 1.778 < 3.333——高度撑满，宽=240×1.778→取偶 426
+        let spec = spec_with_dims("3ds-2d", 1920, 1080, 0);
+        let joined = build_args(&spec).join(" ");
+        assert!(joined.contains("zscale=w=426:h=240:filter=spline36"), "zimg链应含精确宽度: {joined}");
+        assert!(joined.contains("format=yuv420p16le"), "16bit中间精度必须在链");
+        assert!(joined.contains("dither=error_diffusion"), "误差扩散抖动必须在链");
+        assert!(!joined.contains("force_original_aspect_ratio"), "zimg路径不再有swscale缩放");
+    }
+
+    #[test]
+    fn legacy_chain_when_dims_unknown() {
+        let spec = spec_for("3ds-2d"); // fixture 全 0——回退
+        let joined = build_args(&spec).join(" ");
+        assert!(joined.contains("force_original_aspect_ratio=decrease"), "未知尺寸必须回退legacy: {joined}");
+        assert!(!joined.contains("zscale"), "回退路径不得出现zscale");
+    }
+
+    #[test]
+    fn rotation_swaps_geometry() {
+        // 竖屏手机片 1920x1080 rot90——滤镜链看到的是 1080x1920 竖帧：
+        // 宽高比 0.5625，宽=240×0.5625=135→取偶 134
+        let spec = spec_with_dims("3ds-2d", 1920, 1080, 90);
+        let joined = build_args(&spec).join(" ");
+        assert!(joined.contains("zscale=w=134:h=240"), "旋转90几何必须互换宽高: {joined}");
+        // 无旋转对照组
+        let spec0 = spec_with_dims("3ds-2d", 1920, 1080, 0);
+        assert!(build_args(&spec0).join(" ").contains("zscale=w=426:h=240"));
     }
 
     #[test]

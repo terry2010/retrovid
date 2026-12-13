@@ -23,6 +23,7 @@ fn mkprobe(width: u32, height: u32) -> ProbeResult {
         fps: 24.0,
         video_codec: "h264".into(),
         stereo_mode: None,
+        rotation: 0,
         audio_streams: vec![AudioStreamInfo { index: 0, abs_index: 1, codec: "aac".into(), channels: 2, language: None, title: None }],
         subtitle_streams: vec![],
     }

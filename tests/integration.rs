@@ -58,6 +58,9 @@ fn spec_for(input: &Path, output: &Path) -> ConvertSpec {
         subtitles: Default::default(),
         burn_ass_file: None,
         mux_ass_file: None,
+        input_width: 0,
+        input_height: 0,
+        input_rotation: 0,
         final_style: final_style(&job, &preset),
     }
 }

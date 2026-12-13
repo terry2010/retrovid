@@ -1,0 +1,42 @@
+[meta]
+id = "o3ds-2d"
+name = "Old 3DS (2D)"
+description = "Normal video -> mpeg4 400x240 for Core-2-Extreme player on OLD 3DS/2DS (no H.264 hw decode)"
+category = "nintendo"
+
+[video]
+# mpeg4 part2——老 3DS 无 H.264 硬解（官方播放器 README 实证），
+# 软解 H.264 在双核 268MHz ARM11 上不可看；mpeg4 解码成本低数倍。
+# codec 非 x264 时 crf 字段自动映射为 -q:v（command.rs 预埋逻辑）
+codec = "mpeg4"
+crf = 5
+pix_fmt = "yuv420p"
+fps = 24
+width = 400
+height = 240
+vf = "scale=400:240:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=400:240:(ow-iw)/2:(oh-ih)/2"
+
+[audio]
+loudnorm = true
+codec = "libvorbis"
+bitrate = "128k"
+sample_rate = 48000
+channels = 2
+
+[container]
+# mkv——官方播放器推荐（内存占用低，老 3DS RAM 紧张）
+format = "matroska"
+extension = "mkv"
+
+[output]
+subdir = "3DS/"
+
+[subtitle]
+default_mode = "burn"
+font_size = 30
+font_name = "sans-serif"
+primary_color = "&H00FFFFFF"
+outline_color = "&H00000000"
+outline_width = 2.0
+margin_v = 20
+bold = true

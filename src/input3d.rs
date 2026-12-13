@@ -28,6 +28,77 @@ pub enum Input3DFormat {
 }
 
 
+/// 通用 decrease-fit 输出维度（无前置 crop 场景——simple vf 路径）：
+/// 输入宽高比 ≥ 盒子 → 宽撑满高按比例；否则高撑满宽按比例。双维取偶
+pub(crate) fn decrease_fit_dims(in_w: u32, in_h: u32, box_w: u32, box_h: u32) -> (u32, u32) {
+    if in_w == 0 || in_h == 0 || box_w == 0 || box_h == 0 {
+        return (0, 0);
+    }
+    let in_ar = in_w as f64 / in_h as f64;
+    let box_ar = box_w as f64 / box_h as f64;
+    let (mut w, mut h) = if in_ar >= box_ar {
+        (box_w, (box_w as f64 / in_ar).round() as u32)
+    } else {
+        ((box_h as f64 * in_ar).round() as u32, box_h)
+    };
+    w = (w - w % 2).max(2);
+    h = (h - h % 2).max(2);
+    (w.min(box_w), h.min(box_h))
+}
+
+/// zimg 几何整数预算：AR-conform crop 尺寸 + decrease-fit 缩放宽度。
+/// 返回 (crop_w, crop_h, scale_w)，全部保证偶数——zimg 对**输入和输出**
+/// 维度都要求被 420 色度抽样因子整除（code 1027 image dimensions must be
+/// divisible by subsampling factor——矩阵测试实证：运行时 crop 表达式
+/// min(iw,ih*ar) 舍入出奇数宽度即全链崩溃）。整数预算消灭运行时舍入轮盘。
+/// 返回 None = 输入尺寸未知/过小/盒高奇数 → 调用方回退 legacy swscale 链
+pub(crate) fn zimg_eye_geometry(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> Option<(u32, u32, u32)> {
+    if in_w < 4 || in_h < 4 || out_w < 2 || out_h < 2 || !out_h.is_multiple_of(2) {
+        return None;
+    }
+    let crop_h = in_h - in_h % 2;
+    let box_ar = out_w as f64 / out_h as f64;
+    // AR conform：宽度裁到盒宽高比以内（取整后再取偶——宁窄勿奇）
+    let ar_cap = (crop_h as f64 * box_ar).floor() as u32;
+    let mut crop_w = in_w.min(ar_cap).max(2);
+    crop_w -= crop_w % 2;
+    if crop_w < 2 {
+        return None;
+    }
+    // decrease fit 数学不变式：crop 后宽高比 ≤ 盒宽高比 → 高度恒撑满 out_h，
+    // 宽度 = out_h × 实际裁剪宽高比（用整数裁剪结果反算，零舍入漂移）
+    let mut sw = (out_h as f64 * crop_w as f64 / crop_h as f64).round() as u32;
+    sw = sw.min(out_w);
+    sw -= sw % 2;
+    if sw < 2 {
+        return None;
+    }
+    Some((crop_w, crop_h, sw))
+}
+
+/// zimg 高画质后处理链（topos 配方移植）：AR-conform crop → 16bit 升采 →
+/// zimg spline36 重采样 → 误差扩散抖动降回 8bit → pad 补齐。
+/// min/m=bt709 是硬性存在理由而非画质调优：输出色彩标注（-colorspace bt709）
+/// 会向后传播到滤镜协商，unknown 输入矩阵让 zimg 拒绝服务
+/// （code 3074 no path between colorspaces——全周期测试实证）
+/// crop 维度字面量化（输入尺寸已知是 zimg 路径前提）——表达式舍入奇偶
+/// 轮盘是 code 1027 的根源。几何输出与 legacy swscale 链一致——只替换
+/// 重采样内核与中间精度。None = 回退 legacy
+pub(crate) fn zimg_post_chain(in_w: u32, in_h: u32, out_w: u32, out_h: u32) -> Option<String> {
+    let (cw, ch, sw) = zimg_eye_geometry(in_w, in_h, out_w, out_h)?;
+    Some(format!(
+        "crop=w={cw}:h={ch}:x='(iw-ow)/2':y='(ih-oh)/2',format=yuv420p16le,zscale=w={sw}:h={out_h}:filter=spline36:dither=error_diffusion:min=bt709:m=bt709,format=yuv420p,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    ))
+}
+
+/// legacy swscale 后处理链（输入尺寸未知时的回退——行为与 zimg 链几何一致）
+pub(crate) fn legacy_post_chain(out_w: u32, out_h: u32) -> String {
+    let ar = out_w as f64 / out_h.max(1) as f64;
+    format!(
+        "crop=w='min(iw,ih*{ar:.4})':h=ih:x='(iw-ow)/2',scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    )
+}
+
 impl Input3DFormat {
     pub const ALL: &'static [Input3DFormat] = &[
         Self::Auto,
@@ -47,6 +118,21 @@ impl Input3DFormat {
         Self::InterleaveCols,
     ];
 
+    /// 眼输入帧尺寸（**zimg 后处理链入口处**的实际像素维度——unsquish/解交织
+    /// 之后，不是原始拆分尺寸）——按家族几何：
+    /// 半幅家族经 scale 还原后是**全帧**尺寸（宽或高乘回 2 倍）；
+    /// 交错家族 stereo3d 转换实测：irl→sbsl 输出 2W×H/2、icl→sbsl 输出 W×H，
+    /// 链内补 unsquish 后同为全帧。入参为旋转修正后的整帧尺寸
+    /// （autorotate transpose 先于一切用户滤镜）
+    pub fn eye_frame_dims(&self, frame_w: u32, frame_h: u32) -> (u32, u32) {
+        match self {
+            Self::Sbs | Self::SbsReversed => (frame_w / 2, frame_h),
+            Self::Ou | Self::OuReversed => (frame_w, frame_h / 2),
+            // half 家族 unsquish 还原、红蓝/交错/平面全帧
+            _ => (frame_w, frame_h),
+        }
+    }
+
     /// 单眼（左眼内容）提取滤镜片段（#4 Mono2D 输出）——
     /// 从源帧裁出左眼区域并还原压扁，输出单一视频流（不带 pad 标签）
     pub fn mono_eye_filter(&self) -> String {
@@ -59,8 +145,9 @@ impl Input3DFormat {
             Self::OuReversed => "crop=iw:ih/2:0:ih/2".into(),
             Self::OuHalf => "crop=iw:ih/2:0:0,scale=iw:ih*2".into(),
             Self::OuHalfReversed => "crop=iw:ih/2:0:ih/2,scale=iw:ih*2".into(),
-            Self::InterleaveRows => "stereo3d=irl:sbsl,crop=iw/2:ih:0:0".into(),
-            Self::InterleaveCols => "stereo3d=icl:sbsl,crop=iw/2:ih:0:0".into(),
+            // 交错 mono 提取同立体链——解交织后眼睛是压扁的必须 unsquish
+            Self::InterleaveRows => "stereo3d=irl:sbsl,crop=iw/2:ih:0:0,scale=iw:ih*2".into(),
+            Self::InterleaveCols => "stereo3d=icl:sbsl,crop=iw/2:ih:0:0,scale=iw*2:ih".into(),
             // 红蓝/平面：无法几何分离——全帧直通
             _ => "null".into(),
         }
@@ -155,19 +242,19 @@ impl Input3DFormat {
     ///
     /// 注意 filtergraph 转义：表达式中的逗号在单引号内保护。
     pub fn split_filter_chain(&self) -> String {
-        self.split_filter_chain_sized(400, 240)
+        self.split_filter_chain_sized(400, 240, None)
     }
 
     /// 眼尺寸参数化版本（#4——输出格式决定每眼目标尺寸）
-    pub fn split_filter_chain_sized(&self, eye_w: u32, eye_h: u32) -> String {
-        // 每眼通用后处理：AR裁剪 → 缩放 → 补齐
-        // crop: 宽度裁到 ≤ height*ar（居中）；scale 适配眼框；pad 恒为眼框
-        let ar = eye_w as f64 / eye_h.max(1) as f64;
-        let eye_post = format!(
-            "crop=w='min(iw,ih*{ar:.4})':h=ih:x='(iw-ow)/2',\
-scale={eye_w}:{eye_h}:force_original_aspect_ratio=decrease:force_divisible_by=2,\
-pad={eye_w}:{eye_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
-        );
+    /// eye_in_dims：眼输入帧实际像素尺寸（zimg 链预计算用）——None 回退 legacy swscale
+    pub fn split_filter_chain_sized(&self, eye_w: u32, eye_h: u32, eye_in_dims: Option<(u32, u32)>) -> String {
+        // 每眼通用后处理：AR裁剪 → zimg/缩放 → 补齐
+        // crop: 宽度裁到 ≤ height*ar（居中）；缩放适配眼框；pad 恒为眼框
+        let eye_post = match eye_in_dims {
+            Some((iw, ih)) => zimg_post_chain(iw, ih, eye_w, eye_h)
+                .unwrap_or_else(|| legacy_post_chain(eye_w, eye_h)),
+            _ => legacy_post_chain(eye_w, eye_h),
+        };
 
         let eye = |pre: &str, label: &str| -> String {
             if pre.is_empty() {
@@ -243,19 +330,22 @@ pad={eye_w}:{eye_h}:(ow-iw)/2:(oh-ih)/2,setsar=1"
             Self::AnaglyphRedBlue => Self::anaglyph_chain("1", "0", "0", "0", "0", "1", &eye_post),
             Self::AnaglyphRedGreen => Self::anaglyph_chain("1", "0", "0", "0", "1", "0", &eye_post),
             // 交错家族：stereo3d 前置解交织转 sbsl，之后同标准 SBS 链
+            // 交错家族实测几何（ffmpeg stereo3d 实证）：irl→sbsl 输出 2W×H/2
+            // （眼纵向压扁）、icl→sbsl 输出 W×H（眼横向压扁）——crop 取眼后必须
+            // unsquish 还原，否则输出画面变形（zimg 整数预算把正确性变成了硬约束）
             Self::InterleaveRows => format!(
                 "stereo3d=irl:sbsl,split=2[l0][r0];\
 [l0]crop=iw/2:ih:0:0,{};\
 [r0]crop=iw/2:ih:iw/2:0,{}",
-                eye("", "Leye_raw"),
-                eye("", "Reye_raw"),
+                eye("scale=iw:ih*2", "Leye_raw"),
+                eye("scale=iw:ih*2", "Reye_raw"),
             ),
             Self::InterleaveCols => format!(
                 "stereo3d=icl:sbsl,split=2[l0][r0];\
 [l0]crop=iw/2:ih:0:0,{};\
 [r0]crop=iw/2:ih:iw/2:0,{}",
-                eye("", "Leye_raw"),
-                eye("", "Reye_raw"),
+                eye("scale=iw*2:ih", "Leye_raw"),
+                eye("scale=iw*2:ih", "Reye_raw"),
             ),
             // 平面 2D：无眼可拆——左右眼同源（语义兜底，实际转换走 mono/普通路径）
             Self::Flat2D => format!(
@@ -341,6 +431,47 @@ pub fn content_hint_textured(frame_w: u32, frame_h: u32, half_corr: f32, vert_co
 
 #[cfg(test)]
 mod tests {
+    // —— zimg 几何整数预算单测（crop/缩放宽度全偶数硬约束）——
+    #[test]
+    fn zimg_eye_geometry_cases() {
+        // 16:9 输入 → 800x240 盒子：AR 不越界不裁（crop=全帧），
+        // sw=240×1920/1080≈426.67→取偶 426（topos 场景实证值）
+        assert_eq!(zimg_eye_geometry(1920, 1080, 800, 240), Some((1920, 1080, 426)));
+        // 4:3 输入 → 400x240 盒子：240×640/480=320
+        assert_eq!(zimg_eye_geometry(640, 480, 400, 240), Some((640, 480, 320)));
+        // 宽银幕 2.39 → 400x240 盒子：输入更宽——crop 裁到盒宽高比 858×1.6667=1430
+        assert_eq!(zimg_eye_geometry(2048, 858, 400, 240), Some((1430, 858, 400)));
+        // 矩阵测试实证现场：960x540 全帧眼 → 960x544 红蓝全帧盒——
+        // ar_cap=floor(540×1.7647)=952 偶，sw=544×952/540≈959→偶 958（pad 补 2px）
+        assert_eq!(zimg_eye_geometry(960, 540, 960, 544), Some((952, 540, 958)));
+        // 奇数维度输入：crop 取偶防护（code 1027 防御）
+        let (cw, ch, sw) = zimg_eye_geometry(853, 481, 800, 240).unwrap();
+        assert_eq!(cw % 2, 0, "crop宽必须偶");
+        assert_eq!(ch % 2, 0, "crop高必须偶");
+        assert_eq!(sw % 2, 0, "缩放宽必须偶");
+        assert!(cw <= 853 && ch <= 481);
+        // 精确同宽高比输入：宽度=盒子宽
+        assert_eq!(zimg_eye_geometry(800, 240, 800, 240), Some((800, 240, 800)));
+        // 未知/过小输入、奇数盒高 → None（回退 legacy 信号）
+        assert_eq!(zimg_eye_geometry(0, 0, 800, 240), None);
+        assert_eq!(zimg_eye_geometry(1920, 1080, 400, 239), None);
+        assert_eq!(zimg_eye_geometry(2, 2, 800, 240), None);
+    }
+
+    #[test]
+    fn eye_frame_dims_family_geometry() {
+        // 非半幅家族：SBS 半宽、OU 半高
+        assert_eq!(Input3DFormat::Sbs.eye_frame_dims(1920, 1080), (960, 1080));
+        assert_eq!(Input3DFormat::Ou.eye_frame_dims(1920, 1080), (1920, 540));
+        // half 家族 unsquish 还原后为**全帧**（zimg 链入口实际尺寸）
+        assert_eq!(Input3DFormat::SbsHalf.eye_frame_dims(1920, 1080), (1920, 1080));
+        assert_eq!(Input3DFormat::SbsHalfReversed.eye_frame_dims(1920, 1080), (1920, 1080));
+        assert_eq!(Input3DFormat::OuHalf.eye_frame_dims(1920, 1080), (1920, 1080));
+        // 红蓝/交错（解交织+unsquish 后）全帧
+        assert_eq!(Input3DFormat::AnaglyphRedCyan.eye_frame_dims(1920, 1080), (1920, 1080));
+        assert_eq!(Input3DFormat::InterleaveRows.eye_frame_dims(1920, 1080), (1920, 1080));
+    }
+
     use super::*;
 
     #[test]

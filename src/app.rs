@@ -438,6 +438,10 @@ impl AppState {
             subtitles: job.subtitles.clone(),
             burn_ass_file: None, // worker 准备字幕后填充
             mux_ass_file: None,
+            // zimg 缩放链几何预计算输入——probe 未知则全链回退 legacy swscale
+            input_width: probe_ref.map(|p| p.width).unwrap_or(0),
+            input_height: probe_ref.map(|p| p.height).unwrap_or(0),
+            input_rotation: probe_ref.map(|p| p.rotation).unwrap_or(0),
             final_style: final_style(&job, &preset),
         };
         Some(ConversionTask { job_id, job, preset, spec, work_dir })

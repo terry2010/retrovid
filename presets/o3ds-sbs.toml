@@ -1,0 +1,42 @@
+[meta]
+id = "o3ds-sbs"
+name = "Old 3DS (SBS 3D)"
+description = "SBS 3D -> mpeg4 400x240 MKV stereo-tagged for OLD 3DS (software decode only)"
+category = "nintendo"
+requires_sbs = true
+
+[video]
+# 老 3DS 立体播放=纯软解——mpeg4 是唯一现实选择（topos 作者实证
+# 连 mpeg2 SBS 在老 3DS 都跑不顺 24fps，H.264 免谈）。分辨率 400x240
+# 意味着每眼 200x240 拉伸——画质妥协是平台本质，能放就是胜利
+codec = "mpeg4"
+crf = 5
+pix_fmt = "yuv420p"
+fps = 24
+width = 400
+height = 240
+filter_complex = "[0:v]{SPLIT_TO_EYES};{STACK},format=yuv420p,setsar=1{SUBS}[v]"
+
+[audio]
+loudnorm = true
+codec = "libvorbis"
+bitrate = "128k"
+sample_rate = 48000
+channels = 2
+
+[container]
+format = "matroska"
+extension = "mkv"
+
+[output]
+subdir = "3DS/"
+
+[subtitle]
+default_mode = "burn"
+font_size = 30
+font_name = "sans-serif"
+primary_color = "&H00FFFFFF"
+outline_color = "&H00000000"
+outline_width = 2.0
+margin_v = 20
+bold = true

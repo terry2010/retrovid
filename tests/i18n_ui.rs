@@ -18,6 +18,7 @@ fn app_with_job(lang: &str) -> AppState {
         size_bytes: 1_000_000,
         format_name: "matroska".into(),
         stereo_mode: None,
+        rotation: 0,
     });
     app.selected = Some(id);
     app

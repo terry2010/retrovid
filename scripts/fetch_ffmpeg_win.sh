@@ -29,4 +29,12 @@ else
   echo "FATAL: libass missing — subtitles filter not found"
   exit 1
 fi
+
+# zimg 能力门：zscale 滤镜存在（转换画质链硬依赖——缺失即构建失败）
+if grep -q zscale <<< "$filters_out"; then
+  echo "zimg 验证通过（zscale 滤镜存在）"
+else
+  echo "FATAL: zimg missing — zscale filter not found"
+  exit 1
+fi
 echo "ffmpeg ready: $(bin/ffmpeg.exe -version 2>/dev/null | head -1 | cut -c1-70)"

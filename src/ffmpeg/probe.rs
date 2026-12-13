@@ -14,6 +14,9 @@ pub struct ProbeResult {
     pub video_codec: String,
     /// MKV/MP4 stereo_mode side data（如有）
     pub stereo_mode: Option<String>,
+    /// 显示矩阵旋转角度（90/180/270，手机片常见）——ffmpeg autorotate 会
+    /// 在滤镜链前插入 transpose，几何计算必须按旋转后尺寸（zimg 链实证需要）
+    pub rotation: i32,
     pub audio_streams: Vec<AudioStreamInfo>,
     pub subtitle_streams: Vec<SubtitleStreamInfo>,
 }
@@ -98,6 +101,8 @@ struct SideDataJson {
     #[serde(default)]
     side_data_type: Option<String>,
     #[serde(default)]
+    rotation: Option<i32>,
+    #[serde(default)]
     stereo_mode: Option<String>,
     // ffprobe 对 stereo mode 的表示：type 为 "Stereo 3D" 时类型字段含具体值
     #[serde(rename = "type", default)]
@@ -140,17 +145,26 @@ pub fn parse_probe_json(json: &str) -> anyhow::Result<ProbeResult> {
                     result.height = stream.height.unwrap_or(0);
                     result.video_codec = stream.codec_name.clone().unwrap_or_default();
                     result.fps = stream.r_frame_rate.as_deref().map(parse_fps).unwrap_or(0.0);
-                    // stereo_mode side data
+                    // stereo_mode + display matrix rotation side data
                     if let Some(sides) = &stream.side_data_list {
                         for sd in sides {
-                            let is_stereo = sd.side_data_type.as_deref()
-                                .is_some_and(|t| t.to_lowercase().contains("stereo"));
-                            if is_stereo
+                            let sdtype = sd.side_data_type.as_deref().unwrap_or("").to_lowercase();
+                            if sdtype.contains("stereo")
                                 && let Some(m) = sd.stereo_mode.clone().or(sd.type_field.clone()) {
                                     result.stereo_mode = Some(m);
                                 }
+                            if (sdtype.contains("display matrix") || sdtype.contains("displaymatrix"))
+                                && let Some(r) = sd.rotation {
+                                    result.rotation = r;
+                                }
                         }
                     }
+                    //  legacy tags.rotate（旧 mp4 写法）兜底
+                    if result.rotation == 0
+                        && let Some(r) = tag_string(&stream.tags, "rotate")
+                            .and_then(|s| s.parse::<i32>().ok()) {
+                            result.rotation = r;
+                        }
                 }
             }
             Some("audio") => {

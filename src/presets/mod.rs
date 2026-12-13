@@ -150,8 +150,10 @@ pub mod builtin {
     pub const PSP: &str = include_str!("../../presets/psp.toml");
     pub const PSVITA: &str = include_str!("../../presets/psvita.toml");
     pub const P3DCONV: &str = include_str!("../../presets/3d-convert.toml");
+    pub const O3DS_2D: &str = include_str!("../../presets/o3ds-2d.toml");
+    pub const O3DS_SBS: &str = include_str!("../../presets/o3ds-sbs.toml");
 
-    pub const ALL: &[&str] = &[P3DS_SBS, P3DS_2D, PSP, PSVITA, P3DCONV];
+    pub const ALL: &[&str] = &[P3DS_SBS, P3DS_2D, PSP, PSVITA, P3DCONV, O3DS_2D, O3DS_SBS];
 }
 
 #[derive(Debug, Clone)]
@@ -261,7 +263,7 @@ mod tests {
     fn registry_loads_four_builtins() {
         let reg = PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent-dir")).unwrap();
         let ids = reg.ids();
-        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.len(), builtin::ALL.len());
         assert!(reg.get("3ds-sbs").is_some());
         assert!(reg.get("3ds-2d").is_some());
         assert!(reg.get("psp").is_some());
@@ -295,12 +297,12 @@ subdir = "PSP/"
         let psp = reg.get("psp").unwrap();
         assert_eq!(psp.meta.name, "PSP Custom");
         assert_eq!(psp.video.crf, Some(18));
-        assert_eq!(reg.ids().len(), 5); // 覆盖不新增
+        assert_eq!(reg.ids().len(), builtin::ALL.len()); // 覆盖不新增
         // 未知用户预设追加到末尾
         let extra = custom.replace("id = \"psp\"", "id = \"mydevice\"");
         std::fs::write(dir.join("mydevice.toml"), extra).unwrap();
         let reg2 = PresetRegistry::load_with_user_dir(dir.clone()).unwrap();
-        assert_eq!(reg2.ids().len(), 6);
+        assert_eq!(reg2.ids().len(), builtin::ALL.len() + 1); // mydevice 净新增
         assert!(reg2.get("mydevice").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -311,7 +313,7 @@ subdir = "PSP/"
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("broken.toml"), "not valid toml [[[").unwrap();
         let reg = PresetRegistry::load_with_user_dir(dir.clone()).unwrap();
-        assert_eq!(reg.ids().len(), 5);
+        assert_eq!(reg.ids().len(), builtin::ALL.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

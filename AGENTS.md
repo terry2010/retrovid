@@ -21,6 +21,9 @@ open target/release/RetroVid.app # 实机验证打包品
 6. **`-stereo_mode` 不是 matroska muxer 选项**——不要用；但 **`-metadata:s:v:0 stereo_mode=left_right` 是 3D 输出的必需标注**：matroska muxer 会把它转成原生 StereoMode 元素（Video player for 3DS 靠 AV_PKT_DATA_STEREO3D side data 检测 3D 并切眼，缺则永远平面播放）；mp4 容器保不住此元数据——3D 输出必须用 mkv。build_args 已按 output3d 自动注入。
 7. UI 必须是纯渲染薄层，状态机/逻辑全在 `app.rs` 无头模块（覆盖率门禁前提）。
 8. SBS 拆分链末尾必须 `pad=400:240`——窄幅内容不补黑边 topos 不认。
+9. **zimg 缩放链四铁律**（v0.9.21+ topos 配方移植，实证踩坑全录）：①`min=bt709:m=bt709` 不是画质调优是**存在必需**——输出色彩标注（`-colorspace bt709`）向后传播到滤镜协商，unknown 输入矩阵让 zimg 拒绝服务（`code 3074 no path between colorspaces`——无 bt709 标注的测试全部跑通、带标注的全灭，A/B 对照实证）；②**zimg 输入和输出维度都必须偶数**（`code 1027 image dimensions must be divisible by subsampling factor`——运行时 crop 表达式 `min(iw,ih*ar)` 舍入出奇数宽度即全链崩溃，矩阵测试实证）；③zscale 不支持表达式——**全部几何 Rust 侧整数预算**（`zimg_eye_geometry`：crop 宽高+缩放宽度字面量化，消灭运行时舍入轮盘），几何不变式：AR-conform crop 只裁宽 → decrease fit 高度恒撑满。**输入尺寸必须经旋转修正**（autorotate transpose 先于一切用户滤镜，90/270 互换宽高）；④**`eye_frame_dims` 必须是 unsquish/解交织之后的尺寸**——half 家族 scale 还原后是全帧不是半帧（误用半幅尺寸会把眼睛压成一半宽度——e2e_hsbs_aspect_restored 的横向跨度像素断言是回归锁，阴性对照实证咬人）
+10. **ffmpeg `stereo3d` 解交织实测几何**：`irl→sbsl` 输出 2W×H/2（眼纵向压扁）、`icl→sbsl` 输出 W×H（眼横向压扁）——crop 取眼后必须 unsquish 还原否则输出变形
+11. **macOS `std::env::temp_dir()` ≠ /tmp**——是 `$TMPDIR`（`/var/folders/...` per-user）。e2e 资产在 `$TMPDIR/retrovid-e2e-assets/`，手工验证资产去错目录会怀疑人生
 
 ## egui 0.38 macOS 视口真相（v0.8.1 对照实验实证）
 

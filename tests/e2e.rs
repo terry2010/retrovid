@@ -163,6 +163,10 @@ fn make_spec(preset_id: &str, input: &Path, output: &Path, input3d: Input3DForma
         subtitles: SubtitleOptions::default(),
         burn_ass_file: None,
         mux_ass_file: None,
+        // 真 probe 回填——zimg 缩放链走端到端覆盖（几何预计算实证正确性）
+        input_width: probe::probe(&bins().ffprobe, input).map(|p| p.width).unwrap_or(0),
+        input_height: probe::probe(&bins().ffprobe, input).map(|p| p.height).unwrap_or(0),
+        input_rotation: probe::probe(&bins().ffprobe, input).map(|p| p.rotation).unwrap_or(0),
         final_style: AssStyleSpec::default(),
     }
 }
@@ -352,6 +356,24 @@ fn e2e_hsbs_aspect_restored() {
     let mean = col.iter().map(|&v| v as f64).sum::<f64>() / col.len() as f64;
     let var = col.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / col.len() as f64;
     assert!(var > 10.0, "画面应有内容变化（非空白/竖图）: var={var}");
+    // 宽高比还原的硬断言：测量左眼区（x 0-400）非黑内容列的横向跨度。
+    // 960x540 眼（AR 1.78）进 400x240 盒应几乎横向填满（≥350/400）——
+    // eye_frame_dims 误用 unsquish 前半幅尺寸时 sw≈212，内容宽度只有一半
+    // （该 bug 曾通过纯方差断言——方差对几何压缩不敏感，必须量物理宽度）
+    let mut min_x = 400usize;
+    let mut max_x = 0usize;
+    for x in 0..400usize {
+        let col_max = (0..240).map(|y| frame[y * 800 + x]).max().unwrap_or(0);
+        if col_max > 24 {
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+        }
+    }
+    let span = max_x + 1 - min_x.min(max_x + 1);
+    assert!(
+        span >= 350,
+        "眼内容横向跨度 {span}px 应接近满宽 400（宽高比还原失败会压到 ~212）"
+    );
 }
 
 #[test]
@@ -814,4 +836,42 @@ fn e2e_input_output_format_matrix() {
         }
     }
     assert!(failures.is_empty(), "矩阵失败组合 ({}/{}): {}", failures.len(), total, failures.join(", "));
+}
+
+#[test]
+fn e2e_o3ds_2d_conversion() {
+    // 老 3DS 2D preset 端到端：mpeg4 编码 + 400x240 + zimg 链兼容实证
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("o3ds2d").join("out.mkv");
+    let spec = make_spec("o3ds-2d", &dir.join("2d.mkv"), &out, Input3DFormat::Flat2D);
+    assert!(run_ffmpeg(&spec), "o3ds-2d 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (400, 240), "输出必须 400x240");
+    // mpeg4 part2 编码实证（codec 映射 crf→q:v 正确消费）
+    let codec = Command::new(&bins().ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+        .arg(&out)
+        .output()
+        .expect("ffprobe");
+    let codec = String::from_utf8_lossy(&codec.stdout).trim().to_string();
+    assert_eq!(codec, "mpeg4", "编码器必须 mpeg4（软解经济账——H.264 老3DS放不动）");
+}
+
+#[test]
+fn e2e_o3ds_sbs_conversion() {
+    // 老 3DS SBS preset 端到端：立体拆分 + mpeg4 + stereo 元数据标注
+    ensure_assets();
+    let dir = assets_dir();
+    let out = out_dir("o3dssbs").join("out.mkv");
+    let spec = make_spec("o3ds-sbs", &dir.join("hsbs.mkv"), &out, Input3DFormat::SbsHalf);
+    assert!(run_ffmpeg(&spec), "o3ds-sbs 转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (400, 240), "输出必须 400x240");
+    // stereo_mode 元数据必须存活（播放器切眼依赖）
+    assert!(
+        pr.stereo_mode.is_some(),
+        "mkv 必须保 stereo_mode 标注——否则播放器永远平面播放: {:?}",
+        pr.stereo_mode
+    );
 }

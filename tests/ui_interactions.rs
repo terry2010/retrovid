@@ -39,6 +39,7 @@ fn sample_probe() -> ProbeResult {
         fps: 24.0,
         video_codec: "h264".into(),
         stereo_mode: None,
+        rotation: 0,
         audio_streams: vec![
             AudioStreamInfo { index: 0, abs_index: 1, codec: "aac".into(), channels: 2, language: Some("eng".into()), title: None },
             AudioStreamInfo { index: 1, abs_index: 2, codec: "ac3".into(), channels: 6, language: Some("jpn".into()), title: Some("环绕".into()) },

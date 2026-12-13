@@ -58,6 +58,9 @@ pub struct AppState {
     pub startup_instant: std::time::Instant,
     /// dev 钩子：延迟开窗请求（首帧开窗必空白——见 mod.rs floating_window 注释）
     pub dev_open_stream_at: Option<std::time::Instant>,
+    /// dev 演示导入（截图/联调用）——RETROVID_DEMO_IMPORT 分号分隔多文件，
+    /// 延迟到期后注入队列（与拖放同路径 add_files_with_subtitle_routing）
+    pub dev_import_at: Option<(std::time::Instant, Vec<PathBuf>)>,
     pub dev_open_settings_at: Option<std::time::Instant>,
     pub queue: JobQueue,
     pub registry: PresetRegistry,
@@ -154,6 +157,7 @@ impl AppState {
         Self {
             startup_instant: std::time::Instant::now(),
             dev_open_stream_at: None,
+            dev_import_at: None,
             dev_open_settings_at: None,
             queue: JobQueue::new(),
             registry,

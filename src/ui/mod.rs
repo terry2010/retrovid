@@ -27,6 +27,14 @@ impl RetroVidApp {
         if std::env::var("RETROVID_STREAM_WINDOW").as_deref() == Ok("1") {
             state.dev_open_stream_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
         }
+        // dev 演示导入：RETROVID_DEMO_IMPORT="/path/a.mkv;/path/b.mkv"（分号分隔）——
+        // 截图/联调用，与拖放同路径入队，延迟 2s 与开窗钩子同拍
+        if let Ok(demo) = std::env::var("RETROVID_DEMO_IMPORT") {
+            let paths: Vec<std::path::PathBuf> = demo.split(';').filter(|s| !s.is_empty()).map(std::path::PathBuf::from).collect();
+            if !paths.is_empty() {
+                state.dev_import_at = Some((std::time::Instant::now() + std::time::Duration::from_secs(2), paths));
+            }
+        }
         if std::env::var("RETROVID_SETTINGS_WINDOW").as_deref() == Ok("1") {
             state.dev_open_settings_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
         }
@@ -110,6 +118,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         ctx.request_repaint();
     }
 
+    // 1.5 probe 在途节拍（真实 bug 修复——dev 截图实证暴露）：egui 按需重绘下，
+    // probe 异步结果到达≠update 循环会跑——拖入后若用户静止鼠标，分辨率/时长
+    // 永远停在 "?" 直到下个输入事件。有未回填 probe 的任务时保持 100ms 节拍
+    let probe_inflight = state.queue.jobs.iter().any(|j| {
+        !state.probes.contains_key(&j.id) && !matches!(j.status, crate::queue::JobStatus::Failed)
+    });
+    if probe_inflight {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
     // 2. 拖拽文件——字幕文件分流到选中任务的字幕源，视频文件入队
     let dropped = ctx.input(|i| i.raw.dropped_files.clone());
     if !dropped.is_empty() {
@@ -140,7 +158,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         state.dev_open_settings_at = None;
         state.show_settings = true;
     }
-    if state.dev_open_stream_at.is_some() || state.dev_open_settings_at.is_some() {
+    if state.dev_import_at.as_ref().is_some_and(|(t, _)| now >= *t) {
+        let (_, paths) = state.dev_import_at.take().unwrap();
+        state.add_files_with_subtitle_routing(paths);
+    }
+    if state.dev_open_stream_at.is_some() || state.dev_open_settings_at.is_some() || state.dev_import_at.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 

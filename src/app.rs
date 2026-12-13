@@ -368,9 +368,13 @@ impl AppState {
                 }
             self.log(crate::i18n::trf(self.lang(), "Added: {}", &[&path.display().to_string()]));
         }
-        if added > 0 && self.selected.is_none() {
-            // 自动选中第一个
-            self.selected = self.queue.jobs.first().map(|j| j.id);
+        if added > 0 {
+            // 选中新拖入的（本批最后入队项）——用户拖入即想操作（v0.9.13 前仅空选中时
+            // 才自动选首个，再拖入的视频永远不被选中，用户实证困惑）。
+            // 用反向查找取本批最后一个入队项=最新拖入——jobs 追加序
+            if let Some(job) = self.queue.jobs.last() {
+                self.selected = Some(job.id);
+            }
         }
         added
     }
@@ -744,6 +748,22 @@ pub fn human_duration(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 拖入选中回归哨兵——用户实证：拖入视频1后再拖视频2，选中仍停在1。
+    /// 拖入即想操作——最新拖入必须成为选中（v0.9.14）
+    #[test]
+    fn add_files_selects_latest() {
+        let mut app = crate::app::AppState::default();
+        app.queue.add(std::path::PathBuf::from("/tmp/v1.mp4"), "3ds-sbs");
+        // 模拟首批后的选中（如用户已选中 v1）
+        let id1 = app.queue.jobs[0].id;
+        app.selected = Some(id1);
+        // 再拖入 v2——无 ffmpeg 时 probe 线程空跑不影响入队
+        let _ = app.add_files(vec![std::path::PathBuf::from("/tmp/v2.mp4")]);
+        let id2 = app.queue.jobs.last().unwrap().id;
+        assert_ne!(id1, id2, "两文件应不同 id");
+        assert_eq!(app.selected, Some(id2), "最新拖入必须成为选中——用户拖入即想操作");
+    }
 
     /// stereo 投影回归哨兵——v0.9.11 首日事故：probe 检测结果写在 detected3d，
     /// 而 sync_stream_library 裸读 input3d（Auto 永不命中任何族），导致 3D 片

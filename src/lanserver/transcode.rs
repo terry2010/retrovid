@@ -28,11 +28,25 @@ fn xcode_args(
     limit_secs: Option<f64>,
     stereo: super::StereoKind,
 ) -> Vec<std::ffi::OsString> {
-    // 缩放：装盒等比+偶数对齐——超档才缩，小的不放大
-    let vf = format!(
-        "scale='min({maxw},iw)':'min({maxh},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-        maxw = prof.max_w, maxh = prof.max_h
-    );
+    // 缩放——立体与平面几何本质不同（v0.9.14 画质根修）：
+    // 平面片——装盒等比（超档才缩，小的不放大）；
+    // 立体帧（SBS/OU）——两眼物理挤排在一帧内，不是"一个画面"——
+    // 保 AR 在几何上即错误：1920x1080 HSBS 被当 16:9 缩到 426x240，
+    // 播放器分眼后每眼仅 213x240——横向像素利用率 53%，
+    // 3DS 上 Avatar/环太平洋全程半清晰度播放（用户"码率低"观感的真凶之一）。
+    // 正确变换是整帧强制拉伸到目标框——HSBS 每眼 960x1080→400x240
+    // 恰好 1:1 映射屏幕物理像素；OU 同理整帧拉满保像素
+    let vf = if matches!(stereo, super::StereoKind::None) {
+        format!(
+            "scale='min({maxw},iw)':'min({maxh},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+            maxw = prof.max_w, maxh = prof.max_h
+        )
+    } else {
+        format!(
+            "scale={maxw}:{maxh}:force_divisible_by=2",
+            maxw = prof.max_w, maxh = prof.max_h
+        )
+    };
     let segpat = dir.join("seg%05d.ts");
     let playlist = dir.join("index.m3u8");
     let mut args: Vec<std::ffi::OsString> = vec![
@@ -1319,7 +1333,9 @@ fn cache_key(input: &Path, dev: DeviceKind, stereo: super::StereoKind, remux: bo
     // 与新 copyts 世代混合则进度条时间轴永久错乱，必须全废重转
     // v0.9.11：统一 x264+hwaccel 解码（vt 编码器退役）+3D 注入 frame-packing SEI——
     // 旧缓存无 SEI，自动 3D 对老片永不生效
-    "v4".hash(&mut h);
+    // v0.9.14：立体帧 scale 修复——旧缓存 3D 片是 426x240 半分辨率（每眼 213），
+    // 修复后 800x240 全像素——不 bump 则用户永远停在半清晰度
+    "v5".hash(&mut h);
     canonical.to_string_lossy().hash(&mut h);
     size.hash(&mut h);
     mtime.hash(&mut h);
@@ -1647,6 +1663,26 @@ mod tests {
             // hwaccel 解码卸载全设备在位
             assert!(args.iter().any(|a| a == "-hwaccel"), "{dev:?} 应有 hwaccel 解码");
         }
+    }
+
+    /// 立体帧全像素哨兵（v0.9.14 画质根修）——SBS 串流输出必须 800x240
+    /// （播放器分眼后每眼 400x240=屏幕物理像素 1:1）。
+    /// v0.9.13 前保 AR scale 把 HSBS 当 16:9 缩到 426x240——分眼后每眼 213
+    /// 横向像素腰斩——用户"码率低/画质差"观感的真凶。此测试锁死参数构造
+    #[test]
+    fn stereo_scale_full_frame_constructed() {
+        let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        // 立体——强制拉伸到整框，不保 AR
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Sbs);
+        let pos = args.iter().position(|a| a == "-vf").unwrap();
+        let vf = args[pos + 1].to_string_lossy().to_string();
+        assert!(vf.starts_with("scale=800:240"), "立体帧必须整帧拉伸满框: {vf}");
+        assert!(!vf.contains("force_original_aspect_ratio"), "立体帧保 AR=几何错误（每眼像素腰斩）");
+        // 平面——装盒等比维持（防放大+宏块率纪律）
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+        let pos = args.iter().position(|a| a == "-vf").unwrap();
+        let vf2d = args[pos + 1].to_string_lossy().to_string();
+        assert!(vf2d.contains("force_original_aspect_ratio"), "平面片保持装盒等比: {vf2d}");
     }
 
     /// 观看优先调度实证——SIGSTOP/SIGCONT 状态机。

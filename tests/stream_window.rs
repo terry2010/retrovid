@@ -65,6 +65,33 @@ fn running_state_shows_url_and_files() {
     assert!(h.query_all_by_label_contains("No active playback").count() > 0);
 }
 
+/// 复制按钮居右哨兵（v0.9.14 布局承诺）——用户明确要求复制按钮在窗口最右。
+/// 右缘必须贴近窗口右缘而非 URL 文本末端
+#[test]
+fn copy_button_at_window_right_edge() {
+    let mut app = make_state();
+    app.settings.lan_port = 0;
+    if app.bins.is_none() {
+        eprintln!("ffmpeg 缺失——跳过");
+        return;
+    }
+    app.toggle_lan_server();
+    for _ in 0..30 {
+        if app.lan_server.as_ref().unwrap().shared.status.read().unwrap().running {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    use egui_kittest::kittest::Queryable;
+    let node = h.get_all_by_label_contains("Copy").next().expect("Copy 按钮应存在");
+    let r = node.rect();
+    // 窗口 560 宽——按钮右缘应 > 490（扣 padding/边距），
+    // 旧布局（紧贴 URL 文本）右缘在 250-350 区间必定落网
+    assert!(r.max.x > 490.0, "复制按钮必须贴近窗口右缘: rect={r:?}");
+}
+
 #[test]
 fn drop_video_enqueues_to_queue() {
     // 拖放入队是窗口接收的 dropped_files——直接验证接收路径逻辑：

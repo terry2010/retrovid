@@ -91,18 +91,23 @@ fn server_section(ui: &mut egui::Ui, state: &mut AppState, lang: crate::i18n::La
         }
 
         ui.vertical(|ui| {
-            // 地址——等宽大号+复制
+            // 地址——等宽大号；复制按钮在最右（外层 right_to_left 承载）
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&url).family(egui::FontFamily::Monospace).size(metrics::FONT_HEADING).color(colors::accent()).strong());
-                if ui.button(icon_text(icons::COPY, t!(lang, "Copy"))).clicked() {
-                    ui.ctx().copy_text(url.clone());
-                }
             });
             ui.add_space(metrics::SPACE_SM);
             // 设备速查——三语
             crate::ui::theme::dim_text(ui, t!(lang, "3DS: scan QR (L+R on HOME menu)"));
             crate::ui::theme::dim_text(ui, t!(lang, "Vita: enter in NetStream/browser"));
             crate::ui::theme::dim_text(ui, t!(lang, "PSP: Tilefinch address bar"));
+        });
+
+        // 复制按钮——right_to_left 顶到行右缘=窗口最右（用户明确要求）。
+        // TOP 对齐与 URL 行平齐（horizontal 整行高 132=QR 高度，CENTER 会垂偏）
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+            if ui.button(icon_text(icons::COPY, t!(lang, "Copy"))).clicked() {
+                ui.ctx().copy_text(url.clone());
+            }
         });
     });
 }

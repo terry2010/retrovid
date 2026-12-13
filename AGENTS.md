@@ -51,6 +51,14 @@ open target/release/RetroVid.app # 实机验证打包品
 - 枚举/机器标签（Input3DFormat/SubtitleMode/BinSource）的 canonical 是英文，显示层经 `tr()` 翻译——不要直接改枚举 label 的中文
 - 测试固定 `settings.language = "en"` 保证跨机器确定性
 
+## Windows 平台真相（v0.9.21 实证链）
+
+1. **`windows_subsystem=windows` 下启动失败完全无声**——panic/loader 崩溃用户端零痕迹。崩溃日志（`retrovid-crash.log` 写 exe 旁）是唯一诊断通道；但**段错误不是 Rust panic，panic 钩子接不住**——只有探针子进程架构能探测。
+2. **GPU 驱动会段错误**——Intel Boot Camp（Iris Plus 655 实证）的 Vulkan ICD 残缺（适配器列表同一设备重复枚举 3 次、`driver_info` 空字符串是特征），wgpu 设备创建直接段错误。**自探针机制**（`--gpu-probe` 子进程逐个后端重演初始化，第一个存活者胜）是对付崩溃型驱动唯一正确姿势——崩溃进程不可捕捉，主进程靠子进程生死判路。
+3. **crt-static 必须开**——msvc 默认动态链接 VCRUNTIME140.dll（非 Windows 原生组件），缺 redist 的机器进程在 main 前就死。`RUSTFLAGS="-C target-feature=+crt-static"` 消灭整类失败。
+4. **exe 图标要 embed-resource**——`with_icon` 只管运行时窗口；资源管理器/任务栏的 exe 文件图标靠 PE 资源嵌入（build.rs + .rc + 多尺寸 ico）。
+5. **CI 冒烟门禁**：windows job 的 8 秒 GUI 存活探针——确定性启动崩溃在出仓前爆炸而非发货后。PE 静态解剖（python 解析 machine/subsystem/DLL 导入/资源节）可以不用 Windows 机器验证 exe 正确性。
+
 ## 用户验证纪律（硬性）
 
 **任何需要用户手动验证的改动完成后，必须先本地编译打包最新版**：

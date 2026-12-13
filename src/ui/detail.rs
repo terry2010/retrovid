@@ -66,7 +66,7 @@ fn section_icon(ui: &mut egui::Ui, badge: &str) {
 pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<TestDialogState>) {
     let lang = state.lang();
     egui::Panel::right("detail_panel")
-        .default_size(345.0)
+        .default_size(385.0)
         .frame(egui::Frame::NONE.fill(colors::bg_panel()).inner_margin(egui::Margin::same(metrics::SPACE_MD as i8)))
         .show(ui, |ui| {
             let Some(id) = state.selected else { return };
@@ -79,7 +79,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
             ui.add_space(metrics::SPACE_XS);
 
             // 内容区：滚动区限高+剩余空间填充——按钮真正钉在底部（#12）
-            let btn_h = 108.0; // 两排按钮+分隔线+间距的真实占用
+            let btn_h = 116.0; // 主角行+次要排+分隔线+间距的真实占用（interact 30px 时代实测）
             let avail = ui.available_height();
             egui::ScrollArea::vertical()
                 .max_height((avail - btn_h).max(120.0))
@@ -96,32 +96,48 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
             let filler = (ui.available_height() - btn_h).max(0.0);
             ui.allocate_space(egui::vec2(1.0, filler));
 
-            // —— 底部固定按钮区（#12）：两排——
+            // —— 底部固定按钮区（#12）——
+            // v0.9.21 层级重构：主角独占全宽一行，次要动作降格小号一排。
+            // 五个平级按钮挤两排=决策瘫痪+廉价感；专业工具的动作区永远有主角
             ui.separator();
-            ui.add_space(metrics::SPACE_XS);
+            ui.add_space(metrics::SPACE_SM);
             let is_running = matches!(job.status, JobStatus::Running);
+            ui.scope_builder(egui::UiBuilder::new().layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| {
+                ui.add_enabled_ui(!is_running, |ui| {
+                    if primary_button_enabled(ui, true, icon_text(icons::PLAY, t!(lang, "Full Conversion"))).clicked() {
+                        state.start_job(id, None);
+                    }
+                });
+            });
+            ui.add_space(metrics::SPACE_XS);
             ui.horizontal(|ui| {
-                if ui.button(icon_text(icons::TEST, t!(lang, "Test Conversion"))).clicked() {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui.small_button(icon_text(icons::TEST, t!(lang, "Test Conversion"))).clicked() {
                     *test_dialog = Some(TestDialogState::new(id));
                 }
-                if ui.add_enabled(!is_running, egui::Button::new(icon_text(icons::TIMER, t!(lang, "Test 10s")))).clicked() {
+                if ui.add_enabled(!is_running, egui::Button::new(icon_text(icons::TIMER, t!(lang, "Test 10s"))).small()).clicked() {
                     state.start_job(id, Some(10));
                 }
-                if primary_button_enabled(ui, !is_running, icon_text(icons::PLAY, t!(lang, "Full Conversion"))).clicked() {
-                    state.start_job(id, None);
-                }
-            });
-            ui.horizontal(|ui| {
-                // 启用条件（用户裁决）：输出目录里有文件即可打开——不管是不是
-                // 本应用转换的。read_dir().next() 只取首项，大目录也是 O(1)
-                let dir = output_dir_of(state, &job);
-                let openable = dir_nonempty(&dir);
-                if ui.add_enabled(openable, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open output folder")))).clicked() {
-                    let _ = open::that_detached(&dir);
-                }
-                if ui.add_enabled(!is_running, egui::Button::new(icon_text(icons::CLOSE, t!(lang, "Remove from queue")))).clicked() {
-                    state.remove_job(id);
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // 图标化按钮——345px 窄栏里四个文字按钮必然溢出截断，
+                    // 纯图标+tooltip 是专业工具窄栏动作的标准解（文案经 i18n 进 tooltip）
+                    if ui.add_enabled(!is_running, egui::Button::new(egui::RichText::new(icons::CLOSE).size(metrics::FONT_BODY)).small())
+                        .on_hover_text(t!(lang, "Remove from queue"))
+                        .clicked()
+                    {
+                        state.remove_job(id);
+                    }
+                    // 启用条件（用户裁决）：输出目录里有文件即可打开——不管是不是
+                    // 本应用转换的。read_dir().next() 只取首项，大目录也是 O(1)
+                    let dir = output_dir_of(state, &job);
+                    let openable = dir_nonempty(&dir);
+                    if ui.add_enabled(openable, egui::Button::new(egui::RichText::new(icons::FOLDER_OPEN).size(metrics::FONT_BODY)).small())
+                        .on_hover_text(t!(lang, "Open output folder"))
+                        .clicked()
+                    {
+                        let _ = open::that_detached(&dir);
+                    }
+                });
             });
         });
 }
@@ -414,8 +430,11 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = FORM_SPACING;
         section_icon(ui, "3D");
-        // 箭头固定 12px 容器——两半+间距+箭头精确拼满 ctrl_w，右缘与其余行像素对齐
-        let half = ((ctrl_w - 18.0 - 2.0 * FORM_SPACING) / 2.0).max(60.0);
+        // 箭头固定 12px 容器——两半+间距+箭头精确拼满 ctrl_w，右缘与其余行像素对齐。
+        // v0.9.21 修正：预算必须精确等于箭头宽 12（原 18 留 6px 隐性缺口——
+        // 旧设计靠内容过宽"凑巧"填满缺口对齐，字号+0.5 后过宽失控变溢出。
+        // 385 面板下 half=121 内容零过宽，精确拼满才可能像素对齐）
+        let half = ((ctrl_w - 12.0 - 2.0 * FORM_SPACING) / 2.0).max(60.0);
         egui::ComboBox::from_id_salt("input3d")
             .width(half)
             .truncate()

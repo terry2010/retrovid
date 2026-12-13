@@ -75,5 +75,15 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     });
                 });
             });
+            // 底缘发丝线——顶栏与内容的分层锚点（浅色主题层级弱的根治之一）
+            let rect = ui.max_rect();
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.bottom() - 1.0),
+                    egui::vec2(rect.width(), 1.0),
+                ),
+                0.0,
+                colors::border().gamma_multiply(0.55),
+            );
         });
 }

@@ -40,24 +40,36 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     let rounding = egui::CornerRadius::same(12);
                     let dash_color = colors::border().gamma_multiply(1.35);
                     paint_dashed_rounded_rect(&painter, rect, rounding, dash_color);
-                    // 真实 widget 渲染文案（accesskit 节点可测）——只图标用 painter
+                    // 图标容器化（v0.9.21 精炼）——圆角浅底托举大图标，
+                    // 裸线条图标在空白区里太单薄是"未完成感"来源
+                    let icon_box = egui::Rect::from_center_size(
+                        rect.center() - egui::vec2(0.0, 62.0),
+                        egui::vec2(88.0, 88.0),
+                    );
+                    painter.rect_filled(icon_box, 18.0, colors::surface());
+                    painter.rect_stroke(
+                        icon_box,
+                        18.0,
+                        egui::Stroke::new(1.0, colors::border()),
+                        egui::StrokeKind::Inside,
+                    );
                     painter.text(
-                        rect.center() - egui::vec2(0.0, 54.0),
+                        icon_box.center(),
                         egui::Align2::CENTER_CENTER,
                         icons::FILE_VIDEO,
-                        egui::FontId::proportional(56.0),
-                        colors::text_faint(),
+                        egui::FontId::proportional(40.0),
+                        colors::accent().gamma_multiply(0.75),
                     );
-                    let text_rect = egui::Rect::from_center_size(rect.center() + egui::vec2(0.0, 22.0), egui::vec2(zone_w - 40.0, 80.0));
+                    let text_rect = egui::Rect::from_center_size(rect.center() + egui::vec2(0.0, 26.0), egui::vec2(zone_w - 40.0, 80.0));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
                         ui.vertical_centered(|ui| {
                             ui.label(
                                 egui::RichText::new(crate::i18n::tr(lang, "Drop video files here"))
                                     .family(egui::FontFamily::Name("semibold".into()))
                                     .size(metrics::FONT_HEADING)
-                                    .color(colors::text_dim()),
+                                    .color(colors::text()),
                             );
-                            ui.add_space(metrics::SPACE_XS);
+                            ui.add_space(metrics::SPACE_SM);
                             ui.label(
                                 egui::RichText::new(crate::i18n::tr(lang, "or click Add Files — supports MKV / MP4 / AVI and .srt/.ass subtitles"))
                                     .size(metrics::FONT_SMALL + 0.5)
@@ -215,8 +227,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 state.remove_job(id);
             }
 
-            // 底部操作栏
-            ui.add_space(metrics::SPACE_SM);
+            // 底部操作栏——发丝分隔线给按钮组一个"停靠"的视觉锚点，
+            // 漂浮在内容流里的按钮群读起来像临时拼装
+            ui.add_space(metrics::SPACE_XS);
+            crate::ui::theme::hairline(ui);
+            ui.add_space(metrics::SPACE_XS);
             ui.horizontal(|ui| {
                 let has_queued = state.queue.jobs.iter().any(|j| j.status == JobStatus::Queued);
                 let is_running = state.running_job.is_some();

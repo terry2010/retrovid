@@ -186,11 +186,11 @@ pub mod metrics {
     pub const SPACE_XL: f32 = 28.0;
     pub const ROUNDING_BTN: u8 = 6;
     pub const ROUNDING_CARD: u8 = 8;
-    pub const FONT_MICRO: f32 = 11.0;
-    pub const FONT_SMALL: f32 = 12.5;
-    pub const FONT_BODY: f32 = 14.5;
-    pub const FONT_HEADING: f32 = 17.0;
-    pub const FONT_TITLE: f32 = 19.0;
+    pub const FONT_MICRO: f32 = 11.5;
+    pub const FONT_SMALL: f32 = 13.0;
+    pub const FONT_BODY: f32 = 15.0;
+    pub const FONT_HEADING: f32 = 17.5;
+    pub const FONT_TITLE: f32 = 19.5;
 }
 
 /// 把设计系统应用到 egui 上下文。`mode` 指定明暗——两套 style 都按对应调色板写死，

@@ -157,7 +157,11 @@ fn xcode_args(
         "-hls_time", &SEG_SECS.to_string(),
         "-hls_list_size", "0",
         "-hls_playlist_type", "event",
-        "-hls_flags", "independent_segments",
+        // temp_file（v1.0.1 审计实证修复）：分片写入中转客户端可观察到——
+        // 挂起等待循环的完成判据是 existence，文件创建即"就绪"=必发半成品
+        // （seek 后前沿交汇处播放损伤/死亡的结构性根因）。temp_file 写 .tmp
+        // 完成后原子 rename——existence 判据从此构造上正确
+        "-hls_flags", "independent_segments+temp_file",
     ] {
         args.push(a.into());
     }
@@ -609,7 +613,11 @@ impl TranscodeManager {
                     if let Ok(rd) = std::fs::read_dir(&dir) {
                         for e in rd.flatten() {
                             let name = e.file_name().to_string_lossy().to_string();
-                            if let Some(num) = name.strip_prefix("seg").and_then(|s| s.strip_suffix(".ts")).and_then(|s| s.parse::<u32>().ok())
+                            // .tmp 残骸同清——temp_file 时代 kill 于写入中的遗留，
+                            // 序号同为清单外（ffmpeg 重启重写同名 .tmp 是覆盖，
+                            // 但陈旧残骸叠加新代序号语义已无意义，清掉最干净）
+                            let core = name.strip_suffix(".tmp").unwrap_or(&name);
+                            if let Some(num) = core.strip_prefix("seg").and_then(|s| s.strip_suffix(".ts")).and_then(|s| s.parse::<u32>().ok())
                                 && num >= n
                             {
                                 let _ = std::fs::remove_file(e.path());
@@ -699,10 +707,20 @@ impl TranscodeManager {
         let ffmpeg_path = ffmpeg.to_path_buf();
         let sess_weak = std::sync::Arc::downgrade(&sess);
         std::thread::spawn(move || {
+            let mut hb = 0u32;
             loop {
                 std::thread::sleep(Duration::from_millis(300));
                 let Some(s) = sess_weak.upgrade() else { break };
                 let mut sg = s.lock().unwrap();
+                // in-progress.flag 心跳（v1.0.1 审计实证补齐——注释声称心跳存在
+                // 实际从未实现）：长转码>120s 无心跳=他实例误判孤儿→续转路径
+                // 归档活会话 index+双 ffmpeg 同目录互踩。30s 节流（窗口 4x 余量）。
+                // 挂起会话照跳——冻结≠放弃所有权
+                hb += 1;
+                if hb >= 100 {
+                    hb = 0;
+                    let _ = std::fs::write(sg.dir.join("in-progress.flag"), format!("{}", std::process::id()));
+                }
                 // 永驻监控（v0.9.9）：kill-respawn 在调用方锁内原子完成——
                 // monitor 拿锁时 child 已是新代，旧退出事件天然不可见，
                 // 无需代际比对。回填 respawn 后继续 loop 监控新 child
@@ -798,6 +816,7 @@ impl TranscodeManager {
             "-hls_list_size", "0",
             // vod 类型——一次性切片必然 ENDLIST，出生即完全可拖
             "-hls_playlist_type", "vod",
+            "-hls_flags", "independent_segments+temp_file",
         ] {
             args.push(a.into());
         }
@@ -1508,6 +1527,138 @@ mod tests {
         assert!(out.contains("#EXT-X-MEDIA-SEQUENCE:0"), "首片 seg0→SEQUENCE 必须 0:\n{out}");
         assert!(!out.contains("SEQUENCE:2"), "当前世代 SEQUENCE 不得照抄:\n{out}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// in-progress.flag 心跳实证（v1.0.1 审计修复——注释声称存在的心跳
+    /// 实际从未实现）：backdate mtime 后监控线程必须在合理周期内刷新
+    #[test]
+    fn in_progress_flag_heartbeat_refreshes() {
+        let Some(bins) = crate::ffmpeg::locate(None).ok() else { return };
+        use std::sync::atomic::{AtomicU32, Ordering as AO};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let uniq = std::env::temp_dir().join(format!("hb-test-{}-{}", std::process::id(), CNT.fetch_add(1, AO::SeqCst)));
+        std::fs::create_dir_all(&uniq).unwrap();
+        let input = uniq.join("h.mkv");
+        if !input.exists() {
+            // 600s 长输入——测试窗口（~35s）内转码绝不可能自然完成。
+            // 短输入竞态实证：20s 片在 2s 内转完→完成路径删 flag→测试读空气
+            let st = std::process::Command::new(&bins.ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=24:duration=600",
+                       "-c:v", "libx264", "-crf", "30", "-preset", "veryfast", input.to_str().unwrap()])
+                .output().expect("gen");
+            assert!(st.status.success());
+        }
+        let dev = crate::lanserver::device::DeviceKind::N3ds;
+        let tm = TranscodeManager::new();
+        let sess = tm.ensure(91, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(600.0)).expect("ensure");
+        // 确定性测试窗——实证：Apple Silicon 上 640x480 testsrc 转码 ~46x 实时，
+        // 600s 片 13s 转完（完成路径删 flag=测试永远输）。观看门控 SIGSTOP
+        // 冻结转码：冻结进程永不完成，monitor 心跳照常（锁内直改 last_touch
+        // 是 in-module 测试的合法通道）
+        sess.lock().unwrap().last_touch = Instant::now() - Duration::from_secs(100);
+        tm.reprioritize();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(sess.lock().unwrap().suspended.load(std::sync::atomic::Ordering::Relaxed), "门控必须已挂起转码");
+        let dir = sess.lock().unwrap().dir.clone();
+        let flag = dir.join("in-progress.flag");
+        if !flag.exists() {
+            let listing: Vec<String> = std::fs::read_dir(&dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+            let sg = sess.lock().unwrap();
+            panic!("spawn 必须落抢占标记——dir 内容: {listing:?} done={} failed={} child={}", sg.done, sg.failed, sg.child.is_some());
+        }
+        // backdate 10 分钟——模拟长转码后的陈旧
+        let f = std::fs::File::options().write(true).open(&flag).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(600)).unwrap();
+        drop(f);
+        let stale = std::fs::metadata(&flag).unwrap().modified().unwrap();
+        assert!(stale.elapsed().unwrap() > Duration::from_secs(500), "backdate 生效");
+        // monitor 30s 节流——等一个完整心跳周期+余量
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        let mut refreshed = false;
+        while std::time::Instant::now() < deadline {
+            if !flag.exists() {
+                let sg = sess.lock().unwrap();
+                let tail = sg.stderr_tail.lock().unwrap().clone();
+                let listing: Vec<String> = std::fs::read_dir(&dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+                panic!("flag 中途消失——done={} failed={} child={} dir={listing:?} stderr尾: {}", sg.done, sg.failed, sg.child.is_some(), tail.chars().rev().take(300).collect::<String>().chars().rev().collect::<String>());
+            }
+            let m = std::fs::metadata(&flag).unwrap().modified().unwrap();
+            if m.elapsed().map(|e| e < Duration::from_secs(60)).unwrap_or(false) {
+                refreshed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        tm.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&uniq);
+        assert!(refreshed, "monitor 必须刷新心跳——否则 120s 后他实例误判孤儿（双ffmpeg互踩链）");
+    }
+
+    /// temp_file 原子写参数锁定（v1.0.1 审计修复——半成品分片服务根因）
+    #[test]
+    fn xcode_args_hls_atomic_write() {
+        let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+        let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
+        let fi = flat.iter().position(|a| a == "-hls_flags").expect("hls_flags 必须存在");
+        assert!(flat[fi + 1].contains("temp_file"), "原子写 flag: {}", flat[fi + 1]);
+        assert!(flat[fi + 1].contains("independent_segments"), "独立解码 flag 保持: {}", flat[fi + 1]);
+    }
+
+    /// 分片完整性不变量实证——真转码期间高频轮询目录：
+    /// 任何可见的 segN.ts（非 .tmp）尺寸必须 188 对齐（MPEG-TS 包长）。
+    /// 无 temp_file 时代此断言高频破裂（写入中文件对客户端可见）；
+    /// .tmp 出现本身也是 temp_file 激活的行为证据
+    #[test]
+    fn segments_always_complete_while_transcoding() {
+        let Some(bins) = crate::ffmpeg::locate(None).ok() else { return };
+        use std::sync::atomic::{AtomicU32, Ordering as AO};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let uniq = std::env::temp_dir().join(format!("atomic-test-{}-{}", std::process::id(), CNT.fetch_add(1, AO::SeqCst)));
+        std::fs::create_dir_all(&uniq).unwrap();
+        let input = uniq.join("a.mkv");
+        if !input.exists() {
+            let st = std::process::Command::new(&bins.ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=24:duration=60",
+                       "-c:v", "libx264", "-crf", "30", "-preset", "veryfast", input.to_str().unwrap()])
+                .output().expect("gen");
+            assert!(st.status.success());
+        }
+        let dev = crate::lanserver::device::DeviceKind::N3ds;
+        let tm = TranscodeManager::new();
+        let sess = tm.ensure(92, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0)).expect("ensure");
+        let dir = sess.lock().unwrap().dir.clone();
+        // 高频轮询 10s——捕捉写入中瞬间
+        let mut saw_tmp = false;
+        let mut saw_seg = false;
+        let mut violations = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.ends_with(".ts.tmp") {
+                        saw_tmp = true;
+                    } else if name.starts_with("seg") && name.ends_with(".ts") {
+                        saw_seg = true;
+                        if let Ok(m) = e.metadata()
+                            && m.len() % 188 != 0
+                        {
+                            violations.push((name.clone(), m.len()));
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        tm.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&uniq);
+        assert!(violations.is_empty(), "半成品分片可见——temp_file 未生效: {violations:?}");
+        assert!(saw_seg, "转码期间必须产出完整分片");
+        let _ = saw_tmp; // .tmp 可见性依赖 ffmpeg 内部缓冲策略——实证内存缓冲+毫秒
+                         // flush 下全程不可见而保护有效，不作为机制断言
     }
 
     /// pid_alive 判定（审计补测）——本进程必活，巨大 pid 必死

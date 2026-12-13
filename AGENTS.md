@@ -107,6 +107,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **HLS 转码产物持久缓存在 `~/Library/Caches/retrovid-hls/`**——key=输入路径 canonical+size+mtime+设备+stereo+remux 的 hash。**改任何影响输出的参数必须 bump cache_key 里的版本号字符串**（当前 "v4"），否则旧缓存错配。
 - **完成品证据=done.flag+ENDLIST 双条件**；in-progress.flag 是抢占协议（mtime<120s=他方活跃）。
 - **观看门控（v0.9.15 用户裁决，推翻 v0.9.2"转码一旦开始不杀"铁律）**：用户原话"硬盘空间宝贵，不要偷偷占用，实时转码就够用了。用户想转换的话，让他去主界面转换"。规则：**观看才转，不看就停**——无观看活动的转码 SIGSTOP 挂起（零 CPU 零写盘进度不丢），挂起永不自动恢复，唯一唤醒通道是被再次观看（touch 即醒）；app 退出 kill_all 兜底。**严禁恢复任何形式的"空闲资产建设/睡前挂机转完"设计**——完整转换是主界面转换队列的职责，串流链不做
+- **HLS 分片必须 `independent_segments+temp_file` 原子写**——v1.0.1 审计实证：无 temp_file 时写入中半成品对客户端可见，挂起等待循环的完成判据是 existence=文件创建即"就绪"，seek 前沿交汇处必发截断 TS（ffmpeg 官方文档为此发明 temp_file）。实证细节：ffmpeg 内存缓冲+毫秒 flush 下 `.tmp` 可全程不可见而保护依然有效——回归锁断言尺寸稳定+188 对齐不变量而非 .tmp 存在性。另：**`in-progress.flag` 心跳由 monitor 线程 30s 节流刷新**（v1.0.1 前注释声称存在实际从未实现——长转码>120s 无心跳=他实例误判孤儿双 ffmpeg 互踩；测试设计教训：Apple Silicon 转码 testsrc ~46x 实时，"片长不可能转完"的假设必须用 SIGSTOP 冻结转码才能确定性成立）
 - **merged_playlist 的 MEDIA-SEQUENCE 必须重写为首条目序号**——照抄当前世代头=续转场景序号声明与实际错位（RFC8216 违规，v1.0.1 审计实证修复，回归锁 `merged_playlist_sequence_matches_first_segment`）
 - **绝对不要"按规则重建"会话目录路径**——hash 不可重建，只能 `transcoder.dir_of()` 查询（分片 404 事故的教训）。
 - **VideoToolbox 的 level 全集是 1.3/3.0/3.1/3.2/4.x/5.x——没有 1.x/2.x**（Invalid argument）。PSP 必须留在 libx264。

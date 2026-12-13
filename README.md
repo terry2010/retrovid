@@ -111,10 +111,3 @@ macOS (.dmg), Windows (.zip), and Linux (tar.gz). Pre-built packages are on the 
 ### Is RetroVid free?
 
 It is free for non-commercial use under the Business Source License 1.1. Commercial competition is not permitted. Each release converts automatically to Apache-2.0 four years after publication. See [LICENSE](LICENSE).
-
-## License
-
-**Business Source License 1.1** — source-available, free for non-commercial use; commercial competition prohibited.
-Every release automatically converts to **Apache-2.0** (true open source) **4 years** after publication. See [LICENSE](LICENSE).
-
-The bundled FFmpeg is a GPL-licensed separate program (mere aggregation); its sources and license information are in [NOTICE](NOTICE).

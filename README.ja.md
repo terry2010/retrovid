@@ -111,10 +111,3 @@ macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。ビルド済みパッ�
 ### RetroVid は無料ですか？
 
 Business Source License 1.1 のもと、非商用利用は無料です。商用競争は許可されません。各リリースは公開から 4 年後に自動的に Apache-2.0 に変換されます。[LICENSE](LICENSE) を参照。
-
-## ライセンス
-
-**Business Source License 1.1**——ソース利用可能、非商用利用無料、商用競争禁止。
-各リリースは公開 **4 年**後に自動的に **Apache-2.0**（真のオープンソース）に変換。[LICENSE](LICENSE) を参照。
-
-バンドルされる FFmpeg は GPL ライセンスの独立プログラム（単なる集約）です。そのソースとライセンス情報は [NOTICE](NOTICE) にあります。

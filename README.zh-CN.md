@@ -111,10 +111,3 @@ macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。预编译包见 [Relea
 ### RetroVid 免费吗？
 
 非商业使用免费，依据 Business Source License 1.1。不允许商业竞争。每个版本在发布四年后自动转换为 Apache-2.0。见 [LICENSE](LICENSE)。
-
-## 许可证
-
-**Business Source License 1.1**——源码可得，非商业使用免费；禁止商业竞争。
-每个版本在发布 **4 年**后自动转换为 **Apache-2.0**（真正的开源）。见 [LICENSE](LICENSE)。
-
-捆绑的 FFmpeg 是 GPL 许可的独立程序（纯聚合）；其源码与许可证信息见 [NOTICE](NOTICE)。

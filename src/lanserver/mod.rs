@@ -171,6 +171,18 @@ impl LanServer {
                 rt.block_on(http::serve(sh.clone(), port, rx));
             })
             .ok();
+        // 观看优先调度线程（v0.9.13）——3s 周期评估：活跃观看的转码全速，
+        // 非活跃 SIGSTOP 挂起让步（进度零损失），无观看时全部恢复建设资产。
+        // 用户实证痛点：看环太平洋时 Avatar 后台转码抢半 CPU+双路 3.3MB/s 写盘
+        let sh2 = Arc::downgrade(&shared);
+        std::thread::Builder::new()
+            .name("watch-priority".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let Some(sh) = sh2.upgrade() else { break };
+                sh.transcoder.reprioritize();
+            })
+            .ok();
         Self { shared, shutdown: Some(tx), thread }
     }
 

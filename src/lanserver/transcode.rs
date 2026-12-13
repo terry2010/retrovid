@@ -239,6 +239,7 @@ fn respawn_locked(sg: &mut Session, start_seq: u32, start_secs: f64, limit_secs:
                 });
             }
             sg.child = Some(c);
+            sg.suspended.store(false, std::sync::atomic::Ordering::Relaxed);
             sg.generation += 1;
             sg.failed = false;
             let _ = std::fs::write(sg.dir.join("in-progress.flag"), format!("{}", std::process::id()));
@@ -311,6 +312,9 @@ pub struct Session {
     /// remux 会话标记——此类会话禁止 seek_restart（copy 百倍速自然收敛，
     /// 且 respawn 重编码命令会污染会话性质）
     pub remux: bool,
+    /// 观看优先调度状态——SIGSTOP 挂起标记（v0.9.13）。
+    /// AtomicBool：reprioritize 拿锁操作，touch 热路径可无锁直读
+    pub suspended: std::sync::atomic::AtomicBool,
 }
 
 impl Session {
@@ -486,6 +490,7 @@ impl TranscodeManager {
                 last_restart: None,
                 dev,
                 remux,
+                suspended: std::sync::atomic::AtomicBool::new(false),
             }));
             let mut map = self.sessions.lock().unwrap();
             if let Some(existing) = map.get(&(item, dev)) {
@@ -531,6 +536,7 @@ impl TranscodeManager {
                 last_restart: None,
                 dev,
                 remux,
+                suspended: std::sync::atomic::AtomicBool::new(false),
             }));
             let mut map = self.sessions.lock().unwrap();
             if let Some(existing) = map.get(&(item, dev)) {
@@ -637,6 +643,7 @@ impl TranscodeManager {
             last_restart: None,
             dev,
             remux: false,
+                suspended: std::sync::atomic::AtomicBool::new(false),
         }));
 
         // 监控线程——代际绑定（v0.9.9）：捕获 spawn 代际，被跳转重启替换的
@@ -799,6 +806,7 @@ impl TranscodeManager {
             last_restart: None,
             dev,
             remux: true,
+                suspended: std::sync::atomic::AtomicBool::new(false),
         }));
 
         // 监控线程——同款 wait 标记（remux 模式不产 vod.mp4：源即 mp4 无须复制）
@@ -851,6 +859,13 @@ impl TranscodeManager {
         if let Some(s) = self.sessions.lock().unwrap().get(&(item, dev)) {
             let mut sg = s.lock().unwrap();
             sg.last_touch = Instant::now();
+            // 挂起会话一碰即醒——不等 3s 调度周期（3DS 暂停恢复场景消灭感知延迟）
+            if sg.suspended.swap(false, std::sync::atomic::Ordering::Relaxed)
+                && let Some(c) = &sg.child
+            {
+                unsafe { libc::kill(c.id() as i32, libc::SIGCONT) };
+                slog(&format!("watch-priority: item={item} 触摸即醒"));
+            }
             // LRU 活跃度落盘——内存 Instant 重启即失，flag mtime 才是持久证据
             let flag = sg.dir.join("done.flag");
             if flag.exists() {
@@ -932,6 +947,49 @@ impl TranscodeManager {
         }
     }
 
+    /// 观看优先调度（v0.9.13）——ffmpeg 是资源猛兽（200%+ CPU/路+每路 3MB/s 写盘），
+    /// 多路并发=争抢=当前观看 loading 变慢+机器发烫（用户实证：看环太平洋时
+    /// Avatar 后台资产转码抢走一半 CPU）。规则：
+    ///   活跃观看（90s 内有 touch）→ SIGCONT 全速；
+    ///   非活跃转码中 → SIGSTOP 挂起让步——进度零损失（posix 挂起不耗 CPU 不写盘）；
+    ///   全局无活跃观看 → 全部恢复——空闲资产建设全开（睡前挂机转码场景）。
+    /// in-progress 抢占协议不受影响：pid 存活判据 kill(pid,0) 对 STOP 进程仍成功
+    pub fn reprioritize(&self) {
+        let now = Instant::now();
+        let map = self.sessions.lock().unwrap();
+        // 先判全局有无活跃观看
+        let any_active = map.values().any(|s| {
+            let sg = s.lock().unwrap();
+            sg.child.is_some() && now.duration_since(sg.last_touch) < Duration::from_secs(90)
+        });
+        let mut stopped = 0u32;
+        let mut conted = 0u32;
+        for s in map.values() {
+            let sg = s.lock().unwrap();
+            let Some(c) = &sg.child else { continue };
+            if sg.done || sg.failed {
+                continue;
+            }
+            let active = now.duration_since(sg.last_touch) < Duration::from_secs(90);
+            // 无活跃观看=全部恢复；有活跃=非活跃让步
+            let should_run = !any_active || active;
+            let pid = c.id() as i32;
+            let cur = sg.suspended.load(std::sync::atomic::Ordering::Relaxed);
+            if should_run && cur {
+                unsafe { libc::kill(pid, libc::SIGCONT) };
+                sg.suspended.store(false, std::sync::atomic::Ordering::Relaxed);
+                conted += 1;
+            } else if !should_run && !cur {
+                unsafe { libc::kill(pid, libc::SIGSTOP) };
+                sg.suspended.store(true, std::sync::atomic::Ordering::Relaxed);
+                stopped += 1;
+            }
+        }
+        if stopped > 0 || conted > 0 {
+            slog(&format!("watch-priority: 挂起 {stopped} 路 / 恢复 {conted} 路（活跃观看={any_active}）"));
+        }
+    }
+
     pub fn kill_all(&self) {
         let mut map = self.sessions.lock().unwrap();
         for (_, s) in map.drain() {
@@ -985,10 +1043,19 @@ impl TranscodeManager {
         // （判据：remux 无 hwaccel/xcode 参数体系，dir 命名含 remux 标记难可靠，
         //  用 input_secs 与生成速度推断不靠谱——索性看 session 结构：remux 无部分续转。
         //  v1 简化：跳转重启仅服务重编码会话。remux 等待自然追上）
-        // 防抖——连续拖动密集触发，5s 内最多一次
-        if let Some(lr) = sg.last_restart
-            && lr.elapsed() < Duration::from_secs(5)
+        // 防抖——连续拖动密集触发，1.5s 内最多一次；但洞内目标豁免：
+        // 洞内分片永远不会被当前代产出（gen 从洞后起点向前转）——重启是唯一
+        // 活路，防抖挡救生通道=死等 90 秒（v0.9.12 用户实证：浏览器 seek 先探
+        // 903 再定 866 起播，866 在洞区，撞上 5s 全局防抖被拒→调用方永久放弃→
+        // 死等超时）。窗口 5s→1.5s：浏览器 seek 请求簇 1 秒内完成，过长窗口
+        // 只会挡住"用户真正要去的最终位置"
+        let target_in_hole = read_holes(&sg.dir).iter().any(|(s, e)| target_seq >= *s && target_seq < *e)
+            || seg_frontier(&sg.dir) > target_seq;
+        if !target_in_hole
+            && let Some(lr) = sg.last_restart
+            && lr.elapsed() < Duration::from_millis(1500)
         {
+            slog(&format!("seek-restart 防抖拒绝: item={item} target=seg{target_seq}"));
             return false;
         }
         // 无 child 不可跳（消费端/已完成/已失败）；remux 会话不跳——
@@ -1002,7 +1069,7 @@ impl TranscodeManager {
         }
         slog(&format!(
             "seek-restart: item={item} dev={} target=seg{target_seq} frontier={frontier} gap={}",
-            dev.key(), target_seq - frontier
+            dev.key(), target_seq as i64 - frontier as i64
         ));
         // 锁内原子：kill→wait→记账→respawn。monitor 拿锁时 child 已是新代
         if let Some(mut c) = sg.child.take() {
@@ -1580,6 +1647,71 @@ mod tests {
             // hwaccel 解码卸载全设备在位
             assert!(args.iter().any(|a| a == "-hwaccel"), "{dev:?} 应有 hwaccel 解码");
         }
+    }
+
+    /// 观看优先调度实证——SIGSTOP/SIGCONT 状态机。
+    /// 真进程（sleep 充当 ffmpeg）验证：非活跃挂起+活跃恢复+全局无观看全恢复
+    #[test]
+    fn reprioritize_suspend_resume() {
+        use std::sync::atomic::Ordering;
+        let m = TranscodeManager::new();
+        let dir = std::env::temp_dir().join(format!("retrovid-prio-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 造两个假会话——sleep 进程充当 ffmpeg（可 SIGSTOP/CONT 验证）
+        let mk = |item: u64| {
+            let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+            let pid = child.id();
+            let sess = std::sync::Arc::new(Mutex::new(Session {
+                dir: dir.clone(),
+                started: Instant::now(),
+                last_touch: Instant::now() - Duration::from_secs(3600), // 默认非活跃
+                done: false,
+                failed: false,
+                child: Some(child),
+                stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+                input_secs: Some(100.0),
+                generation: 0,
+                input: std::path::PathBuf::from("/x"),
+                ffmpeg: std::path::PathBuf::from("/bin/true"),
+                stereo: crate::lanserver::StereoKind::None,
+                last_restart: None,
+                dev: DeviceKind::N3ds,
+                remux: false,
+                suspended: std::sync::atomic::AtomicBool::new(false),
+            }));
+            m.sessions.lock().unwrap().insert((item, DeviceKind::N3ds), sess);
+            pid
+        };
+        let pid1 = mk(1);
+        let pid2 = mk(2);
+        // 场景 1：item1 活跃观看中——item1 全速，item2 挂起
+        m.sessions.lock().unwrap()[&(1, DeviceKind::N3ds)].lock().unwrap().last_touch = Instant::now();
+        m.reprioritize();
+        {
+            let map = m.sessions.lock().unwrap();
+            assert!(!map[&(1, DeviceKind::N3ds)].lock().unwrap().suspended.load(Ordering::Relaxed), "活跃会话不得挂起");
+            assert!(map[&(2, DeviceKind::N3ds)].lock().unwrap().suspended.load(Ordering::Relaxed), "非活跃会话必须挂起让路");
+        }
+        // 进程级验证——item2 的 sleep 真的被 STOP（macOS ps 状态 T）
+        let st = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid2.to_string()]).output().unwrap();
+        let stat = String::from_utf8_lossy(&st.stdout).trim().to_string();
+        assert!(stat.contains('T'), "非活跃进程应处 STOP 态: {stat}");
+        // item1 不在 STOP 态
+        let st = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid1.to_string()]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&st.stdout).trim().contains('T'), "活跃进程不得 STOP");
+        // 场景 2：观看结束（全部 touch 老化）——无活跃=全部恢复建设资产
+        for s in m.sessions.lock().unwrap().values() {
+            s.lock().unwrap().last_touch = Instant::now() - Duration::from_secs(3600);
+        }
+        m.reprioritize();
+        {
+            let map = m.sessions.lock().unwrap();
+            assert!(!map[&(2, DeviceKind::N3ds)].lock().unwrap().suspended.load(Ordering::Relaxed), "无观看时全部恢复");
+        }
+        let st = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid2.to_string()]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&st.stdout).trim().contains('T'), "恢复后进程不得 STOP");
+        // 清理
+        m.kill_all();
     }
 
     /// SEI 端到端比特级实证——真实转码 hsbs 资产，扫描产出 TS 分片的

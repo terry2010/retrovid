@@ -668,13 +668,14 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
                 // 远未来（等不起）或洞内（回填计划外）——两者都跳。
                 // 回拉无害：ffmpeg 向片尾推进天然覆盖沿途（回填的另一种形态）
                 let in_hole = req_seq < frontier;
-                if in_hole || req_seq.saturating_sub(frontier) > 45 {
-                    if shared.transcoder.seek_restart(id, d, req_seq) {
-                        restarted = true;
-                        super::transcode::slog(&format!("seg jump-triggered: item={id} seq={req_seq} frontier was {frontier}"));
-                    } else {
-                        restarted = true; // 防抖/不可跳也标记——本请求不再重复尝试
-                    }
+                // 被拒不标记 restarted——防抖窗口过后下圈重试（1.5s 内必定
+                // 解禁）。永久放弃=洞内死等 90 秒的实证 bug；不可跳情形
+                // （remux/无 child）重试无副作用——seek_restart 内部早退
+                if (in_hole || req_seq.saturating_sub(frontier) > 45)
+                    && shared.transcoder.seek_restart(id, d, req_seq)
+                {
+                    restarted = true;
+                    super::transcode::slog(&format!("seg jump-triggered: item={id} seq={req_seq} frontier was {frontier}"));
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;

@@ -2,6 +2,12 @@
 use retrovid::ffmpeg::locate;
 use retrovid::preview::PreviewPlayer;
 use std::path::PathBuf;
+
+/// headless CI 哨兵——preview 依赖真实音频输出设备（cpal 开流），
+/// 无声卡 runner 上管道瘫痪帧永不到达。本地开发机全量跑
+fn skip_on_headless_ci() -> bool {
+    std::env::var("RETROVID_SKIP_HW_TESTS").as_deref() == Ok("1")
+}
 use std::process::Command;
 use std::time::Duration;
 
@@ -29,6 +35,7 @@ fn make_input() -> PathBuf {
 
 #[test]
 fn preview_player_open_pause_resume_stop() {
+    if skip_on_headless_ci() { eprintln!("skip: headless CI 无音频设备"); return; }
     let input = make_input();
     let bins = locate(None).unwrap();
     let mut player = PreviewPlayer::new();
@@ -67,6 +74,7 @@ fn preview_player_open_pause_resume_stop() {
 
 #[test]
 fn preview_player_reopen_replaces() {
+    if skip_on_headless_ci() { eprintln!("skip: headless CI 无音频设备"); return; }
     let input = make_input();
     let bins = locate(None).unwrap();
     let mut player = PreviewPlayer::new();
@@ -80,6 +88,7 @@ fn preview_player_reopen_replaces() {
 
 #[test]
 fn preview_player_invalid_input_degrades() {
+    if skip_on_headless_ci() { eprintln!("skip: headless CI 无音频设备"); return; }
     let bins = locate(None).unwrap();
     let mut player = PreviewPlayer::new();
     // 不存在的文件——ffmpeg 启动成功但立刻退出，不应 panic
@@ -93,6 +102,7 @@ fn preview_player_invalid_input_degrades() {
 
 #[test]
 fn preview_player_drop_cleanup() {
+    if skip_on_headless_ci() { eprintln!("skip: headless CI 无音频设备"); return; }
     let input = make_input();
     let bins = locate(None).unwrap();
     {
@@ -106,6 +116,7 @@ fn preview_player_drop_cleanup() {
 
 #[test]
 fn preview_no_audio_track() {
+    if skip_on_headless_ci() { eprintln!("skip: headless CI 无音频设备"); return; }
     let input = make_input();
     let bins = locate(None).unwrap();
     let mut player = PreviewPlayer::new();

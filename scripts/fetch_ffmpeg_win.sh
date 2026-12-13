@@ -9,9 +9,12 @@ trap 'rm -rf "$TMPD"' EXIT
 url="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 echo "==> $url"
 curl -fsSL --retry 3 --max-time 600 "$url" -o "$TMPD/ffwin.zip"
-# git-bash 无 unzip——用 bsdtar（win10+ 内置 tar.exe，原生支持 zip 格式）
+# git-bash 三连环坑（CI 两轮实证）：无 unzip；git-bash 自带 tar 是 GNU tar
+# 不识 zip；且 windows 原生程序不认 git-bash 的 /tmp unix 路径——
+# 唯一正确解：系统 bsdtar 全路径（win10+ 内置，原生支持 zip）+cygpath 转 windows 路径
+TAR=/c/Windows/System32/tar.exe
 mkdir -p "$TMPD/x"
-tar -xf "$TMPD/ffwin.zip" -C "$TMPD/x"
+"$TAR" -xf "$(cygpath -w "$TMPD/ffwin.zip")" -C "$(cygpath -w "$TMPD/x")"
 
 mkdir -p bin
 cp "$TMPD"/x/ffmpeg-*-essentials_build/bin/ffmpeg.exe bin/

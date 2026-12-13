@@ -30,6 +30,8 @@ jobs:
           bin/ffmpeg -version | head -1
       - name: 单元+集成测试
         run: cargo test --workspace -- --test-threads=2
+        env:
+          RETROVID_SKIP_HW_TESTS: "1"
       - name: 覆盖率门禁 ≥90%（关键模块）
         run: |
           cargo llvm-cov --all-features --workspace --summary-only | tee cov.txt

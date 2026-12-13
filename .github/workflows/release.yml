@@ -23,6 +23,8 @@ jobs:
         run: bash scripts/fetch_ffmpeg.sh macos arm64
       - name: test (full gate)
         run: cargo test --all-targets
+        env:
+          RETROVID_SKIP_HW_TESTS: "1"
       - name: build + package dmg
         run: bash scripts/package_macos.sh
       - uses: actions/upload-artifact@v4

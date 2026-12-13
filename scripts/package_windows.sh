@@ -24,6 +24,6 @@ OUT_ABS="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 # 系统 bsdtar 全路径+cygpath——-a 按 .zip 后缀自动选 zip 写格式（GNU tar 无此能力）
 TAR=/c/Windows/System32/tar.exe
 # 显式列文件而非 '.'——避免 zip 内 './' 前缀（部分解压工具会产生点目录困惑）
-"" -a -c -f "" -C "" retrovid.exe bin licenses
+"$TAR" -a -c -f "$OUT_ABS" -C "$STAGE" retrovid.exe bin licenses
 [ -f "$OUT" ] || { echo "FATAL: zip 未生成"; exit 1; }
 echo "✅ 完成: $OUT ($(du -h "$OUT" | cut -f1))"

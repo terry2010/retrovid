@@ -135,16 +135,6 @@ fn resolve_gpu_backend() {
 }
 
 fn main() -> eframe::Result<()> {
-    // Windows：Intel 核显 Vulkan 驱动在 wgpu 设备创建期段错误——默认走平台原生
-    // DX12（用户设 WGPU_BACKEND 可覆盖）。必须在 eframe/wgpu 初始化之前写入。
-    #[cfg(target_os = "windows")]
-    {
-        if std::env::var_os("WGPU_BACKEND").is_none() {
-            // SAFETY：进程启动早期、wgpu 尚未初始化时的单次写入；Rust 2024 起
-            // set_var 标记 unsafe 因可能与其他线程并发读写 env——此处无并发读取方。
-            unsafe { std::env::set_var("WGPU_BACKEND", "dx12") };
-        }
-    }
     install_panic_hook();
     // GPU 探针模式优先于一切初始化——子进程使命独立，不得进入完整启动路径
     if std::env::args().any(|a| a == "--gpu-probe") {

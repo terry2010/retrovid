@@ -98,23 +98,26 @@ impl Palette {
     /// 浅色主题——专业工具风（参考 Linear/Xcode 浅色：近白底+深字+降饱和强调色保证对比度）
     pub fn light() -> Self {
         Self {
-            // v0.6：浅色同步拉开——bg_deep 再暗一点点出层次
-            bg_deep: Color32::from_rgb(224, 227, 232),
-            bg_panel: Color32::from_rgb(246, 247, 249),
+            // v0.9.21 浅色重做：大面积 bg_deep 用中灰必"灰不溜秋"——专业浅色
+            // （Linear/Apple/VS Code Light+）范式是近白底+白卡片+发丝描边，
+            // 层次靠极浅冷灰分离而非中灰压实。亮色系约束：bg_deep 通道和须 >500
+            // （theme_auto 测试门禁）
+            bg_deep: Color32::from_rgb(237, 240, 244),
+            bg_panel: Color32::from_rgb(248, 249, 251),
             surface: Color32::from_rgb(255, 255, 255),
-            surface_hover: Color32::from_rgb(238, 241, 245),
-            surface_active: Color32::from_rgb(228, 232, 238),
-            border: Color32::from_rgb(208, 213, 220),
-            text: Color32::from_rgb(30, 33, 38),
-            text_dim: Color32::from_rgb(92, 99, 110),
-            text_faint: Color32::from_rgb(146, 152, 162),
-            accent: Color32::from_rgb(35, 100, 230),
-            accent_hover: Color32::from_rgb(58, 121, 246),
+            surface_hover: Color32::from_rgb(242, 245, 249),
+            surface_active: Color32::from_rgb(231, 236, 242),
+            border: Color32::from_rgb(211, 217, 226),
+            text: Color32::from_rgb(27, 29, 33),
+            text_dim: Color32::from_rgb(90, 97, 108),
+            text_faint: Color32::from_rgb(146, 153, 162),
+            accent: Color32::from_rgb(37, 99, 235),
+            accent_hover: Color32::from_rgb(59, 118, 245),
             on_accent: Color32::WHITE,
-            success: Color32::from_rgb(22, 150, 70),
-            warning: Color32::from_rgb(190, 125, 10),
-            danger: Color32::from_rgb(215, 45, 45),
-            progress: Color32::from_rgb(35, 100, 230),
+            success: Color32::from_rgb(22, 132, 62),
+            warning: Color32::from_rgb(182, 86, 10),
+            danger: Color32::from_rgb(208, 41, 41),
+            progress: Color32::from_rgb(37, 99, 235),
         }
     }
 

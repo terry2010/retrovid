@@ -61,7 +61,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libssl-dev pkg-config
+            libxkbcommon-dev libxkbcommon-x11-dev libssl-dev pkg-config libasound2-dev
       - name: fetch ffmpeg (martin-riedl amd64, libass-gated)
         run: bash scripts/fetch_ffmpeg.sh linux amd64
       - name: build

@@ -9,7 +9,9 @@ trap 'rm -rf "$TMPD"' EXIT
 url="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 echo "==> $url"
 curl -fsSL --retry 3 --max-time 600 "$url" -o "$TMPD/ffwin.zip"
-unzip -o -q "$TMPD/ffwin.zip" -d "$TMPD/x"
+# git-bash 无 unzip——用 bsdtar（win10+ 内置 tar.exe，原生支持 zip 格式）
+mkdir -p "$TMPD/x"
+tar -xf "$TMPD/ffwin.zip" -C "$TMPD/x"
 
 mkdir -p bin
 cp "$TMPD"/x/ffmpeg-*-essentials_build/bin/ffmpeg.exe bin/

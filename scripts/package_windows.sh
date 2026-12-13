@@ -21,6 +21,7 @@ cp NOTICE "$STAGE/licenses/" 2>/dev/null || true
 echo "==> 打 zip: $OUT"
 rm -f "$OUT"
 OUT_ABS="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
-(cd "$STAGE" && zip -q -r -X "$OUT_ABS" .)
+# git-bash 无 zip——bsdtar -a 按 .zip 后缀自动选 zip 写格式
+(cd "$STAGE" && tar -a -c -f "$OUT_ABS" .)
 [ -f "$OUT" ] || { echo "FATAL: zip 未生成"; exit 1; }
 echo "✅ 完成: $OUT ($(du -h "$OUT" | cut -f1))"

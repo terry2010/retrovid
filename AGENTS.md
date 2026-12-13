@@ -51,6 +51,12 @@ open target/release/RetroVid.app # 实机验证打包品
 - 枚举/机器标签（Input3DFormat/SubtitleMode/BinSource）的 canonical 是英文，显示层经 `tr()` 翻译——不要直接改枚举 label 的中文
 - 测试固定 `settings.language = "en"` 保证跨机器确定性
 
+## 用户验证纪律（硬性）
+
+**任何需要用户手动验证的改动完成后，必须先本地编译打包最新版**：
+`bash scripts/package_macos.sh` 生成 `target/release/RetroVid.app`——用户只测这个路径的包。
+提醒用户 ⌘Q 完全退出旧实例再重开（egui 进程不退出会跑到旧二进制）。
+
 ## 永远不要
 
 - **使用 subagent**——账户并发上限为 1，超过会导致账户禁用 1 小时（用户硬性纪律）

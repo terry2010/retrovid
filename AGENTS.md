@@ -64,7 +64,7 @@ open target/release/RetroVid.app # 实机验证打包品
 
 - macos-latest（arm64）：**全套测试门禁**+dmg——开发主机平台，测试最完整
 - windows-latest：构建+zip（gyan ffmpeg）；linux ubuntu-latest：构建+tar.gz（martin-riedl ffmpeg）
-- **release notes = tag annotation**——`git tag -a vX.Y.Z -F notes.md`（三语纪律不变），CI 提取作 release 正文
+- **release notes = 入库文件 `release-notes/vX.Y.Z.md`**（三语纪律——入库可考可审）。tag annotation 作为退化fallback（v0.9.19 实证 checkout 后 tag object 传递不可靠）
 - ffmpeg 不进 git——CI 用 `scripts/fetch_ffmpeg*.sh` 现场下载，**libass 验证门缺失即构建失败**
 - 汇总 job 用 `gh release create --notes-file`，重跑自动 `upload --clobber` 覆盖资产
 

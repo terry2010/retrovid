@@ -93,9 +93,16 @@ jobs:
         run: |
           set -euo pipefail
           ls -la dist/*/ || true
-          # tag annotation 作 release notes（三语）——无 annotation 则退化默认
-          git tag -l --format='%(contents)' "$TAG" > notes.md || echo "RetroVid $TAG" > notes.md
-          [ -s notes.md ] || echo "RetroVid $TAG" > notes.md
+          # release notes 优先读入库文件 release-notes/<tag>.md（三语纪律——
+          # 入库可考可审，不依赖 tag annotation 的 object 传递玄学——
+          # v0.9.19 实证 checkout 后 %(contents) 拿到的是 commit message）。
+          # 退化链：入库文件 → tag annotation → 默认一行
+          if [ -f "release-notes/$TAG.md" ]; then
+            cp "release-notes/$TAG.md" notes.md
+          else
+            git tag -l --format='%(contents)' "$TAG" > notes.md 2>/dev/null || true
+            [ -s notes.md ] || echo "RetroVid $TAG" > notes.md
+          fi
           files=$(find dist -type f \( -name '*.dmg' -o -name '*.zip' -o -name '*.tar.gz' \))
           echo "assets: $files"
           if gh release view "$TAG" >/dev/null 2>&1; then

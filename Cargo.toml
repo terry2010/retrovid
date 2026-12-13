@@ -32,6 +32,7 @@ tower = "0.5"
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+wgpu = "30.0"
 
 [dev-dependencies]
 egui_kittest = "0.38.0"

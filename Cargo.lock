@@ -3394,6 +3394,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "wgpu",
 ]
 
 [[package]]

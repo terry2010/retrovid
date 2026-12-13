@@ -309,6 +309,81 @@ mod tests {
         assert!(src.matches("lru_evict()").count() >= 2, "启动扫描+循环驱动两处接线，实得不足");
     }
 
+    /// fmt_ip——v6 必须方括号包裹（URL 嵌入合法性），v4 原样
+    #[test]
+    fn fmt_ip_v4_plain_v6_bracketed() {
+        assert_eq!(fmt_ip("1.2.3.4".parse().unwrap()), "1.2.3.4");
+        assert_eq!(fmt_ip("::1".parse().unwrap()), "[::1]");
+    }
+
+    /// infer_playback 推断逻辑（v1.0.1 覆盖率攻坚）——按客户端归并最新、
+    /// 位置描述格式、Index/Diag 非播放事件排除、新记录优先
+    #[test]
+    fn infer_playback_aggregates_by_client() {
+        let shared = std::sync::Arc::new(Shared {
+            status: RwLock::new(ServerStatus::default()),
+            library: RwLock::new(Vec::new()),
+            access: Mutex::new(VecDeque::new()),
+            transcoder: transcode::TranscodeManager::new(),
+            ffmpeg: std::path::PathBuf::from("/ff"),
+            ffprobe: std::path::PathBuf::from("/fp"),
+            probe_cache: Mutex::new(std::collections::HashMap::new()),
+        });
+        let dev = device::DeviceKind::N3ds;
+        let push = |client: &str, kind: AccessKind| {
+            shared.access.lock().unwrap().push_back(Access {
+                ts: std::time::Instant::now(),
+                client: client.into(),
+                device: dev,
+                kind,
+            });
+        };
+        // 客户端A：先 playlist 后 seg——seg 更新必须赢（位置推断）
+        push("A", AccessKind::HlsPlaylist { item: 1 });
+        push("A", AccessKind::HlsSegment { item: 1, seq: 15 });
+        // 客户端B：渐进播放有 total——百分比描述
+        push("B", AccessKind::Progressive { item: 2, offset: 500, total: 1000 });
+        // Index/Diag 不产生播放条目
+        push("C", AccessKind::Index);
+        push("C", AccessKind::Diag("beacon".into()));
+        let infos = infer_playback(&shared);
+        let a = infos.iter().find(|i| i.client == "A").expect("A 必须有播放态");
+        assert_eq!(a.item, 1);
+        assert_eq!(a.position_desc, "1:00", "seq15×4s=60s=1:00: {}", a.position_desc);
+        let b = infos.iter().find(|i| i.client == "B").expect("B");
+        assert_eq!(b.position_desc, "50%", "字节比百分比: {}", b.position_desc);
+        assert!(infos.iter().all(|i| i.client != "C"), "Index/Diag 不是播放");
+        // total=0 的渐进——"..."占位
+        push("D", AccessKind::Progressive { item: 3, offset: 10, total: 0 });
+        let infos2 = infer_playback(&shared);
+        let d = infos2.iter().find(|i| i.client == "D").expect("D");
+        assert_eq!(d.position_desc, "...");
+    }
+
+    /// 访问环 500 条封顶——push_access 环形驱逐（内存有界性锁定）
+    #[test]
+    fn access_ring_capped_at_500() {
+        let shared = std::sync::Arc::new(Shared {
+            status: RwLock::new(ServerStatus::default()),
+            library: RwLock::new(Vec::new()),
+            access: Mutex::new(VecDeque::new()),
+            transcoder: transcode::TranscodeManager::new(),
+            ffmpeg: std::path::PathBuf::from("/ff"),
+            ffprobe: std::path::PathBuf::from("/fp"),
+            probe_cache: Mutex::new(std::collections::HashMap::new()),
+        });
+        for i in 0..520u32 {
+            log_access(&shared, Access {
+                ts: std::time::Instant::now(),
+                client: "X".into(),
+                device: device::DeviceKind::N3ds,
+                kind: AccessKind::HlsSegment { item: 1, seq: i },
+            });
+        }
+        let log = shared.access.lock().unwrap();
+        assert_eq!(log.len(), 500, "环必须封顶 500: {}", log.len());
+    }
+
     #[test]
     fn status_url_format() {
         let st = ServerStatus {

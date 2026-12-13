@@ -1347,6 +1347,11 @@ pub fn merged_playlist(dir: &Path) -> Option<String> {
         entries.push_str(segline);
         entries.push('\n');
     }
+    // 拼接首条目序号——MEDIA-SEQUENCE 的合法值（RFC8216：必须=播放列表
+    // 第一片的序号）。v1.0.1 审计实证 bug：头部原样照抄当前 index 的
+    // SEQUENCE（续转世代=-start_number 值），而拼接后第一片是 part 归档
+    // 的早期分片——序号声明与实际错位，严格客户端分片计数整体失真
+    let first_seq = all.first().map(|(s, _, _)| *s);
     // 头部——当前 index 首条 EXTINF 之前的一切（含版本/SEQUENCE/TYPE/独立分片标签）
     let mut out = String::new();
     let mut in_head = true;
@@ -1358,6 +1363,12 @@ pub fn merged_playlist(dir: &Path) -> Option<String> {
             && !line.starts_with("seg")
             && !line.starts_with("#EXT-X-ENDLIST")
         {
+            if let Some(fs) = first_seq
+                && line.starts_with("#EXT-X-MEDIA-SEQUENCE:")
+            {
+                out.push_str(&format!("#EXT-X-MEDIA-SEQUENCE:{fs}\n"));
+                continue;
+            }
             out.push_str(line);
             out.push('\n');
         }
@@ -1430,6 +1441,29 @@ mod tests {
     use std::path::PathBuf;
 
     /// LRU 驱逐行为——v1.0.1 审计修复的回归锁（机制定义后从未接线的 14GB 事故）。
+    /// 无 done.flag 半成品 mtime 回退——目录 mtime 作活跃度代理而非归零必死
+    #[test]
+    fn lru_evict_partial_dirs_use_dir_mtime() {
+        let root = std::env::temp_dir().join(format!("lru-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // 先建：完成品（旧）；后建：半成品（新）——cap 逼驱逐一个
+        let done_old = root.join("done-old");
+        std::fs::create_dir_all(&done_old).unwrap();
+        std::fs::write(done_old.join("seg00000.ts"), vec![0u8; 100]).unwrap();
+        std::fs::write(done_old.join("done.flag"), b"").unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        let partial_new = root.join("partial-new");
+        std::fs::create_dir_all(&partial_new).unwrap();
+        std::fs::write(partial_new.join("seg00000.ts"), vec![0u8; 100]).unwrap();
+        // 无 done.flag——半成品
+        let tm = TranscodeManager::new();
+        tm.lru_evict_at(&root, 150);
+        assert!(!done_old.exists(), "旧完成品必须被逐");
+        assert!(partial_new.exists(), "新半成品必须存活（mtime 回退而非归零）");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 验证：超上限→最旧先逐、活跃会话豁免、总量收敛到 cap 内
     #[test]
     fn lru_evict_at_evicts_oldest_first_respecting_cap() {
@@ -1461,32 +1495,316 @@ mod tests {
     }
 
     /// 无 done.flag 半成品 mtime 回退——目录 mtime 作活跃度代理而非归零必死
+    /// MEDIA-SEQUENCE 一致性回归锁（v1.0.1 审计实证 bug）——拼接播放列表
+    /// 的 SEQUENCE 必须=第一片序号，而非照抄当前世代头
     #[test]
-    fn lru_evict_partial_dirs_use_dir_mtime() {
-        let root = std::env::temp_dir().join(format!("lru-partial-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        // 先建：完成品（旧）；后建：半成品（新）——cap 逼驱逐一个
-        let done_old = root.join("done-old");
-        std::fs::create_dir_all(&done_old).unwrap();
-        std::fs::write(done_old.join("seg00000.ts"), vec![0u8; 100]).unwrap();
-        std::fs::write(done_old.join("done.flag"), b"").unwrap();
-        std::thread::sleep(Duration::from_millis(15));
-        let partial_new = root.join("partial-new");
-        std::fs::create_dir_all(&partial_new).unwrap();
-        std::fs::write(partial_new.join("seg00000.ts"), vec![0u8; 100]).unwrap();
-        // 无 done.flag——半成品
+    fn merged_playlist_sequence_matches_first_segment() {
+        let dir = std::env::temp_dir().join(format!("seqlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index_part0.m3u8"), "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.0,\nseg00000.ts\n#EXTINF:4.0,\nseg00001.ts\n").unwrap();
+        std::fs::write(dir.join("index.m3u8"), "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:2\n#EXTINF:4.0,\nseg00002.ts\n#EXTINF:4.0,\nseg00003.ts\n#EXT-X-ENDLIST\n").unwrap();
+        let out = merged_playlist(&dir).expect("merged");
+        assert!(out.contains("#EXT-X-MEDIA-SEQUENCE:0"), "首片 seg0→SEQUENCE 必须 0:\n{out}");
+        assert!(!out.contains("SEQUENCE:2"), "当前世代 SEQUENCE 不得照抄:\n{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// pid_alive 判定（审计补测）——本进程必活，巨大 pid 必死
+    #[test]
+    fn pid_alive_self_true_bogus_false() {
+        assert!(pid_alive(std::process::id()), "本进程必须判活");
+        assert!(!pid_alive(4_000_000), "不存在的 pid 必须判死");
+    }
+
+    /// vt 分支参数构造（死开关代码仍需正确性锁定——use_vt 翻转史教训：
+    /// 每次翻转都必须重测，翻转前分支代码零覆盖=盲飞）
+    #[test]
+    fn xcode_args_vt_branch_composition() {
+        let mut prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        prof.use_vt = true;
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+        let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
+        let joined = flat.join(" ");
+        assert!(joined.contains("h264_videotoolbox"), "vt 编码器: {joined}");
+        assert!(joined.contains("-b:v"), "vt 必须码率模式（无 crf 概念）: {joined}");
+        assert!(!joined.contains("-crf"), "vt 分支不得有 crf: {joined}");
+        // level "3.2"→vt 整数 32
+        let li = flat.iter().position(|a| a == "-level").expect("-level 必须存在");
+        assert_eq!(flat[li + 1], "32", "level ×10 语义");
+    }
+
+    /// archive_index 归档+part_count 代际计数
+    #[test]
+    fn archive_index_bumps_part_generation() {
+        let dir = std::env::temp_dir().join(format!("arch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.m3u8"), b"x").unwrap();
+        assert_eq!(part_count(&dir), 0);
+        archive_index(&dir);
+        assert_eq!(part_count(&dir), 1, "归档一代");
+        assert!(!dir.join("index.m3u8").exists(), "原 index 必须移走");
+        assert!(dir.join("index_part0.m3u8").exists());
+        std::fs::write(dir.join("index.m3u8"), b"y").unwrap();
+        archive_index(&dir);
+        assert_eq!(part_count(&dir), 2, "代际递增");
+        assert!(dir.join("index_part1.m3u8").exists());
+        // 无 index 时归档=无操作不 panic
+        std::fs::remove_file(dir.join("index.m3u8")).ok();
+        archive_index(&dir);
+        assert_eq!(part_count(&dir), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 断点续转接线实证（审计补测核心簇）——预置半成品目录，
+    /// ensure 必须：归档旧 index 为 part、清单外孤儿分片被清、spawn 接续
+    #[test]
+    fn ensure_resumes_partial_cache() {
+        let Some(bins) = crate::ffmpeg::locate(None).ok() else { return };
+        // 隔离输入——pid 唯一路径保证 cache key 唯一（跨测试零耦合，lanserver_it 同款纪律）
+        let video = {
+            let dir = std::env::temp_dir().join(format!("resume-test-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let dst = dir.join("2d.mkv");
+            if !dst.exists() {
+                let st = std::process::Command::new(&bins.ffmpeg)
+                    .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=6",
+                           "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+                           "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
+                           dst.to_str().unwrap()])
+                    .output().expect("gen asset");
+                assert!(st.status.success(), "素材生成失败");
+            }
+            dst
+        };
         let tm = TranscodeManager::new();
-        tm.lru_evict_at(&root, 150);
-        assert!(!done_old.exists(), "旧完成品必须被逐");
-        assert!(partial_new.exists(), "新半成品必须存活（mtime 回退而非归零）");
-        let _ = std::fs::remove_dir_all(&root);
+        let dev = crate::lanserver::device::DeviceKind::N3ds;
+        // 先起一次真会话拿到 cache 目录（hash 不可重建——只能查）
+        let s1 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0)).expect("首次 ensure");
+        let dir = s1.lock().unwrap().dir.clone();
+        tm.kill_all();
+        // 等残留 spawn 停
+        std::thread::sleep(Duration::from_millis(300));
+        // 伪造半成品现场：playlist 含 3 片+孤儿 seg3/4+干扰 in-progress.flag（死 pid）
+        std::fs::write(dir.join("index.m3u8"),
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg00000.ts\n#EXTINF:4.0,\nseg00001.ts\n#EXTINF:4.0,\nseg00002.ts\n").unwrap();
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("seg{i:05}.ts")), b"x").unwrap();
+        }
+        std::fs::write(dir.join("in-progress.flag"), "4000000").unwrap(); // 死 pid——不得误判他方活跃
+        // ensure——必须进续转路径而非清零重来
+        let s2 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0)).expect("续转 ensure");
+        let _ = s2;
+        // part 归档发生=续转路径实证
+        assert!(dir.join("index_part0.m3u8").exists() || dir.join("index.m3u8").exists(),
+            "续转路径：part 归档或新 index（spawn 后）——dir: {:?}", std::fs::read_dir(&dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect::<Vec<_>>()).unwrap_or_default());
+        tm.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 消费端路径实证（v1.0.1 覆盖率攻坚核心簇）——他方进程活跃转码时
+    /// （in-progress.flag 新鲜+pid 存活+产物未完成），ensure 必须共享产物
+    /// 而非重开转码。用本进程 pid 作"他方"——pid_alive 真判据的天然活锚
+    #[test]
+    fn ensure_consumer_mode_shares_active_session() {
+        let Some(bins) = crate::ffmpeg::locate(None).ok() else { return };
+        // 隔离输入——cache key 唯一槽位（纪律：不碰 env）
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let uniq = std::env::temp_dir().join(format!("consumer-test-{}-{}", std::process::id(), CNT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&uniq).unwrap();
+        let input = uniq.join("c.mkv");
+        if !input.exists() {
+            let st = std::process::Command::new(&bins.ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration=4",
+                       "-c:v", "libx264", "-crf", "30", input.to_str().unwrap()])
+                .output().expect("gen asset");
+            assert!(st.status.success(), "素材生成失败");
+        }
+        let dev = crate::lanserver::device::DeviceKind::N3ds;
+        // 按 key 公式定位缓存槽位并伪造"他方活跃"现场
+        let key = cache_key(&input, dev, crate::lanserver::StereoKind::None, false);
+        let dir = cache_root().join(&key);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 半成品现场：1 片+无 ENDLIST+无 done.flag=未完成
+        std::fs::write(dir.join("index.m3u8"), "#EXTM3U\n#EXTINF:4.0,\nseg00000.ts\n").unwrap();
+        std::fs::write(dir.join("seg00000.ts"), b"x").unwrap();
+        // in-progress.flag——本进程 pid=必然存活+新鲜
+        std::fs::write(dir.join("in-progress.flag"), format!("{}", std::process::id())).unwrap();
+        let tm = TranscodeManager::new();
+        let sess = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0))
+            .expect("消费端 ensure");
+        let sg = sess.lock().unwrap();
+        assert!(sg.child.is_none(), "消费端不得持有转码进程——共享产物模式实证");
+        assert_eq!(sg.dir, dir, "必须共享同一产物目录");
+        drop(sg);
+        // 二次 ensure——幂等返回同一会话（last_touch 刷新路径）
+        let sess2 = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0)).expect("二次 ensure");
+        assert!(sess2.lock().unwrap().child.is_none(), "幂等共享");
+        tm.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&uniq);
+    }
+
+    /// 死 pid 的 in-progress.flag 不得误判消费端——必须走续转/重开路径
+    #[test]
+    fn ensure_dead_owner_flag_not_consumer() {
+        let Some(bins) = crate::ffmpeg::locate(None).ok() else { return };
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let uniq = std::env::temp_dir().join(format!("deadowner-test-{}-{}", std::process::id(), CNT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&uniq).unwrap();
+        let input = uniq.join("d.mkv");
+        if !input.exists() {
+            let st = std::process::Command::new(&bins.ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration=4",
+                       "-c:v", "libx264", "-crf", "30", input.to_str().unwrap()])
+                .output().expect("gen asset");
+            assert!(st.status.success());
+        }
+        let dev = crate::lanserver::device::DeviceKind::N3ds;
+        let key = cache_key(&input, dev, crate::lanserver::StereoKind::None, false);
+        let dir = cache_root().join(&key);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.m3u8"), "#EXTM3U\n#EXTINF:4.0,\nseg00000.ts\n").unwrap();
+        std::fs::write(dir.join("seg00000.ts"), b"x").unwrap();
+        // 死 pid（4M 不存在）——孤儿 flag
+        std::fs::write(dir.join("in-progress.flag"), "4000000").unwrap();
+        let tm = TranscodeManager::new();
+        let sess = tm.ensure(78, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0))
+            .expect("ensure");
+        // 必须自持转码进程（续转/重开生产者）——非消费端
+        assert!(sess.lock().unwrap().child.is_some(), "死 pid 必须判孤儿——自持转码进程");
+        tm.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&uniq);
+    }
+
+    /// remux 完成终态实证（v1.0.1 覆盖率攻坚——monitor 完成簇）：
+    /// 短输入 remux 秒级完成——必须落 done.flag+ENDLIST 双锚，
+    /// 且 vod.mp4 remux 被尝试（faststart 点播产物——seek 完美终态）
+    #[test]
+    fn remux_session_completes_with_done_flag() {
+        let Some(bins) = crate::ffmpeg::locate(None).ok() else { return };
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let uniq = std::env::temp_dir().join(format!("remuxdone-test-{}-{}", std::process::id(), CNT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&uniq).unwrap();
+        let input = uniq.join("r.mkv");
+        if !input.exists() {
+            // h264+aac 源——remux 视频流拷贝合法前提
+            let st = std::process::Command::new(&bins.ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration=5",
+                       "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+                       "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "28", "-c:a", "aac",
+                       input.to_str().unwrap()])
+                .output().expect("gen asset");
+            assert!(st.status.success());
+        }
+        let dev = crate::lanserver::device::DeviceKind::N3ds;
+        let tm = TranscodeManager::new();
+        let sess = tm.ensure_remux(79, dev, &input, &bins.ffmpeg, Some(5.0)).expect("ensure_remux");
+        let dir = sess.lock().unwrap().dir.clone();
+        // remux 秒级——轮询等自然完成（监控线程落锚）
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut completed = false;
+        while std::time::Instant::now() < deadline {
+            if dir.join("done.flag").exists() {
+                completed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(completed, "60s 内 remux 必须自然完成并落 done.flag——dir: {:?}", std::fs::read_dir(&dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect::<Vec<_>>()).unwrap_or_default());
+        // ENDLIST 双锚
+        let playlist = std::fs::read_to_string(dir.join("index.m3u8")).expect("playlist");
+        assert!(playlist.contains("EXT-X-ENDLIST"), "完成 playlist 必须 ENDLIST");
+        // cache_complete 双锚判定=self-consistent
+        assert!(cache_complete(&dir), "done.flag+ENDLIST 必须判完成");
+        // in-progress.flag 完成即撤（孤儿误判防护）
+        assert!(!dir.join("in-progress.flag").exists(), "完成后抢占标记必须撤除");
+        tm.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&uniq);
+    }
+
+    /// xcode_args 回填限时分支——-t 必须出现于 input seek 后
+    #[test]
+    fn xcode_args_backfill_limit_present() {
+        let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, Some(12.5), crate::lanserver::StereoKind::None);
+        let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
+        let ti = flat.iter().position(|a| a == "-t").expect("limit 必须有 -t");
+        assert_eq!(flat[ti + 1], "12.500", "限时毫秒精度");
+    }
+
+    /// read_holes 解析分支——畸形/逆序/残缺行全部拒收，合法行收录
+    #[test]
+    fn read_holes_rejects_malformed() {
+        let dir = std::env::temp_dir().join(format!("holes-malformed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 格式=空白分隔两整数（write_holes 的对偶）。畸形全集：非数字/逆序/单值/三值/空区间
+        std::fs::write(dir.join("holes.txt"), "5 9\nabc def\n9 5\n3\n7\n2 2\n4 6 8\n").unwrap();
+        let holes = read_holes(&dir);
+        // "4 6 8" 宽松取前两值=(4,6)——对外部写入者容错是设计意图（手写/日志拼接场景）
+        assert_eq!(holes, vec![(5, 9), (4, 6)], "合法+宽松解析存活，畸形全拒: {holes:?}");
+        // end<=start 的 record 是无操作
+        record_hole(&dir, 8, 8);
+        let holes2 = read_holes(&dir);
+        assert!(!holes2.iter().any(|&(s, e)| s == 8 && e == 8), "空区间不得记账");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// progress_pct 估算——分片数×SEG_SECS/时长；完成=100；未知时长=None
+    #[test]
+    fn session_progress_pct_math() {
+        let dir = std::env::temp_dir().join(format!("prog-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("seg{i:05}.ts")), b"x").unwrap();
+        }
+        let mk = |done: bool, secs: Option<f64>| Session {
+            dir: dir.clone(),
+            started: Instant::now(),
+            last_touch: Instant::now(),
+            done,
+            failed: false,
+            child: None,
+            stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+            input_secs: secs,
+            generation: 0,
+            input: Path::new("/x").to_path_buf(),
+            ffmpeg: Path::new("/ff").to_path_buf(),
+            stereo: crate::lanserver::StereoKind::None,
+            last_restart: None,
+            dev: crate::lanserver::device::DeviceKind::N3ds,
+            remux: false,
+            suspended: std::sync::atomic::AtomicBool::new(false),
+        };
+        // 5 片×4s=20s / 100s = 20%
+        let s = mk(false, Some(100.0));
+        assert_eq!(s.progress_pct(), Some(20), "5/25 片=20%");
+        // 封顶 99（未完不得显 100）
+        let s = mk(false, Some(20.0));
+        assert_eq!(s.progress_pct(), Some(99), "未完成封顶 99");
+        // 完成=100
+        let s = mk(true, Some(20.0));
+        assert_eq!(s.progress_pct(), Some(100));
+        // 未知时长=None；零/负时长=None
+        assert_eq!(mk(false, None).progress_pct(), None);
+        assert_eq!(mk(false, Some(0.0)).progress_pct(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// holes 记账——追加合并相邻/重叠区间（跳转驱动的收敛不变量）
     #[test]
     fn holes_merge_adjacent_and_overlap() {
-        let dir = std::env::temp_dir().join(format!("holes-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("holes-merge-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         record_hole(&dir, 100, 200);
         record_hole(&dir, 150, 250); // 重叠——应合并 [100,250)

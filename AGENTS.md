@@ -36,7 +36,7 @@ open target/release/RetroVid.app # 实机验证打包品
 
 ## 测试基建要点
 
-- **egui_kittest**：`Harness::builder().allow_missing_glyphs().with_accessibility_check(false)`；ComboBox 选中文字不作为节点 label 暴露；`get_all_by_label_contains` 无匹配会 panic，断言不存在用 `query_all_*`；点击要点 role=Button 的节点（文本节点点击无效）；弹窗状态必须在闭包外持久（每帧重建会丢）。
+- **egui_kittest**：`Harness::builder().allow_missing_glyphs().with_accessibility_check(false)`；ComboBox 选中文字不作为节点 label 暴露；`get_all_by_label_contains` 无匹配会 panic，断言不存在用 `query_all_*`；点击要点 role=Button 的节点（文本节点点击无效）；弹窗状态必须在闭包外持久（每帧重建会丢）。**静态文本在 accesskit 走 value() 通道而非 label()**（label 全空实证——v1.0.1 DEMO 徽章回归锁）；几何断言用节点 bounds 的 x/y 区间不相交，比文本匹配更抗脆
 - **e2e 资产**：`/tmp/retrovid-e2e-assets/` 一次性合成（gen_once 见文件存在即跳过——坏资产要手动删）。
 - **预览管线**：视频管道 sync_channel 背压保同步，send 必须 stop-aware 否则 shutdown 死锁。
 - **settings 测试**：用 `load_from/save_to` 路径参数化版本——不要改 HOME env（并行测试竞争）。
@@ -67,6 +67,8 @@ open target/release/RetroVid.app # 实机验证打包品
 提醒用户 ⌘Q 完全退出旧实例再重开（egui 进程不退出会跑到旧二进制）。
 
 ## 永远不要
+
+- **python 锚点字符串编辑大文件后不审计函数清单**——v1.0.1 实证事故：探针删除逻辑锚点误算，把 5819694 已提交的 `lru_evict_partial_dirs_use_dir_mtime` 测试整块吞掉，diff 抽查才发现。**批量 python 编辑后必须做函数级对账**：`git show HEAD:file | grep -oE "fn \w+" | sort` vs 当前——丢失为零才准提交
 
 - **使用 subagent**——账户并发上限为 1，超过会导致账户禁用 1 小时（用户硬性纪律）
 - **实现入库即预转/后台自动转码**——用户明确禁止（硬性禁令）：转码只能由显式用户动作触发（3DS 点击播放/拖入转换队列），任何"丢进来就自动转"的设计都不行
@@ -105,6 +107,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **HLS 转码产物持久缓存在 `~/Library/Caches/retrovid-hls/`**——key=输入路径 canonical+size+mtime+设备+stereo+remux 的 hash。**改任何影响输出的参数必须 bump cache_key 里的版本号字符串**（当前 "v4"），否则旧缓存错配。
 - **完成品证据=done.flag+ENDLIST 双条件**；in-progress.flag 是抢占协议（mtime<120s=他方活跃）。
 - **观看门控（v0.9.15 用户裁决，推翻 v0.9.2"转码一旦开始不杀"铁律）**：用户原话"硬盘空间宝贵，不要偷偷占用，实时转码就够用了。用户想转换的话，让他去主界面转换"。规则：**观看才转，不看就停**——无观看活动的转码 SIGSTOP 挂起（零 CPU 零写盘进度不丢），挂起永不自动恢复，唯一唤醒通道是被再次观看（touch 即醒）；app 退出 kill_all 兜底。**严禁恢复任何形式的"空闲资产建设/睡前挂机转完"设计**——完整转换是主界面转换队列的职责，串流链不做
+- **merged_playlist 的 MEDIA-SEQUENCE 必须重写为首条目序号**——照抄当前世代头=续转场景序号声明与实际错位（RFC8216 违规，v1.0.1 审计实证修复，回归锁 `merged_playlist_sequence_matches_first_segment`）
 - **绝对不要"按规则重建"会话目录路径**——hash 不可重建，只能 `transcoder.dir_of()` 查询（分片 404 事故的教训）。
 - **VideoToolbox 的 level 全集是 1.3/3.0/3.1/3.2/4.x/5.x——没有 1.x/2.x**（Invalid argument）。PSP 必须留在 libx264。
 - ~~vt 编码尊重 force_key_frames~~ **v0.9.11 起 vt 编码器全平台退役，统一 libx264**：实测 CPU 真凶是 1080p 软解+缩放而非编码（换 vt 编码 CPU 仍 700%）；`-hwaccel videotoolbox` 解码卸载后 x264≈130% CPU 与 vt 全硬管线打平，而 **frame-packing SEI 只有 x264 能写**（h264_metadata bsf 不支持，vt 无此能力）——该 SEI 是 3DS 浏览器自动切换 3D 的唯一码流级开关（任天堂官方文档+社区实证+本地比特级扫描 payload type 45 三链互证）。vt 代码保留作死开关（use_vt 全 false）防未来翻转。use_vt 翻转历史教训：每次翻转都必须重测 CPU/速度/分片精度三指标

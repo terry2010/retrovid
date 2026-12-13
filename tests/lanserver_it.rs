@@ -43,7 +43,8 @@ fn http_get_range(port: u16, path: &str, range: &str) -> (u16, String, Vec<u8>) 
 fn start_with_items(items: Vec<ServeItem>) -> Option<(LanServer, u16)> {
     let (ff, fp) = bins()?;
     let srv = LanServer::start(ff, fp, 0);
-    for _ in 0..30 {
+    // v1.0.1 加固：3s→10s——llvm-cov 仪表化全套并行下线程饥饿实证超 3s
+    for _ in 0..100 {
         let st = srv.shared.status.read().unwrap();
         if st.running {
             break;
@@ -54,7 +55,7 @@ fn start_with_items(items: Vec<ServeItem>) -> Option<(LanServer, u16)> {
     let st = srv.shared.status.read().unwrap();
     // 服务器启动失败必须显形——静默 None 会让路由 panic 类 bug 全部"假通过"
     // （v0.8.2 教训：axum 段内参数 panic 导致 6 个测试虚假全绿）
-    assert!(st.running, "LAN 服务器启动失败——检查线程 panic/端口绑定");
+    assert!(st.running, "LAN 服务器启动失败——检查线程 panic/端口绑定: error={:?}", st.error);
     let port = st.port;
     drop(st);
     *srv.shared.library.write().unwrap() = items;

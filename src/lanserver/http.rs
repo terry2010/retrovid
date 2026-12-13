@@ -742,10 +742,12 @@ pub(crate) fn sub_label(path: &std::path::Path) -> (String, &'static str) {
     // 中文直写直接命中（简体/繁体/简繁/国语/中字等）
     let zh_direct: &[(&str, &str, &'static str)] = &[
         ("简体", "简体中文", "zh-Hans"), ("简中", "简体中文", "zh-Hans"), ("简", "简体中文", "zh-Hans"),
+        ("簡體", "简体中文", "zh-Hans"), ("簡中", "简体中文", "zh-Hans"), ("簡", "简体中文", "zh-Hans"),
         ("繁体", "繁體中文", "zh-Hant"), ("繁中", "繁體中文", "zh-Hant"), ("繁", "繁體中文", "zh-Hant"),
-        ("中文", "中文", "zh"), ("中字", "中文", "zh"), ("国语", "中文", "zh"),
-        ("英语", "English", "en"), ("英文", "English", "en"), ("英", "English", "en"),
-        ("日语", "日本語", "ja"), ("日文", "日本語", "ja"), ("日", "日本語", "ja"),
+        ("繁體", "繁體中文", "zh-Hant"),
+        ("中文", "中文", "zh"), ("中字", "中文", "zh"), ("国语", "中文", "zh"), ("國語", "中文", "zh"),
+        ("英语", "English", "en"), ("英文", "English", "en"), ("英", "English", "en"), ("英語", "English", "en"),
+        ("日语", "日本語", "ja"), ("日文", "日本語", "ja"), ("日", "日本語", "ja"), ("日語", "日本語", "ja"), ("日本語", "日本語", "ja"),
     ];
     // 组合标记拆分——chs&eng/简&英/cht+eng 形态
     for sep in ["&", "+", "_"] {
@@ -970,6 +972,25 @@ mod tests {
         let (l, s) = super::sub_label(Path::new("/v/Movie.director-cut.srt"));
         assert_eq!(s, "und");
         assert!(!l.is_empty(), "任何情况 label 非空——3DS 菜单不再清一色 Subtitles");
+    }
+
+    /// sub_label 组合标记深分支（v1.0.1 覆盖率攻坚）——中文直写组合、
+    /// 已知+未知混合、分隔符变体
+    #[test]
+    fn sub_label_combo_deep_branches() {
+        use std::path::Path;
+        // 中文直写组合——zh_direct 内环必须命中且首语言取中文
+        let (l, s) = super::sub_label(Path::new("/v/Movie.简体&eng.srt"));
+        assert!(l.contains("简体中文"), "中文组合段: {l}");
+        assert!(l.contains("English"), "英文段并存: {l}");
+        assert_eq!(s, "zh-Hans", "首语言取中文");
+        // 已知+未知混合——未知段原文保留（用户命名最亲切原则）
+        let (l, _) = super::sub_label(Path::new("/v/Movie.chs&director.srt"));
+        assert!(l.contains("简体中文"), "已知段: {l}");
+        assert!(l.contains("director"), "未知段原文保留: {l}");
+        // 中文直写单独命中——zh_direct 外环
+        let (l, s) = super::sub_label(Path::new("/v/Movie.繁體.srt"));
+        assert_eq!((l.as_str(), s), ("繁體中文", "zh-Hant"));
     }
 
     #[test]

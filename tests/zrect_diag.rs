@@ -99,3 +99,49 @@ fn detail_action_row_not_clipped() {
     assert!(primary.1.x0 > remove.1.x1, "主角 x0={:.1} 与 Remove x1={:.1} 重叠", primary.1.x0, remove.1.x1);
     assert!(primary.1.x0 > open.1.x1, "主角 x0={:.1} 与 Open x1={:.1} 重叠", primary.1.x0, open.1.x1);
 }
+
+/// DEMO 徽章不重叠回归锁（v0.9.21 用户实证事故——徽章与 preset 下拉
+/// 第一行撞车被压。修复=挪第二行结构性避让。锁：徽章与下拉必须分行）
+#[test]
+fn demo_badge_on_separate_row_from_combo() {
+    let mut app = mk_app();
+    // 排队态+DEMO 标记——事故现场复现条件
+    if let Some(j) = app.queue.jobs.get_mut(0) {
+        j.demo_secs = Some(10);
+    }
+    let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::queue_panel::show(ui, app);
+        },
+        app,
+    );
+    harness.run_steps(3);
+    // dump 全部带 bounds 节点——探明暴露结构
+    let nodes: Vec<(String, egui::accesskit::Rect, String)> = harness.query_all_by_role(egui::accesskit::Role::Unknown).chain(harness.query_all_by_role(egui::accesskit::Role::Label)).chain(harness.query_all_by_role(egui::accesskit::Role::ComboBox)).filter_map(|n| {
+        let d = n.accesskit_node().data();
+        // 静态文本在 egui 0.38 accesskit 走 value 通道（label 全空实证）
+        let text = d.label().map(|s| s.to_string()).filter(|s| !s.is_empty())
+            .or_else(|| d.value().map(|s| s.to_string()))
+            .unwrap_or_default();
+        d.bounds().map(|b| (text, b, format!("{:?}", d.role())))
+    }).collect();
+    eprintln!("NODES:");
+    for (l, r, role) in &nodes {
+        eprintln!("  {role:?} '{}' x0={:.1} x1={:.1} y0={:.1} y1={:.1}", l.chars().take(30).collect::<String>(), r.x0, r.x1, r.y0, r.y1);
+    }
+    let demo = nodes.iter().find(|(l, _, _)| l == "DEMO");
+    let Some((_, dr, _)) = demo else {
+        panic!("DEMO 徽章节点必须暴露");
+    };
+    // 预设下拉——ComboBox 在 accesskit 的角色
+    let combo = nodes.iter().find(|(_, _, role)| role.to_lowercase().contains("combo"));
+    let (_, cr, _) = combo.unwrap_or_else(|| panic!("预设下拉节点必须暴露"));
+    // 核心断言①抗重叠：徽章右缘必须远在下拉左缘之左（事故=徽章深入下拉区）
+    assert!(dr.x1 < cr.x0, "DEMO 徽章 x1={:.1} 侵入下拉 x0={:.1}——重叠事故回潮", dr.x1, cr.x0);
+    // ②结构锁定：徽章必须在文件名行之下（第二行——修复的设计形态）
+    let filename = nodes.iter().find(|(l, _, _)| l.contains("demo.hsbs"));
+    if let Some((_, fr, _)) = filename {
+        assert!(dr.y0 >= fr.y1 - 1.0, "DEMO 徽章 y0={:.1} 必须在文件名行 y1={:.1} 之下（第二行设计）", dr.y0, fr.y1);
+    }
+    eprintln!("DEMO 徽章 x1={:.1} vs 下拉 x0={:.1}——净隙 {:.1}px", dr.x1, cr.x0, cr.x0 - dr.x1);
+}

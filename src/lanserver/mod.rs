@@ -252,7 +252,7 @@ pub fn infer_playback(shared: &Shared) -> Vec<PlaybackInfo> {
                 if *total > 0 {
                     (*item, format!("{}%", offset * 100 / total))
                 } else {
-                    (*item, "…".into())
+                    (*item, "...".into())
                 }
             }
             AccessKind::HlsPlaylist { item } => (*item, "0:00".into()),

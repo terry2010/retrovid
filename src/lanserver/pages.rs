@@ -76,9 +76,15 @@ pub fn index(dev: DeviceKind, rows: &[Row], server_url: &str) -> String {
         }
     }
     // 诊断入口——平台实证工具（v0.8.4）；3DS 浏览器问题排查的第一步
-    body.push_str("<div style=\"font-size:12px;padding:4px 0\"><a style=\"color:#8a8\" href=\"/diag\">diag 诊断</a></div>");
+    body.push_str("<div style=\"font-size:12px;padding:4px 0\"><a style=\"color:#8a8\" href=\"/diag\">diag</a></div>");
     format!("{head}{body}</body></html>")
 }
+
+/// CSS border 三角播放图标——3DS 浏览器（2012 时代 WebKit/NetFront）字体
+/// 无 ▶(U+25B6)/⌛/✓ 等符号字形——渲染为豆腐块"口"（用户实证）。
+/// border 三角是该年代浏览器就 100% 可靠的技术——零字体依赖。
+/// currentColor 继承父级文字色——行链接浅蓝/PLAY 按钮白字通吃
+const PLAY_TRI: &str = "<span style=\"display:inline-block;width:0;height:0;border-style:solid;border-width:5px 0 5px 9px;border-color:transparent transparent transparent currentColor;vertical-align:middle;margin-right:3px\"></span>";
 
 fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
     let name = esc(&r.name);
@@ -87,25 +93,25 @@ fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
     // 行必须保持可点（转码中恰恰是可播的），pct 作徽标后缀
     let badge = match (r.badge, r.converting_pct) {
         ("live", Some(pct)) => format!("live {pct}%"),
-        ("ready", _) => "ready✓seek".to_string(),
+        ("ready", _) => "ready+seek".to_string(),
         (b, _) => b.to_string(),
     };
     // 队列转换中（未曾转码会话的原始语义）保留禁播分支：badge 空+pct=纯转换占位
     if r.badge.is_empty()
         && let Some(pct) = r.converting_pct {
             return if minimal {
-                format!("<div>&#8987; {name} ({pct}%)</div>")
+                format!("<div>{name} ({pct}%)</div>")
             } else {
-                format!("<div style=\"padding:10px;margin:6px 0;background:#222;border-radius:8px;color:#777\">&#8987; {name} — {pct}%</div>")
+                format!("<div style=\"padding:10px;margin:6px 0;background:#222;border-radius:8px;color:#777\">{name} — {pct}%</div>")
             };
         }
     if minimal {
-        format!("<div><a href=\"{url}\">&#9654; {name}</a> <small>{badge}</small></div>")
+        format!("<div><a href=\"{url}\">{PLAY_TRI} {name}</a> <small>{badge}</small></div>")
     } else {
         // 大触控目标——3DS 下屏 320px 宽/ Vita 触屏
         format!(
             "<a href=\"{url}\" style=\"display:block;padding:14px;margin:8px 0;background:#234;color:#9cf;\
-             border-radius:8px;text-decoration:none;font-size:18px\">&#9654; {name}\
+             border-radius:8px;text-decoration:none;font-size:18px\">{PLAY_TRI} {name}\
              <small style=\"color:#688;margin-left:8px\">{badge}</small></a>"
         )
     }
@@ -147,7 +153,7 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     let video = format!(
         "<video id=\"v\" controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>\
          <div style=\"padding:8px\"><button style=\"font-size:22px;padding:14px 28px;width:100%\"\
-         onclick=\"var v=document.getElementById('v');v.play();this.style.display='none'\">&#9654; PLAY</button></div>\
+         onclick=\"var v=document.getElementById('v');v.play();this.style.display='none'\">{PLAY_TRI} PLAY</button></div>\
          <script>(function(){{var v=document.getElementById('v');if(!v)return;\
          function beacon(m){{try{{var x=new XMLHttpRequest();x.open('GET','/diaglog?m='+encodeURIComponent(m),true);x.send(null);}}catch(e){{}}}}\
          v.addEventListener('error',function(){{var c=v.error?(v.error.code||0):-1;\
@@ -334,7 +340,7 @@ mod tests {
         r.converting_pct = Some(42);
         let html = index(DeviceKind::N3ds, &[r], "http://x");
         assert!(html.contains("42%"), "转换中进度应显示");
-        assert!(!html.contains("&#9654;"), "转换中不显示播放按钮");
+        assert!(!html.contains(PLAY_TRI), "转换中不显示播放按钮");
     }
 
     #[test]
@@ -345,12 +351,12 @@ mod tests {
         r.converting_pct = Some(42);
         let html = index(DeviceKind::N3ds, &[r], "http://x");
         assert!(html.contains("live 42%"), "live pct 徽标: {html}");
-        assert!(html.contains("&#9654;"), "live 行必须可播——禁播放按钮=边转边播死亡");
+        assert!(html.contains(PLAY_TRI), "live 行必须可播——禁播放按钮=边转边播死亡");
         // ready 终态——seek 承诺一眼可见
         let mut r2 = row(2, "film");
         r2.badge = "ready";
         r2.converting_pct = Some(100);
         let html2 = index(DeviceKind::N3ds, &[r2], "http://x");
-        assert!(html2.contains("ready✓seek"), "ready 徽标: {html2}");
+        assert!(html2.contains("ready+seek"), "ready 徽标: {html2}");
     }
 }

@@ -73,5 +73,6 @@ open target/release/RetroVid.app # 实机验证打包品
 - **绝对不要"按规则重建"会话目录路径**——hash 不可重建，只能 `transcoder.dir_of()` 查询（分片 404 事故的教训）。
 - **VideoToolbox 的 level 全集是 1.3/3.0/3.1/3.2/4.x/5.x——没有 1.x/2.x**（Invalid argument）。PSP 必须留在 libx264。
 - ~~vt 编码尊重 force_key_frames~~ **v0.9.11 起 vt 编码器全平台退役，统一 libx264**：实测 CPU 真凶是 1080p 软解+缩放而非编码（换 vt 编码 CPU 仍 700%）；`-hwaccel videotoolbox` 解码卸载后 x264≈130% CPU 与 vt 全硬管线打平，而 **frame-packing SEI 只有 x264 能写**（h264_metadata bsf 不支持，vt 无此能力）——该 SEI 是 3DS 浏览器自动切换 3D 的唯一码流级开关（任天堂官方文档+社区实证+本地比特级扫描 payload type 45 三链互证）。vt 代码保留作死开关（use_vt 全 false）防未来翻转。use_vt 翻转历史教训：每次翻转都必须重测 CPU/速度/分片精度三指标
+- **3DS 浏览器字体=日系，字形覆盖是雷区**（v0.9.16 用户实证豆腐块"口"）：①▶(U+25B6)/⌛/✓ 等 dingbat/几何符号**全灭**——页面图标一律用 CSS border 三角等 2012 时代技术绘制（`PLAY_TRI` 常量），禁止 HTML 数字实体符号；②**简体汉字大量缺失**（日系字体只有繁体/日文汉字形——"诊"简体会豆腐而"診"正常）——页面 UI 文本必须 ASCII/英文，禁用中文；③用户内容（中文文件名/字幕文本）豆腐是平台本质无解——字幕要可读只能走主界面烧录进视频
 - **测试基建**：lanserver_it 的输入必须 `test_video_isolated`（pid+counter 唯一目录——跨轮缓存误命中与并行互删的解法）；http_get 有 20s 读超时；禁止 purge_cache_for 之类的跨测试核武。
 - diag 资产目录借用 retrovid-live 名字是历史残留，与缓存无关。

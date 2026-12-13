@@ -44,6 +44,27 @@ jobs:
         shell: bash
       - name: build
         run: cargo build --release
+      - name: smoke test exe (linkage + GUI startup)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 链接级冒烟：--version 在 GUI 初始化前退出——抓 DLL 缺失/立即崩溃
+          ./target/release/retrovid.exe --version
+          # GUI 启动级冒烟：8 秒存活判定。windows_subsystem=windows 下
+          # 启动失败用户端完全无声——crash log 是唯一诊断通道（出仓必查）
+          ./target/release/retrovid.exe &
+          GUI_PID=$!
+          sleep 8
+          if kill -0 "$GUI_PID" 2>/dev/null; then
+            echo "GUI process alive after 8s — startup OK"
+            kill "$GUI_PID" 2>/dev/null || true
+          else
+            echo "FATAL: GUI process exited within 8s — startup failure"
+            for f in target/release/retrovid-crash.log "$TEMP/retrovid-crash.log" "${TMP:-/tmp}/retrovid-crash.log"; do
+              if [ -f "$f" ]; then echo "--- crash log: $f ---"; cat "$f"; fi
+            done
+            exit 1
+          fi
       - name: package zip
         run: bash scripts/package_windows.sh
         shell: bash
@@ -78,6 +99,9 @@ jobs:
 
   release:
     needs: [macos, windows, linux]
+    # 仅 tag 推送触发时组装发布——workflow_dispatch 手动触发只验证构建链
+    # （windows 冒烟诊断等场景），不产生 release
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -255,8 +255,14 @@ impl AppState {
                 // 批量：首个无字幕任务
                 self.queue.jobs.iter().find(|j| matches!(j.subtitles.source, crate::subtitles::SubtitleSource::None)).map(|j| j.id)
             } else {
-                // 单个：选中或最新（允许覆盖替换）
-                self.selected.or_else(|| self.queue.jobs.last().map(|j| j.id))
+                // 单个（v0.9.17）：**正在播放的任务最优先**——用户实证场景：
+                // 看着片忽然拖入字幕，意图百分百是"给这部配字幕"。
+                // 其后才是选中或最新（允许覆盖替换）
+                let playing = self.lan_server.as_ref()
+                    .and_then(|srv| crate::lanserver::infer_playback(&srv.shared).first().map(|p| p.item));
+                playing
+                    .or(self.selected)
+                    .or_else(|| self.queue.jobs.last().map(|j| j.id))
             });
         if let Some(id) = target
             && let Some(job) = self.queue.get_mut(id) {

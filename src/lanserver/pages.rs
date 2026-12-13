@@ -147,11 +147,22 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     let track = subtitle_track
         .map(|t| format!("<track kind=\"subtitles\" src=\"{}\" srclang=\"{}\" label=\"{}\" default>", esc(&t.url), esc(&t.srclang), esc(&t.label)))
         .unwrap_or_default();
+    // 字幕守望（v0.9.17 播放中后挂场景）——track 是页面加载时静态注入的，
+    // 播放中拖到 Mac 上的字幕无法进入已加载页面：动态注入字幕轨在 3DS 冻结
+    // 内核无解（addTextTrack API 2012-01 才进 WebKit 晚于内核冻结；原生字幕
+    // 菜单不动态刷新——平台限制实证链见 AGENTS.md）。能做的最好体验：
+    // 无 track 页面每 8s 轮询挂载状态——字幕出现即顶部弹出可点提示，
+    // 用户点击手动重载——重载页静态 track 生效，字幕菜单即可选
+    let subwatch = if track.is_empty() {
+        "<script>(function(){        var pid=location.pathname.split('/').pop();        setInterval(function(){try{        var x=new XMLHttpRequest();        x.open('GET','/substatus/'+pid,true);        x.onreadystatechange=function(){        if(x.readyState==4&&x.responseText.charAt(0)=='1'){        if(document.getElementById('subhint'))return;        var a=document.createElement('a');        a.id='subhint';        a.href='#';        a.style.cssText='display:block;padding:10px;margin:6px 0;background:#532;color:#fd8;font-size:14px;text-align:center;text-decoration:none';        a.innerHTML='Subtitle added - tap here to enable';        a.onclick=function(){location.reload();return false;};        document.body.insertBefore(a,document.body.firstChild);        }};        x.send(null);}catch(e){}},8000);        })();</script>"
+    } else {
+        ""
+    };
     // 播放错误信标——MediaError.code 回传服务器（2=network 3=decode 4=src_not_supported），
     // 一比特信息区分解码失败/拉流失败/格式拒绝（032-2902 类谜案的判决性证据）。
     // 3DS 播放器接管后 JS 存活已实证（diag 心跳）——信标通道可靠
     let video = format!(
-        "<video id=\"v\" controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>\
+        "{subwatch}<video id=\"v\" controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>\
          <div style=\"padding:8px\"><button style=\"font-size:22px;padding:14px 28px;width:100%\"\
          onclick=\"var v=document.getElementById('v');v.play();this.style.display='none'\">{PLAY_TRI} PLAY</button></div>\
          <script>(function(){{var v=document.getElementById('v');if(!v)return;\
@@ -330,6 +341,22 @@ mod tests {
         let html = index(DeviceKind::Psp, &[row(1, "a<b>\"’")], "http://x");
         assert!(!html.contains("flex") && !html.contains("grid"), "PSP 页禁现代布局");
         assert!(html.contains("a&lt;b&gt;"), "HTML 转义必须生效");
+    }
+
+    /// 字幕守望哨兵（v0.9.17）——无字幕页必须注入轮询 JS（播放中后挂的
+    /// 唯一可用路径），有字幕页不得赘载
+    #[test]
+    fn player_subwatch_injected_only_without_track() {
+        let html_no_sub = player("film", "/x.m3u8", DeviceKind::N3ds, None, None, false, &[]);
+        assert!(html_no_sub.contains("/substatus/"), "无字幕页必须有守望轮询");
+        assert!(html_no_sub.contains("Subtitle added"), "提示文案必须在页");
+        let html_with_sub = player(
+            "film", "/x.m3u8", DeviceKind::N3ds,
+            Some(SubTrack { url: "/sub/1".into(), label: "English".into(), srclang: "en".into() }),
+            None, false, &[],
+        );
+        assert!(!html_with_sub.contains("/substatus/"), "已有字幕轨的页不需要守望");
+        assert!(html_with_sub.contains("<track"), "track 元素必须在");
     }
 
     #[test]

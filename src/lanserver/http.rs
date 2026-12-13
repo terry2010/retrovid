@@ -63,6 +63,7 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/player/{id}", get(player_page))
         .route("/file/{id}", get(file_serve))
         .route("/sub/{id}", get(subtitle_serve))
+        .route("/substatus/{id}", get(subtitle_status))
         .route("/vod/{id}/{dev}", get(vod_serve))
         .route("/vodstatus/{id}/{dev}", get(vod_status))
         .route("/diag", get(diag_page))
@@ -409,6 +410,20 @@ async fn serve_file_req(path: &std::path::Path, req: Request) -> Response {
 }
 
 /// 字幕 vtt 服务——懒转换+缓存（外挂 srt 纯文本/ffmpeg，内嵌轨 ffmpeg 提取）
+/// 字幕状态轻量端点（v0.9.17 播放中字幕后挂场景）——
+/// 播放器页 JS 守望轮询：无 track 加载的页面每 10s 问一次，
+/// 挂载发生即提示用户手动重载（动态注入字幕轨在 3DS 冻结内核无解——
+/// addTextTrack API 2012-01 才进 WebKit，晚于其内核冻结点；
+/// 原生字幕菜单更不会动态刷新——这是平台限制不是产品缺陷）
+async fn subtitle_status(State(shared): State<Arc<Shared>>, Path(id): Path<u64>) -> Response {
+    match item_by_id(&shared, id) {
+        Some(item) if !matches!(item.subtitle, super::SubtitleProjection::None) => {
+            (StatusCode::OK, "1").into_response()
+        }
+        _ => (StatusCode::OK, "0").into_response(),
+    }
+}
+
 async fn subtitle_serve(State(shared): State<Arc<Shared>>, Path(id): Path<u64>) -> Response {
     let Some(item) = item_by_id(&shared, id) else {
         return (StatusCode::NOT_FOUND, "no such item").into_response();

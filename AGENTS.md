@@ -58,6 +58,19 @@ open target/release/RetroVid.app # 实机验证打包品
 - 盲目 `cargo fix`——会删测试专用 import，必须全目标重编译验证
 - 用 brew ffmpeg 调试字幕问题
 
+## 发布流程（v0.9.19 起——CI 接管三平台）
+
+**发版不再是本地打包**——GitHub Actions（`.github/workflows/release.yml`）tag `v*` 触发三平台并行构建：
+
+- macos-latest（arm64）：**全套测试门禁**+dmg——开发主机平台，测试最完整
+- windows-latest：构建+zip（gyan ffmpeg）；linux ubuntu-latest：构建+tar.gz（martin-riedl ffmpeg）
+- **release notes = tag annotation**——`git tag -a vX.Y.Z -F notes.md`（三语纪律不变），CI 提取作 release 正文
+- ffmpeg 不进 git——CI 用 `scripts/fetch_ffmpeg*.sh` 现场下载，**libass 验证门缺失即构建失败**
+- 汇总 job 用 `gh release create --notes-file`，重跑自动 `upload --clobber` 覆盖资产
+
+**windows v1 平台退化（诚实清单）**：无 SIGSTOP 等价物——观看门控的冻结不生效（行为退回持续转码，NtSuspendProcess 真挂起留作迭代）；pid 存活探测退化给 mtime<120s 代理；hwaccel=auto（mac 保持显式 videotoolbox）。unix（mac/linux）行为无损。
+**pipefail+grep -q 陷阱**：`cmd | grep -q` 在 pipefail 下因 SIGPIPE 必假——验证门必须先收集输出再 grep（fetch_ffmpeg.sh 实证）。
+
 ## 发布检查单
 
 - [ ] `cargo test --all-targets` 全绿

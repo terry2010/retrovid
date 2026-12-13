@@ -20,6 +20,33 @@ pub const SEG_SECS: u32 = 4;
 /// 转码命令构造（v0.9.9 提取）——ensure 首转、seek_restart 跳转、空洞回填
 /// 三处共用的单一真相源。resume=Some((seq,secs)) 时输入 seek+续号；
 /// limit_secs 为回填专用——填到洞尾即停防越界重转（洞外已产区域是资产）
+// ——— 进程控制原语的平台封装（v0.9.19 三平台发布适配）———
+// unix（mac/linux）：信号语义完整——SIGSTOP 冻结=零 CPU 零写盘，SIGCONT 秒醒。
+// windows：无 unix 信号语义。v1 退化=不挂起（no-op）——行为退回 v0.9.13 前
+//   （无观看也继续转），功能正确只是资源占用；真挂起（NtSuspendProcess）后续迭代。
+// pid_alive：unix=kill(pid,0) 精确判活；windows 无等价轻量原语——恒 true，
+//   实质判据退化给 in-progress.flag 的 mtime<120s 代理（协议本就有此设计）。
+#[cfg(unix)]
+fn proc_suspend(pid: u32) {
+    unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
+}
+#[cfg(windows)]
+fn proc_suspend(_pid: u32) {}
+#[cfg(unix)]
+fn proc_resume(pid: u32) {
+    unsafe { libc::kill(pid as i32, libc::SIGCONT) };
+}
+#[cfg(windows)]
+fn proc_resume(_pid: u32) {}
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+#[cfg(windows)]
+fn pid_alive(_pid: u32) -> bool {
+    true
+}
+
 fn xcode_args(
     prof: &device::DeviceProfile,
     input: &Path,
@@ -61,7 +88,9 @@ fn xcode_args(
     // 编码器互换 CPU 几乎不变，解码卸载后 700%→130%）。不支持的 codec
     // ffmpeg 自动回退软解——非致命降级
     args.push("-hwaccel".into());
-    args.push("videotoolbox".into());
+    // mac=videotoolbox 显式（实证 CPU 700%→130%）；win/linux=auto——
+    // ffmpeg 自动探测 d3d11va/vaapi，无匹配则无害回退软解
+    args.push(if cfg!(target_os = "macos") { "videotoolbox".into() } else { "auto".into() });
     if let Some((_, t)) = resume {
         args.push("-ss".into());
         args.push(format!("{t:.3}").into());
@@ -526,7 +555,7 @@ impl TranscodeManager {
         let ipf_owner_alive = std::fs::read_to_string(&ipf)
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .map(|pid| unsafe { libc::kill(pid as i32, 0) == 0 })
+            .map(pid_alive)
             .unwrap_or(false);
         if dir.exists() && !cache_complete(&dir)
             && let Ok(meta) = std::fs::metadata(&ipf)
@@ -877,7 +906,7 @@ impl TranscodeManager {
             if sg.suspended.swap(false, std::sync::atomic::Ordering::Relaxed)
                 && let Some(c) = &sg.child
             {
-                unsafe { libc::kill(c.id() as i32, libc::SIGCONT) };
+                proc_resume(c.id());
                 slog(&format!("watch-priority: item={item} 触摸即醒"));
             }
             // LRU 活跃度落盘——内存 Instant 重启即失，flag mtime 才是持久证据
@@ -987,14 +1016,14 @@ impl TranscodeManager {
             // 挂起后永不自动恢复——唯一唤醒通道是被再次观看（touch 即醒）。
             // 睡前挂机转完整部片这种事不再有——想完整转换请用主界面转换队列
             let should_run = active;
-            let pid = c.id() as i32;
+            let pid = c.id();
             let cur = sg.suspended.load(std::sync::atomic::Ordering::Relaxed);
             if should_run && cur {
-                unsafe { libc::kill(pid, libc::SIGCONT) };
+                proc_resume(pid);
                 sg.suspended.store(false, std::sync::atomic::Ordering::Relaxed);
                 conted += 1;
             } else if !should_run && !cur {
-                unsafe { libc::kill(pid, libc::SIGSTOP) };
+                proc_suspend(pid);
                 sg.suspended.store(true, std::sync::atomic::Ordering::Relaxed);
                 stopped += 1;
             }

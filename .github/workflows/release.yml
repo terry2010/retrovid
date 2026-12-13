@@ -1,0 +1,103 @@
+# RetroVid 三平台发布管线——tag v* 推送触发
+# macOS: 全套测试门禁（开发主机平台，测试最完整）+dmg
+# Windows/Linux: 构建+打包（跨平台测试适配是后续迭代——见 AGENTS.md）
+# release notes = tag annotation（git tag -a -F notes.md）——三语纪律不变
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: fetch ffmpeg (martin-riedl arm64, libass-gated)
+        run: bash scripts/fetch_ffmpeg.sh macos arm64
+      - name: test (full gate)
+        run: cargo test --all-targets
+      - name: build + package dmg
+        run: bash scripts/package_macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: target/release/*.dmg
+          retention-days: 5
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: fetch ffmpeg (gyan essentials, libass-gated)
+        run: bash scripts/fetch_ffmpeg_win.sh
+        shell: bash
+      - name: build
+        run: cargo build --release
+      - name: package zip
+        run: bash scripts/package_windows.sh
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/release/*.zip
+          retention-days: 5
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install eframe X11 deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libssl-dev pkg-config
+      - name: fetch ffmpeg (martin-riedl amd64, libass-gated)
+        run: bash scripts/fetch_ffmpeg.sh linux amd64
+      - name: build
+        run: cargo build --release
+      - name: package tar.gz
+        run: bash scripts/package_linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/release/*.tar.gz
+          retention-days: 5
+
+  release:
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: assemble release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -la dist/*/ || true
+          # tag annotation 作 release notes（三语）——无 annotation 则退化默认
+          git tag -l --format='%(contents)' "$TAG" > notes.md || echo "RetroVid $TAG" > notes.md
+          [ -s notes.md ] || echo "RetroVid $TAG" > notes.md
+          files=$(find dist -type f \( -name '*.dmg' -o -name '*.zip' -o -name '*.tar.gz' \))
+          echo "assets: $files"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $files --clobber
+          else
+            gh release create "$TAG" $files --notes-file notes.md --title "$TAG"
+          fi

@@ -112,9 +112,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                 }
             });
             ui.horizontal(|ui| {
-                let has_output = job.output_path.is_some() || matches!(job.status, JobStatus::Done);
-                if ui.add_enabled(has_output, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open output folder")))).clicked() {
-                    open_output_dir(state, &job);
+                // 启用条件（用户裁决）：输出目录里有文件即可打开——不管是不是
+                // 本应用转换的。read_dir().next() 只取首项，大目录也是 O(1)
+                let dir = output_dir_of(state, &job);
+                let openable = dir_nonempty(&dir);
+                if ui.add_enabled(openable, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open output folder")))).clicked() {
+                    let _ = open::that_detached(&dir);
                 }
                 if ui.add_enabled(!is_running, egui::Button::new(icon_text(icons::CLOSE, t!(lang, "Remove from queue")))).clicked() {
                     state.remove_job(id);
@@ -452,11 +455,17 @@ fn show_input3d_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &
     }
 }
 
-fn open_output_dir(state: &AppState, job: &crate::queue::Job) {
-    let dir = job.output_path.as_ref()
+/// 目录存在且非空（含任意文件——不论是否本应用产出）——
+/// read_dir().next() 只取首项，大目录 O(1)
+fn dir_nonempty(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).map(|mut it| it.next().is_some()).unwrap_or(false)
+}
+
+/// 输出目录解析——任务有过输出则取其父目录，否则全局输出目录
+fn output_dir_of(state: &AppState, job: &crate::queue::Job) -> std::path::PathBuf {
+    job.output_path.as_ref()
         .and_then(|p| p.parent().map(|x| x.to_path_buf()))
-        .unwrap_or_else(|| state.settings.output_dir.clone());
-    let _ = open::that_detached(&dir);
+        .unwrap_or_else(|| state.settings.output_dir.clone())
 }
 
 // ——— 字幕区（#15）：图标+源下拉单行；烧录模式独立一行 ———
@@ -867,5 +876,22 @@ mod open {
         #[cfg(target_os = "linux")]
         std::process::Command::new("xdg-open").arg(path).spawn()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dir_nonempty;
+
+    /// 输出目录可开性（用户裁决）——非空即可开，与是否本应用转换无关
+    #[test]
+    fn dir_nonempty_semantics() {
+        let tmp = std::env::temp_dir().join(format!("retrovid-dirtest-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        assert!(!dir_nonempty(&tmp), "不存在目录不可开");
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(!dir_nonempty(&tmp), "空目录不可开");
+        std::fs::write(tmp.join("anything.txt"), b"x").unwrap();
+        assert!(dir_nonempty(&tmp), "有任何文件即可开——不论来源");
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }

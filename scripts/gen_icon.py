@@ -1,4 +1,4 @@
-"""RetroVid 图标 v2：明亮 App Store 蓝 + 放大白色双屏（3DS 双屏感）"""
+"""RetroVid 图标 v3：炭黑渐变 + 放大白色双屏（3DS 双屏感）——蓝色三角/线框在黑底上作点缀"""
 from PIL import Image, ImageDraw, ImageFilter
 import math
 
@@ -18,9 +18,9 @@ def make_icon(size=1024):
     W = size * S
     img = Image.new('RGB', (W, W), (0, 0, 0))
 
-    # ——— 明亮蓝渐变（App Store 风：上浅亮蓝 → 下饱和蓝）对角偏移 ———
-    top = (64, 160, 255)    # 亮天蓝
-    bottom = (20, 90, 240)  # 饱和蓝
+    # ——— 黑色渐变（炭黑：上深灰 → 下近黑）对角偏移 ———
+    top = (56, 56, 64)      # 深炭灰——顶部受光
+    bottom = (8, 8, 12)     # 近黑
     grad = Image.new('RGB', (W, W))
     gd = ImageDraw.Draw(grad)
     for y in range(W):

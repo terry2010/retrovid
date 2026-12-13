@@ -1,0 +1,27 @@
+#!/bin/bash
+# CI Windows（git-bash）：下载 gyan.dev release essentials 静态构建到 bin/
+# essentials 含 libass——下载后实测验证，缺则失败
+set -euo pipefail
+
+TMPD="$(mktemp -d)"
+trap 'rm -rf "$TMPD"' EXIT
+
+url="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+echo "==> $url"
+curl -fsSL --retry 3 --max-time 600 "$url" -o "$TMPD/ffwin.zip"
+unzip -o -q "$TMPD/ffwin.zip" -d "$TMPD/x"
+
+mkdir -p bin
+cp "$TMPD"/x/ffmpeg-*-essentials_build/bin/ffmpeg.exe bin/
+cp "$TMPD"/x/ffmpeg-*-essentials_build/bin/ffprobe.exe bin/
+
+[ -f bin/ffmpeg.exe ] && [ -f bin/ffprobe.exe ] || { echo "FATAL: bin/*.exe missing after fetch"; exit 1; }
+
+filters_out="$(bin/ffmpeg.exe -hide_banner -filters 2>/dev/null || true)"
+if grep -q subtitles <<< "$filters_out"; then
+  echo "libass 验证通过（subtitles 滤镜存在）"
+else
+  echo "FATAL: libass missing — subtitles filter not found"
+  exit 1
+fi
+echo "ffmpeg ready: $(bin/ffmpeg.exe -version 2>/dev/null | head -1 | cut -c1-70)"

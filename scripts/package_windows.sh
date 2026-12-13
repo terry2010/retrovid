@@ -1,0 +1,26 @@
+#!/bin/bash
+# RetroVid Windows 打包（CI git-bash）：release 二进制+ffmpeg → zip
+# 布局：retrovid.exe 与 bin/ffmpeg.exe 同级——bundled_dir() 向上逐级找 bin/ 即命中
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VERSION=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
+STAGE="target/release/retrovid-windows-x64"
+OUT="target/release/RetroVid-${VERSION}-windows-x64.zip"
+
+echo "==> 组装 $STAGE"
+rm -rf "$STAGE"
+mkdir -p "$STAGE/bin"
+cp target/release/retrovid.exe "$STAGE/"
+cp bin/ffmpeg.exe bin/ffprobe.exe "$STAGE/bin/"
+# 许可证随包分发
+mkdir -p "$STAGE/licenses"
+cp assets/fonts/OFL.txt "$STAGE/licenses/" 2>/dev/null || true
+cp NOTICE "$STAGE/licenses/" 2>/dev/null || true
+
+echo "==> 打 zip: $OUT"
+rm -f "$OUT"
+OUT_ABS="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
+(cd "$STAGE" && zip -q -r -X "$OUT_ABS" .)
+[ -f "$OUT" ] || { echo "FATAL: zip 未生成"; exit 1; }
+echo "✅ 完成: $OUT ($(du -h "$OUT" | cut -f1))"

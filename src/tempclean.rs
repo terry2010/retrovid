@@ -86,10 +86,13 @@ mod tests {
 
     #[test]
     fn sweep_removes_dead_pid_dir() {
-        // v0.5.3 flake 修复：直接测 sweep_entry 单元而非全局 sweep——
-        // 并行测试进程（e2e harness 也调 sweep）会竞态抢先扫掉构造目录
+        // v0.5.3 flake 修复：直接测 sweep_entry 单元而非全局 sweep
+        // v0.9.21 flake 根治：victim 放在**隔离子目录**内——全局 sweep 只浅扫
+        // temp 根目录一层，子目录里的 retrovid 前缀目录永远不被并发测试进程
+        // 的启动清扫看到（CI macOS runner 实证竞态：创建后断言前被别的进程扫走）
         // 死 pid 必须在最末段（rsplit 解析位置）——99999999 超 macOS pid 上限（99998）必死
-        let dir = std::env::temp_dir().join(format!("retrovid_test_x{}_99999999", std::process::id()));
+        let isolated = std::env::temp_dir().join(format!("sweep-unit-{}", std::process::id()));
+        let dir = isolated.join("retrovid_test_x_99999999");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("junk.bin"), b"x").unwrap();
         assert!(dir.exists());

@@ -67,12 +67,15 @@ open target/release/RetroVid.app # 实机验证打包品
 - **release notes = 入库文件 `release-notes/vX.Y.Z.md`**（三语纪律——入库可考可审）。tag annotation 作为退化fallback（v0.9.19 实证 checkout 后 tag object 传递不可靠）
 - ffmpeg 不进 git——CI 用 `scripts/fetch_ffmpeg*.sh` 现场下载，**libass 验证门缺失即构建失败**
 - 汇总 job 用 `gh release create --notes-file`，重跑自动 `upload --clobber` 覆盖资产
+- **启动说明纪律（硬性，v0.9.19 用户裁决）**：每版 release notes 必须告诉 mac/win 用户如何启动无证书应用——macOS 15+ 系统设置→隐私与安全性"仍要打开"（≤14 右键打开）、brew 安装零操作、Windows SmartScreen"更多信息→仍要运行"。CI 有兜底闸：notes 缺 "First launch" 字串自动追加 `release-notes/first-launch-appendix.md`——但正解是在 notes 文件里按 v0.9.19 格式分语种内嵌
+- **homebrew-tap 自动同步**：macOS job 末尾 `scripts/update_homebrew_tap.sh` 条件执行（var `HOMEBREW_TAP_SYNC=1`+secret `HOMEBREW_TAP_TOKEN` 均已配，token=gh CLI OAuth token 带 repo scope）——发版即更新 `terry2010/homebrew-tap` 的 cask version+sha256，`brew upgrade --cask retrovid` 用户即刻可升。cask 关键点：`depends_on arch: :arm64`（CI 产物 arm64-only）；`postflight_steps` 声明式 DSL 用 `run`+`{{appdir}}` 模板 token 清 quarantine——**旧 `postflight`/system_command 写法在新 DSL 上下文不存在会报 unreadable**（v0.9.19 实证踩坑）
 
 **windows v1 平台退化（诚实清单）**：无 SIGSTOP 等价物——观看门控的冻结不生效（行为退回持续转码，NtSuspendProcess 真挂起留作迭代）；pid 存活探测退化给 mtime<120s 代理；hwaccel=auto（mac 保持显式 videotoolbox）。unix（mac/linux）行为无损。
 **pipefail+grep -q 陷阱**：`cmd | grep -q` 在 pipefail 下因 SIGPIPE 必假——验证门必须先收集输出再 grep（fetch_ffmpeg.sh 实证）。
 
 ## 发布检查单
 
+- [ ] release notes 含三语启动说明（mac/win 无证书启动方法）——按 v0.9.19 格式
 - [ ] `cargo test --all-targets` 全绿
 - [ ] 覆盖率整体+关键模块达标
 - [ ] `bash scripts/package_macos.sh` 成功

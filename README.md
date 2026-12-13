@@ -49,7 +49,7 @@ brew install --cask terry2010/tap/retrovid
 
 The cask automatically removes the quarantine flag on install, so the app opens on first double-click — no Gatekeeper dance. Upgrade anytime with `brew upgrade --cask retrovid`.
 
-Or download packages directly from [Releases](../../releases): macOS (.dmg), Windows (.zip), Linux (tar.gz). Manual macOS installs are ad-hoc signed — right-click → Open on first launch.
+Or download packages directly from [Releases](../../releases): macOS (.dmg), Windows (.zip), Linux (tar.gz). Manual macOS installs are ad-hoc signed — on macOS 15+ go to System Settings → Privacy & Security → "Open Anyway" after the first-launch dialog (right-click → Open on macOS 14 or earlier). On Windows, SmartScreen will warn because the exe is unsigned — click "More info" → "Run anyway". Both are once per machine.
 
 ## Build
 

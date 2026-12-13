@@ -49,7 +49,7 @@ brew install --cask terry2010/tap/retrovid
 
 cask はインストール時に quarantine フラグを自動除去——インストール後はダブルクリックで即起動。アップグレードは `brew upgrade --cask retrovid` でいつでも可能。
 
-または [Releases](../../releases) から直接ダウンロード：macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。手動インストールの macOS パッケージは ad-hoc 署名——初回起動時は右クリック → 開く。
+または [Releases](../../releases) から直接ダウンロード：macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。手動インストールの macOS パッケージは ad-hoc 署名——macOS 15+ は初回起動後にシステム設定 → プライバシーとセキュリティで「このまま開く」（macOS 14 以前は右クリック → 開く）。Windows では exe 未署名のため SmartScreen が警告——「詳細情報」→「実行」。いずれもマシンごとに一度だけ。
 
 ## ビルド
 

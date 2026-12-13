@@ -105,6 +105,11 @@ jobs:
           fi
           files=$(find dist -type f \( -name '*.dmg' -o -name '*.zip' -o -name '*.tar.gz' \))
           echo "assets: $files"
+          # 发布纪律兜底：notes 必须含无证书启动说明——缺失则自动补 appendix
+          if ! grep -q "First launch" notes.md; then
+            echo "::warning::notes 缺少启动说明——自动补 appendix"
+            cat release-notes/first-launch-appendix.md >> notes.md
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" $files --clobber
           else

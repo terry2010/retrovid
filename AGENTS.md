@@ -31,7 +31,8 @@ open target/release/RetroVid.app # 实机验证打包品
 2. **immediate 子视口渲染委托父 pass**——父窗口休眠则子窗内容冻结。任一浮窗开着时必须保活重绘根视口（mod.rs 250ms 节拍）。deferred 视口自驱动无此问题，但闭包要 'static——需要 &mut AppState 的窗只能用 immediate。
 3. **harness 测试看不见原生 OS 窗口内容**——视口分支执行≠内容渲染。视觉验证只能靠真机 screencapture（先查锁屏！`CGSSessionScreenIsLocked`——锁屏 capture 全黑/could not create image，不是 app bug）。
 4. **诊断方法论教训**：v0.8 的"白屏"证据全部来自首帧 dev hook 人工路径——**用非典型触发路径诊断会得出错误普遍性结论**。对照实验（deferred vs immediate × 首帧 vs 延迟）一次到位，省去两天误判。
-5. **egui 0.38 `Id::new` 弃用**——需要稳定 id 用 `Id::unique`（egui 自身 viewport 窗同款）。
+5. **`Layout::centered_and_justified` 会双向拉伸**——cross_justify=true，按钮在垂直方向被撑满全部剩余空间（v0.9.21 精炼事故：英雄按钮 93px 高、次要动作排挤出面板底缘整排消失）。全宽按钮正确姿势=`.min_size(vec2(available_width, h))`（`primary_button_full_width`），回归锁 `detail_action_row_not_clipped`
+6. **egui 0.38 `Id::new` 弃用**——需要稳定 id 用 `Id::unique`（egui 自身 viewport 窗同款）。
 
 ## 测试基建要点
 

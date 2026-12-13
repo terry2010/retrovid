@@ -60,3 +60,31 @@ fn detail_form_rows_aligned() {
     let second_right = half_row[1].x1;
     assert!((second_right - right0).abs() < 1.0, "3D 第二下拉右缘 {second_right} 偏离整行基准 {right0}");
 }
+
+/// 动作区几何回归（v0.9.21 精炼事故）——centered_and_justified 会垂直拉伸英雄按钮
+/// 吃光剩余空间（实测 93px），次要动作排被挤出面板底缘整排剪裁消失。
+/// 回归锁：英雄按钮高度必须 ≈34（deliberate hero），次要排紧贴其下。
+#[test]
+fn detail_action_row_not_clipped() {
+    let app = mk_app();
+    let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            let mut td = None;
+            ui::detail::show(ui, app, &mut td);
+        },
+        app,
+    );
+    harness.run_steps(3);
+    let buttons: Vec<_> = harness.query_all_by_role(egui::accesskit::Role::Button).collect();
+    let rects: Vec<(String, egui::accesskit::Rect)> = buttons.iter().filter_map(|n| {
+        let d = n.accesskit_node().data();
+        d.bounds().map(|b| (d.label().unwrap_or_default().to_string(), b))
+    }).collect();
+    let hero = rects.iter().find(|(l, _)| l.contains("Full Conversion")).expect("英雄按钮必须存在");
+    let hero_h = hero.1.y1 - hero.1.y0;
+    assert!(hero_h < 40.0, "英雄按钮高 {hero_h:.1}px——被 cross_justify 垂直拉伸（应≈34）");
+    // 次要动作排：Test Conversion 必须存在且紧贴英雄下方（间隙 <20px）
+    let test_btn = rects.iter().find(|(l, _)| l.contains("Test Conversion")).expect("次要排测试转换按钮必须存在");
+    let gap = test_btn.1.y0 - hero.1.y1;
+    assert!((0.0..20.0).contains(&gap), "次要排与英雄间隙 {gap:.1}px 异常——排被挤走或重叠");
+}

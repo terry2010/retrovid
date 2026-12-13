@@ -7,7 +7,7 @@ use crate::subtitles::{SubtitleMode, SubtitleSource};
 use crate::t;
 use crate::ui::queue_panel::truncate_name;
 use crate::ui::test_dialog::TestDialogState;
-use crate::ui::theme::{colors, dim_text, icon_text, icons, info_text, metrics, primary_button_enabled, semibold};
+use crate::ui::theme::{colors, dim_text, icon_text, icons, info_text, metrics, primary_button_full_width, semibold};
 
 /// 展开态读写助手——按 job+section 存 egui 临时记忆
 fn expanded(ui: &egui::Ui, job_id: u64, section: &str) -> bool {
@@ -102,13 +102,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
             ui.separator();
             ui.add_space(metrics::SPACE_SM);
             let is_running = matches!(job.status, JobStatus::Running);
-            ui.scope_builder(egui::UiBuilder::new().layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)), |ui| {
-                ui.add_enabled_ui(!is_running, |ui| {
-                    if primary_button_enabled(ui, true, icon_text(icons::PLAY, t!(lang, "Full Conversion"))).clicked() {
-                        state.start_job(id, None);
-                    }
-                });
-            });
+            // 全宽英雄用 min_size 实现——centered_and_justified 会垂直拉伸吃光剩余空间（见 theme 注释）
+            if primary_button_full_width(ui, !is_running, icon_text(icons::PLAY, t!(lang, "Full Conversion"))).clicked() {
+                state.start_job(id, None);
+            }
             ui.add_space(metrics::SPACE_XS);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;

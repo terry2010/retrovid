@@ -335,6 +335,23 @@ pub fn primary_button_enabled(ui: &mut egui::Ui, enabled: bool, text: impl Into<
     )
 }
 
+/// 全宽英雄按钮——详情面板主角专用。固定高度 deliberate hero（34px），
+/// **严禁用 centered_and_justified 实现全宽**——egui 该布局 cross_justify=true
+/// 会把按钮在交叉轴（垂直）拉伸吃掉全部剩余空间，其后的行被挤出面板底缘剪裁
+/// （v0.9.21 精炼事故：主角 93px 高、次要动作排整排消失的实证）。
+pub fn primary_button_full_width(ui: &mut egui::Ui, enabled: bool, text: impl Into<String>) -> egui::Response {
+    let text = text.into();
+    let w = ui.available_width();
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(egui::RichText::new(text).color(colors::on_accent()))
+            .fill(colors::accent())
+            .corner_radius(metrics::ROUNDING_BTN)
+            .stroke(Stroke::NONE)
+            .min_size(egui::vec2(w, 34.0)),
+    )
+}
+
 /// 危险按钮
 pub fn danger_button(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
     let text = text.into();

@@ -38,6 +38,8 @@ fn sample_probe() -> ProbeResult {
         height: 1080,
         fps: 24.0,
         video_codec: "h264".into(),
+video_pix_fmt: "yuv420p".into(),
+video_profile: "High".into(),
         stereo_mode: None,
         rotation: 0,
         audio_streams: vec![

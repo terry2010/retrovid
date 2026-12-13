@@ -118,8 +118,15 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
 
 /// 直发兼容性判定——probe 摘要比对设备包线
 /// 返回 true = 可不走转码直接渐进服务
-pub fn direct_play_ok(dev: DeviceKind, container: &str, vcodec: &str, w: u32, h: u32, acodec: &str) -> bool {
-    let vok = vcodec == "h264";
+/// 8-bit 判据——hi10p（yuv420p10le 系）codec 名同样是 h264 但消费级解码器
+/// 全灭（3DS 硬解/浏览器软解无一幸免）。yuvj420p 是全范围 8-bit 变体放行；
+/// 空值=probe 未报（异常文件）保守拒——转码链能正确解码重编码 8-bit 兜底
+pub fn is_8bit_pixfmt(pix_fmt: &str) -> bool {
+    matches!(pix_fmt, "yuv420p" | "yuvj420p")
+}
+
+pub fn direct_play_ok(dev: DeviceKind, container: &str, vcodec: &str, w: u32, h: u32, acodec: &str, pix_fmt: &str) -> bool {
+    let vok = vcodec == "h264" && is_8bit_pixfmt(pix_fmt);
     let aok = matches!(acodec, "aac" | "mp3" | "");
     let prof = profile(dev);
     let size_ok = w <= prof.max_w && h <= prof.max_h;
@@ -137,14 +144,31 @@ pub fn direct_play_ok(dev: DeviceKind, container: &str, vcodec: &str, w: u32, h:
 /// HLS 是重封装不是直发，mkv/webm 里的 h264 同样能 copy 进 TS 分片。
 /// v0.9.0 架构基石——diag 实证 3DS progressive seek 结构性死亡后，
 /// HLS VOD 是唯一可拖通路，而切片免重编码把就绪时间从 15-30 分钟压到 1-2 分钟
-pub fn remux_ok(dev: DeviceKind, vcodec: &str, w: u32, h: u32) -> bool {
+pub fn remux_ok(dev: DeviceKind, vcodec: &str, w: u32, h: u32, pix_fmt: &str) -> bool {
     let prof = profile(dev);
-    vcodec == "h264" && w <= prof.max_w && h <= prof.max_h
+    // 位深门同 direct_play——remux 是比特流直拷，hi10p 拷过去还是 hi10p
+    vcodec == "h264" && is_8bit_pixfmt(pix_fmt) && w <= prof.max_w && h <= prof.max_h
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hi10p_rejected_both_gates() {
+        // v1.0.1 审计实证缺口——hi10p（10-bit，动漫圈常见）codec_name 同样报
+        // "h264"，但 3DS 硬解/浏览器软解全灭。位深门必须拦下直发+remux 双路
+        assert!(!direct_play_ok(DeviceKind::N3ds, "mov,mp4,m4a", "h264", 800, 240, "aac", "yuv420p10le"));
+        assert!(!remux_ok(DeviceKind::N3ds, "h264", 800, 240, "yuv420p10le"));
+        // 8-bit 放行对照——yuv420p/yuvj420p 双格式
+        assert!(direct_play_ok(DeviceKind::N3ds, "mov,mp4,m4a", "h264", 800, 240, "aac", "yuv420p"));
+        assert!(remux_ok(DeviceKind::N3ds, "h264", 800, 240, "yuvj420p"));
+        // 空值=probe 未报的异常文件——保守拒（转码链兜底）
+        assert!(!direct_play_ok(DeviceKind::Pc, "mov,mp4,m4a", "h264", 640, 480, "aac", ""));
+        assert!(!remux_ok(DeviceKind::Vita, "h264", 640, 480, ""));
+        // 422/444 系同样拒——消费级解码器只保证 420 8-bit
+        assert!(!remux_ok(DeviceKind::N3ds, "h264", 800, 240, "yuv422p"));
+    }
 
     #[test]
     fn sniff_matrix() {
@@ -158,12 +182,12 @@ mod tests {
     #[test]
     fn direct_play_logic() {
         // mp4+h264+aac 小分辨率——全设备直发
-        assert!(direct_play_ok(DeviceKind::Psp, "mov,mp4,m4a", "h264", 480, 272, "aac"));
+        assert!(direct_play_ok(DeviceKind::Psp, "mov,mp4,m4a", "h264", 480, 272, "aac", "yuv420p"));
         // mkv 容器——浏览器系拒绝（走转码）
-        assert!(!direct_play_ok(DeviceKind::Vita, "matroska,webm", "h264", 960, 544, "aac"));
+        assert!(!direct_play_ok(DeviceKind::Vita, "matroska,webm", "h264", 960, 544, "aac", "yuv420p"));
         // hevc——全部转码
-        assert!(!direct_play_ok(DeviceKind::N3ds, "mov,mp4,m4a", "hevc", 854, 480, "aac"));
+        assert!(!direct_play_ok(DeviceKind::N3ds, "mov,mp4,m4a", "hevc", 854, 480, "aac", "yuv420p"));
         // 超分辨率——转码
-        assert!(!direct_play_ok(DeviceKind::Psp, "mov,mp4,m4a", "h264", 1280, 720, "aac"));
+        assert!(!direct_play_ok(DeviceKind::Psp, "mov,mp4,m4a", "h264", 1280, 720, "aac", "yuv420p"));
     }
 }

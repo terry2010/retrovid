@@ -140,7 +140,7 @@ fn decide(shared: &Shared, item: &ServeItem, dev: DeviceKind) -> PlayPlan {
     if let Some(out) = &item.output_path
         && out.exists()
         && let Some(pr) = probe_cached(shared, out)
-        && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr)) {
+        && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr), &pr.video_pix_fmt) {
             return PlayPlan::Progressive(out.clone());
         }
     // 实时转码的 remux 产物——边转边播桥接完成后的 seek 友好终态
@@ -152,7 +152,7 @@ fn decide(shared: &Shared, item: &ServeItem, dev: DeviceKind) -> PlayPlan {
     // moov 在尾部时 stagefright/浏览器无法建帧索引=seek 死+起播慢，
     // 这种"假兼容"文件走转码链路反而体验正确（v0.8.2 真机教训）
     if let Some(pr) = probe_cached(shared, &item.input_path)
-        && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr))
+        && device::direct_play_ok(dev, &pr.format_name, &pr.video_codec, pr.width, pr.height, acodec_of(&pr), &pr.video_pix_fmt)
         && crate::lanserver::mp4fast::is_faststart(&item.input_path) {
             return PlayPlan::Progressive(item.input_path.clone());
         }
@@ -551,7 +551,7 @@ async fn hls_playlist(
     // remux/转码分流（v0.9.0 核心）：codec+尺寸达标即切片免重编码——
     // mkv 里的 h264 同样 copy 得动（容器无关），Avatar 类场景就绪时间 15-30min→1-2min
     let can_remux = probe_cached(&shared, &tc_input)
-        .map(|pr| device::remux_ok(d, &pr.video_codec, pr.width, pr.height))
+        .map(|pr| device::remux_ok(d, &pr.video_codec, pr.width, pr.height, &pr.video_pix_fmt))
         .unwrap_or(false);
     let sess = if can_remux {
         shared.transcoder.ensure_remux(id, d, &tc_input, &shared.ffmpeg, input_secs)

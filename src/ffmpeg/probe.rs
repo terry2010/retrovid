@@ -12,6 +12,12 @@ pub struct ProbeResult {
     pub height: u32,
     pub fps: f64,
     pub video_codec: String,
+    /// 视频像素格式（yuv420p/yuv420p10le…）——位深判定的唯一可靠证据：
+    /// hi10p（10-bit）的 codec_name 同样是 "h264" 但全平台消费级解码器全灭，
+    /// remux/直发门必须看它而不是 codec 名（v1.0.1 审计实证缺口）
+    pub video_pix_fmt: String,
+    /// 视频 profile 原文（"High 10"/"Main"…）——诊断面展示+未来 profile 门用
+    pub video_profile: String,
     /// MKV/MP4 stereo_mode side data（如有）
     pub stereo_mode: Option<String>,
     /// 显示矩阵旋转角度（90/180/270，手机片常见）——ffmpeg autorotate 会
@@ -83,6 +89,10 @@ struct StreamJson {
     #[serde(default)]
     codec_name: Option<String>,
     #[serde(default)]
+    pix_fmt: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
     width: Option<u32>,
     #[serde(default)]
     height: Option<u32>,
@@ -144,6 +154,8 @@ pub fn parse_probe_json(json: &str) -> anyhow::Result<ProbeResult> {
                     result.width = stream.width.unwrap_or(0);
                     result.height = stream.height.unwrap_or(0);
                     result.video_codec = stream.codec_name.clone().unwrap_or_default();
+                    result.video_pix_fmt = stream.pix_fmt.clone().unwrap_or_default();
+                    result.video_profile = stream.profile.clone().unwrap_or_default();
                     result.fps = stream.r_frame_rate.as_deref().map(parse_fps).unwrap_or(0.0);
                     // stereo_mode + display matrix rotation side data
                     if let Some(sides) = &stream.side_data_list {
@@ -229,6 +241,7 @@ mod tests {
         "streams": [
             {
                 "index": 0, "codec_name": "h264", "codec_type": "video",
+                "pix_fmt": "yuv420p", "profile": "High",
                 "width": 1916, "height": 1078, "r_frame_rate": "24/1",
                 "side_data_list": [{"side_data_type": "Stereo 3D", "type": "side by side"}]
             },
@@ -255,6 +268,9 @@ mod tests {
     #[test]
     fn parse_full_sample() {
         let r = parse_probe_json(SAMPLE).unwrap();
+        // v1.0.1 位深门证据链——pix_fmt/profile 必须从 ffprobe json 真实捕获
+        assert_eq!(r.video_pix_fmt, "yuv420p");
+        assert_eq!(r.video_profile, "High");
         assert_eq!(r.width, 1916);
         assert_eq!(r.height, 1078);
         assert_eq!(r.video_codec, "h264");

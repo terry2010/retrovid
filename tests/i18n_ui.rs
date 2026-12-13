@@ -13,6 +13,8 @@ fn app_with_job(lang: &str) -> AppState {
         duration_secs: 120.0,
         width: 1920, height: 1080, fps: 24.0,
         video_codec: "h264".into(),
+video_pix_fmt: "yuv420p".into(),
+video_profile: "High".into(),
         audio_streams: vec![],
         subtitle_streams: vec![],
         size_bytes: 1_000_000,

@@ -375,10 +375,15 @@ impl Session {
         if total <= 0.0 {
             return None;
         }
+        // 只计完成态分片——temp_file 时代的 .tmp 半成品不算产能（starts_with
+        // 会把 seg00001.ts.tmp 算进去，尾片窗口期虚计 1 片）
         let segs = std::fs::read_dir(&self.dir)
             .ok()?
             .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("seg"))
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                n.starts_with("seg") && n.ends_with(".ts")
+            })
             .count() as f64;
         let pct = (segs * SEG_SECS as f64 / total * 100.0).min(99.0);
         Some(pct as u32)

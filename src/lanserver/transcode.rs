@@ -961,21 +961,18 @@ impl TranscodeManager {
         }
     }
 
-    /// 观看优先调度（v0.9.13）——ffmpeg 是资源猛兽（200%+ CPU/路+每路 3MB/s 写盘），
-    /// 多路并发=争抢=当前观看 loading 变慢+机器发烫（用户实证：看环太平洋时
-    /// Avatar 后台资产转码抢走一半 CPU）。规则：
-    ///   活跃观看（90s 内有 touch）→ SIGCONT 全速；
-    ///   非活跃转码中 → SIGSTOP 挂起让步——进度零损失（posix 挂起不耗 CPU 不写盘）；
-    ///   全局无活跃观看 → 全部恢复——空闲资产建设全开（睡前挂机转码场景）。
+    /// 观看门控调度（v0.9.13 引入，v0.9.15 语义反转为用户裁决）——
+    /// ffmpeg 是资源猛兽（200%+ CPU/路+每路 3MB/s 写盘+成片 1-2GB 缓存）。
+    /// 用户明确反对后台资产建设："硬盘空间宝贵，不要偷偷占用，实时转码就够用了"。
+    /// 规则：**观看才转，不看就停**——
+    ///   活跃观看（90s 内有 touch）→ 全速；
+    ///   无观看 → SIGSTOP 挂起——零 CPU 零写盘、进度一寸不丢；
+    ///   挂起永不自动恢复——唯一唤醒通道是被再次观看（touch 即醒）。
+    ///   想完整转换的用户去主界面转换队列——串流链不做资产建设。
     /// in-progress 抢占协议不受影响：pid 存活判据 kill(pid,0) 对 STOP 进程仍成功
     pub fn reprioritize(&self) {
         let now = Instant::now();
         let map = self.sessions.lock().unwrap();
-        // 先判全局有无活跃观看
-        let any_active = map.values().any(|s| {
-            let sg = s.lock().unwrap();
-            sg.child.is_some() && now.duration_since(sg.last_touch) < Duration::from_secs(90)
-        });
         let mut stopped = 0u32;
         let mut conted = 0u32;
         for s in map.values() {
@@ -985,8 +982,11 @@ impl TranscodeManager {
                 continue;
             }
             let active = now.duration_since(sg.last_touch) < Duration::from_secs(90);
-            // 无活跃观看=全部恢复；有活跃=非活跃让步
-            let should_run = !any_active || active;
+            // v0.9.15 用户设计裁决：不要后台资产建设——"硬盘宝贵，实时转码就够用了"。
+            // 观看才转，不看就停：唯一运行的理由是活跃观看；
+            // 挂起后永不自动恢复——唯一唤醒通道是被再次观看（touch 即醒）。
+            // 睡前挂机转完整部片这种事不再有——想完整转换请用主界面转换队列
+            let should_run = active;
             let pid = c.id() as i32;
             let cur = sg.suspended.load(std::sync::atomic::Ordering::Relaxed);
             if should_run && cur {
@@ -1000,7 +1000,7 @@ impl TranscodeManager {
             }
         }
         if stopped > 0 || conted > 0 {
-            slog(&format!("watch-priority: 挂起 {stopped} 路 / 恢复 {conted} 路（活跃观看={any_active}）"));
+            slog(&format!("watch-priority: 挂起 {stopped} 路 / 唤醒 {conted} 路"));
         }
     }
 
@@ -1735,17 +1735,27 @@ mod tests {
         // item1 不在 STOP 态
         let st = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid1.to_string()]).output().unwrap();
         assert!(!String::from_utf8_lossy(&st.stdout).trim().contains('T'), "活跃进程不得 STOP");
-        // 场景 2：观看结束（全部 touch 老化）——无活跃=全部恢复建设资产
+        // 场景 2（v0.9.15 用户裁决）：观看结束——无观看=保持挂起不恢复！
+        // "硬盘宝贵，实时转码就够用了"——后台资产建设被用户明确禁止，
+        // 唯一唤醒通道是被再次观看
         for s in m.sessions.lock().unwrap().values() {
             s.lock().unwrap().last_touch = Instant::now() - Duration::from_secs(3600);
         }
         m.reprioritize();
         {
             let map = m.sessions.lock().unwrap();
-            assert!(!map[&(2, DeviceKind::N3ds)].lock().unwrap().suspended.load(Ordering::Relaxed), "无观看时全部恢复");
+            assert!(map[&(2, DeviceKind::N3ds)].lock().unwrap().suspended.load(Ordering::Relaxed), "无观看时必须保持挂起——用户禁止后台建设");
         }
         let st = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid2.to_string()]).output().unwrap();
-        assert!(!String::from_utf8_lossy(&st.stdout).trim().contains('T'), "恢复后进程不得 STOP");
+        assert!(String::from_utf8_lossy(&st.stdout).trim().contains('T'), "无观看进程必须维持 STOP 态");
+        // 场景 3：再次观看——touch 即醒（唯一合法唤醒通道）
+        m.touch(2, DeviceKind::N3ds);
+        {
+            let map = m.sessions.lock().unwrap();
+            assert!(!map[&(2, DeviceKind::N3ds)].lock().unwrap().suspended.load(Ordering::Relaxed), "观看 touch 必须即醒");
+        }
+        let st = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid2.to_string()]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&st.stdout).trim().contains('T'), "touch 唤醒后进程离开 STOP 态");
         // 清理
         m.kill_all();
     }

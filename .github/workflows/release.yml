@@ -110,3 +110,14 @@ jobs:
           else
             gh release create "$TAG" $files --notes-file notes.md --title "$TAG"
           fi
+      # homebrew-tap 自动同步——secrets.HOMEBREW_TAP_TOKEN 配置后启用
+      # （跨仓库 push 权限超出 GITHUB_TOKEN 范围，需 PAT——fine-grained 限定
+      # homebrew-tap 单仓库写权限即可）。未配置时跳过不阻塞发布
+      - name: sync homebrew tap
+        if: ${{ vars.HOMEBREW_TAP_SYNC == '1' }}
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          dmg=$(find dist -name '*.dmg' | head -1)
+          [ -n "$dmg" ] && bash scripts/update_homebrew_tap.sh "$TAG" "$dmg"

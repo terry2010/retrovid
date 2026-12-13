@@ -41,9 +41,15 @@ RetroVid は ffmpeg を内蔵——他に何もインストール不要。macOS�
 
 ## ダウンロード
 
-[Releases](../../releases) を参照：macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。
+**macOS（Homebrew、Apple Silicon）：**
 
-macOS ではアプリは ad-hoc 署名——初回起動時は右クリック → 開く。
+```bash
+brew install --cask terry2010/tap/retrovid
+```
+
+cask はインストール時に quarantine フラグを自動除去——インストール後はダブルクリックで即起動。アップグレードは `brew upgrade --cask retrovid` でいつでも可能。
+
+または [Releases](../../releases) から直接ダウンロード：macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。手動インストールの macOS パッケージは ad-hoc 署名——初回起動時は右クリック → 開く。
 
 ## ビルド
 

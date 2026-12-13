@@ -41,9 +41,15 @@ RetroVid bundles its own ffmpeg — nothing else needs to be installed. It runs 
 
 ## Download
 
-See [Releases](../../releases): macOS (.dmg), Windows (.zip), Linux (tar.gz).
+**macOS (Homebrew, Apple Silicon):**
 
-On macOS the app is ad-hoc signed — right-click → Open on first launch.
+```bash
+brew install --cask terry2010/tap/retrovid
+```
+
+The cask automatically removes the quarantine flag on install, so the app opens on first double-click — no Gatekeeper dance. Upgrade anytime with `brew upgrade --cask retrovid`.
+
+Or download packages directly from [Releases](../../releases): macOS (.dmg), Windows (.zip), Linux (tar.gz). Manual macOS installs are ad-hoc signed — right-click → Open on first launch.
 
 ## Build
 

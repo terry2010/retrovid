@@ -171,16 +171,26 @@ impl LanServer {
                 rt.block_on(http::serve(sh.clone(), port, rx));
             })
             .ok();
-        // 观看优先调度线程（v0.9.13）——3s 周期评估：活跃观看的转码全速，
-        // 非活跃 SIGSTOP 挂起让步（进度零损失），无观看时全部恢复建设资产。
-        // 用户实证痛点：看环太平洋时 Avatar 后台转码抢半 CPU+双路 3.3MB/s 写盘
+        // 观看门控调度线程（v0.9.13 引入，v0.9.15 语义反转为用户裁决）——3s 周期：
+        // 活跃观看的转码全速，无观看 SIGSTOP 挂起（零 CPU 零写盘进度不丢），
+        // 挂起永不自动恢复——唯一唤醒通道是被再次观看。**严禁恢复资产建设语义**。
+        // 兼作维护循环：磁盘 LRU 驱逐在此驱动（内部 5min 自节流，3s 调用零成本）——
+        // v1.0.1 审计修复：lru_evict 自 v0.9.2 定义后从未接线，缓存无界增长至 14GB
         let sh2 = Arc::downgrade(&shared);
         std::thread::Builder::new()
             .name("watch-priority".into())
-            .spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(3));
-                let Some(sh) = sh2.upgrade() else { break };
-                sh.transcoder.reprioritize();
+            .spawn(move || {
+                // 启动即扫一次积存超额——必须在后台线程内：全量 dir_size walk
+                // 在积存量大时是秒级 IO，UI 线程同步扫=启动冻结（diff 审查抓获）
+                if let Some(sh) = sh2.upgrade() {
+                    sh.transcoder.lru_evict();
+                }
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    let Some(sh) = sh2.upgrade() else { break };
+                    sh.transcoder.reprioritize();
+                    sh.transcoder.lru_evict();
+                }
             })
             .ok();
         Self { shared, shutdown: Some(tx), thread }
@@ -287,6 +297,16 @@ mod tests {
         if let Some(ip) = lan_ip() {
             assert!(!ip.is_loopback(), "lan ip 不应是 loopback: {ip}");
         }
+    }
+
+    /// 机制接线回归锁（v1.0.1 审计事故）——lru_evict 自 v0.9.2 定义后
+    /// 从未被调用，缓存无界增长至 14GB。"存在但未接线"类 bug 只能靠
+    /// 接线点源码断言防回潮
+    #[test]
+    fn lru_evict_is_wired_into_maintenance_loop() {
+        let src = include_str!("mod.rs");
+        assert!(src.contains("sh.transcoder.lru_evict()"), "维护循环必须驱动 lru_evict");
+        assert!(src.matches("lru_evict()").count() >= 2, "启动扫描+循环驱动两处接线，实得不足");
     }
 
     #[test]

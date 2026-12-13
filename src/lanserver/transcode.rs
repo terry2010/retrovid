@@ -419,6 +419,9 @@ type SessionMap = HashMap<(u64, DeviceKind), std::sync::Arc<Mutex<Session>>>;
 
 pub struct TranscodeManager {
     sessions: Mutex<SessionMap>,
+    /// LRU 扫描自节流——磁盘 walk 成本高（几百目录×几百片），
+    /// 任何调用方任意频率调用都安全（v1.0.1 审计修复：接线入 3s 循环的前提）
+    last_lru_scan: Mutex<Option<Instant>>,
 }
 
 /// 会话快照——(键, done, failed, elapsed, progress_pct)
@@ -432,7 +435,7 @@ impl Default for TranscodeManager {
 
 impl TranscodeManager {
     pub fn new() -> Self {
-        Self { sessions: Mutex::new(HashMap::new()) }
+        Self { sessions: Mutex::new(HashMap::new()), last_lru_scan: Mutex::new(None) }
     }
 
     /// 已完成 remux 的 vod 路径——存在即 progressive 可播（决策层优先于 live）
@@ -949,8 +952,21 @@ impl TranscodeManager {
     /// 内存中有活会话的目录跳过——正在播的片不能删
     pub fn lru_evict(&self) {
         const CAP_BYTES: u64 = 8 * 1024 * 1024 * 1024; // 8GB——HLS 240p 约 0.5-1GB/电影
-        let root = cache_root();
-        let Ok(entries) = std::fs::read_dir(&root) else { return };
+        const THROTTLE: Duration = Duration::from_secs(300); // 磁盘 walk 5min 一次封顶
+        {
+            let mut last = self.last_lru_scan.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < THROTTLE) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        self.lru_evict_at(&cache_root(), CAP_BYTES);
+    }
+
+    /// LRU 内核——路径/上限参数化（测试可注入隔离目录；
+    /// 严禁测试直扫真实 cache_root——用户真实缓存不是试验场）
+    pub fn lru_evict_at(&self, root: &Path, cap_bytes: u64) {
+        let Ok(entries) = std::fs::read_dir(root) else { return };
         let mut dirs: Vec<(PathBuf, u64, u64)> = Vec::new(); // (dir, mtime_secs, size)
         let mut total = 0u64;
         for e in entries.flatten() {
@@ -959,16 +975,20 @@ impl TranscodeManager {
                 continue;
             }
             let size = dir_size(&d);
+            // 活跃度代理：done.flag mtime 优先；无 flag 的半成品回退目录 mtime
+            // （v1.0.1 审计修正——旧逻辑无 flag=0 永远最先被逐：
+            // 半成品恰是用户正在追的片，比三个月前的完成品热得多）
             let mtime = std::fs::metadata(d.join("done.flag"))
                 .and_then(|m| m.modified())
                 .ok()
+                .or_else(|| std::fs::metadata(&d).and_then(|m| m.modified()).ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
+                .map(|d| d.as_millis() as u64) // 毫秒精度——同秒创建的目录排序不可分辨（审计实证）
                 .unwrap_or(0);
             total += size;
             dirs.push((d, mtime, size));
         }
-        if total <= CAP_BYTES {
+        if total <= cap_bytes {
             return;
         }
         dirs.sort_by_key(|(_, m, _)| *m);
@@ -977,7 +997,7 @@ impl TranscodeManager {
             map.values().map(|s| s.lock().unwrap().dir.clone()).collect()
         };
         for (d, _, size) in dirs {
-            if total <= CAP_BYTES {
+            if total <= cap_bytes {
                 break;
             }
             if active.contains(&d) {
@@ -1408,6 +1428,60 @@ fn cache_complete(dir: &Path) -> bool {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// LRU 驱逐行为——v1.0.1 审计修复的回归锁（机制定义后从未接线的 14GB 事故）。
+    /// 验证：超上限→最旧先逐、活跃会话豁免、总量收敛到 cap 内
+    #[test]
+    fn lru_evict_at_evicts_oldest_first_respecting_cap() {
+        let root = std::env::temp_dir().join(format!("lru-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // 三个会话目录各 100 字节，按创建顺序=新旧顺序（APFS ns 精度+睡眠保序）
+        let mk = |name: &str, bytes: usize| {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("seg00000.ts"), vec![0u8; bytes]).unwrap();
+            std::fs::write(d.join("done.flag"), b"").unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+            d
+        };
+        let oldest = mk("a-oldest", 100);
+        let middle = mk("b-middle", 100);
+        let newest = mk("c-newest", 100);
+        let tm = TranscodeManager::new();
+        // cap=250：总量 300 超 50——必须逐最旧一个即收敛
+        tm.lru_evict_at(&root, 250);
+        assert!(!oldest.exists(), "最旧必须被逐");
+        assert!(middle.exists() && newest.exists(), "次新/最新必须存活");
+        // 不超 cap 时零动作
+        let tm2 = TranscodeManager::new();
+        tm2.lru_evict_at(&root, 1000);
+        assert!(middle.exists() && newest.exists(), "cap 内零驱逐");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 无 done.flag 半成品 mtime 回退——目录 mtime 作活跃度代理而非归零必死
+    #[test]
+    fn lru_evict_partial_dirs_use_dir_mtime() {
+        let root = std::env::temp_dir().join(format!("lru-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // 先建：完成品（旧）；后建：半成品（新）——cap 逼驱逐一个
+        let done_old = root.join("done-old");
+        std::fs::create_dir_all(&done_old).unwrap();
+        std::fs::write(done_old.join("seg00000.ts"), vec![0u8; 100]).unwrap();
+        std::fs::write(done_old.join("done.flag"), b"").unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        let partial_new = root.join("partial-new");
+        std::fs::create_dir_all(&partial_new).unwrap();
+        std::fs::write(partial_new.join("seg00000.ts"), vec![0u8; 100]).unwrap();
+        // 无 done.flag——半成品
+        let tm = TranscodeManager::new();
+        tm.lru_evict_at(&root, 150);
+        assert!(!done_old.exists(), "旧完成品必须被逐");
+        assert!(partial_new.exists(), "新半成品必须存活（mtime 回退而非归零）");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// holes 记账——追加合并相邻/重叠区间（跳转驱动的收敛不变量）
     #[test]

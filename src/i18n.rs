@@ -142,6 +142,8 @@ fn zh(key: &'static str) -> &'static str {
         "source size" => "源尺寸",
         "Drop more files here" => "拖入更多文件",
         "Settings" => "设置",
+        "Diagnostics" => "诊断（3DS /diag）",
+        "3DS: open /diag to run tests" => "3DS：打开 /diag 运行测试",
         // ——— v0.8 LAN 串流 ———
         "Stream" => "串流",
         "Stream Server" => "串流服务器",
@@ -537,6 +539,35 @@ fn ja(key: &'static str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    /// 三语完备性门禁（v1.0.1 审计补——AGENTS.md 声称存在的测试实际从未写过）。
+    /// 解析本文件源码对比 zh/ja 键集合：任何一侧缺键=测试失败。
+    /// en 是回退 canonical 不需要表条目；zh/ja 必须严格对称。
+    #[test]
+    fn zh_ja_key_sets_symmetric() {
+        let src = include_str!("i18n.rs");
+        fn keys_of(fnname: &str, src: &str) -> std::collections::BTreeSet<String> {
+            let seg = src.split(&format!("fn {fnname}(")).nth(1).expect("fn 必须存在");
+            let end = seg.find("\nfn ").unwrap_or(seg.len());
+            let body = &seg[..end];
+            let mut out = std::collections::BTreeSet::new();
+            for line in body.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix('"')
+                    && let Some(pos) = rest.find("\" =>") {
+                        out.insert(rest[..pos].to_string());
+                    }
+            }
+            out
+        }
+        let zh = keys_of("zh", src);
+        let ja = keys_of("ja", src);
+        let zh_only: Vec<_> = zh.difference(&ja).collect();
+        let ja_only: Vec<_> = ja.difference(&zh).collect();
+        assert!(zh_only.is_empty() && ja_only.is_empty(),
+            "zh/ja 键不对称——zh独有: {zh_only:?} ja独有: {ja_only:?}");
+        assert!(zh.len() > 100, "解析自检——zh 表应有百级条目，实得 {}", zh.len());
+    }
+
     use super::*;
 
     #[test]

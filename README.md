@@ -17,6 +17,8 @@ RetroVid bundles its own ffmpeg — nothing else needs to be installed. It runs 
 
 ## LAN Streaming Features
 
+![RetroVid streaming server window — QR code and LAN URL for console browsers (English)](.github/screenshots/stream-en.png)
+
 - **Stream video to a Nintendo 3DS browser** (New 3DS / New 2DS models — the original 3DS browser has no HTML5 video): hardware-decoded HLS playback up to 854×480-class output, no homebrew required
 - **Automatic 3D playback on New 3DS**: side-by-side 3D sources are transcoded with frame-packing SEI metadata, so the 3DS switches into 3D mode by itself — no manual toggling
 - **Near-instant seeking**: seek-driven transcoding kills and restarts the encoder at your seek position within 1–3 seconds instead of transcoding linearly from the start

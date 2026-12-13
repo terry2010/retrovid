@@ -17,6 +17,8 @@ RetroVid 自带 ffmpeg——无需安装任何其他软件。支持 macOS、Wind
 
 ## 局域网串流功能
 
+![RetroVid 串流服务器窗口——掌机浏览器扫码即看（中文）](.github/screenshots/stream-zh.png)
+
 - **向 Nintendo 3DS 浏览器串流视频**（限 New 3DS / New 2DS——老 3DS 浏览器不支持 HTML5 视频）：硬件解码 HLS 播放，输出达 854×480 级别上限，无需破解
 - **New 3DS 自动 3D 播放**：左右格式 3D 片源转码时写入 frame-packing SEI 元数据，3DS 自动切换 3D 模式——无需手动设置
 - **近乎即时的进度跳转**：跳转驱动转码会在 1–3 秒内从你的跳转位置重启编码器，而不是从头线性转码

@@ -43,7 +43,12 @@ jobs:
         run: bash scripts/fetch_ffmpeg_win.sh
         shell: bash
       - name: build
+        # crt-static：VCRUNTIME140.dll 静态链入——消灭"用户机器缺 VC++ redist
+        # 静默无法启动"整类失败（exe 解剖实证该 DLL 依赖存在）。
+        # 代价可忽略（exe 略大），系统 DLL 内部 CRT 独立无冲突
         run: cargo build --release
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
       - name: smoke test exe (linkage + GUI startup)
         shell: bash
         run: |

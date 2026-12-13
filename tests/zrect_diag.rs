@@ -61,9 +61,11 @@ fn detail_form_rows_aligned() {
     assert!((second_right - right0).abs() < 1.0, "3D 第二下拉右缘 {second_right} 偏离整行基准 {right0}");
 }
 
-/// 动作区几何回归（v0.9.21 精炼事故）——centered_and_justified 会垂直拉伸英雄按钮
-/// 吃光剩余空间（实测 93px），次要动作排被挤出面板底缘整排剪裁消失。
-/// 回归锁：英雄按钮高度必须 ≈34（deliberate hero），次要排紧贴其下。
+/// 动作区几何回归——两类事故合一的回归锁：
+/// ① centered_and_justified 垂直拉伸英雄按钮吃光剩余空间（93px），次要排挤出面板剪裁
+/// ② 第二排左工具按钮+右主角总宽超行宽时 right_to_left 不防重叠（实测重叠 55px），
+///    英文长标签是约束情形——Open Folder/Remove 简写即由此而来
+/// 布局规格（v0.9.21 用户裁决）：第一排试转动作，第二排工具按钮在左/主角右对齐
 #[test]
 fn detail_action_row_not_clipped() {
     let app = mk_app();
@@ -80,11 +82,20 @@ fn detail_action_row_not_clipped() {
         let d = n.accesskit_node().data();
         d.bounds().map(|b| (d.label().unwrap_or_default().to_string(), b))
     }).collect();
-    let hero = rects.iter().find(|(l, _)| l.contains("Full Conversion")).expect("英雄按钮必须存在");
-    let hero_h = hero.1.y1 - hero.1.y0;
-    assert!(hero_h < 40.0, "英雄按钮高 {hero_h:.1}px——被 cross_justify 垂直拉伸（应≈34）");
-    // 次要动作排：Test Conversion 必须存在且紧贴英雄下方（间隙 <20px）
-    let test_btn = rects.iter().find(|(l, _)| l.contains("Test Conversion")).expect("次要排测试转换按钮必须存在");
-    let gap = test_btn.1.y0 - hero.1.y1;
-    assert!((0.0..20.0).contains(&gap), "次要排与英雄间隙 {gap:.1}px 异常——排被挤走或重叠");
+    let find = |key: &str| rects.iter().find(|(l, _)| l.contains(key)).unwrap_or_else(|| panic!("按钮 {key} 必须存在"));
+    let primary = find("Full Conversion");
+    let test_conv = find("Test Conversion");
+    let test10 = find("Test 10s");
+    let open = find("Open Folder");
+    let remove = find("Remove");
+    // ① 主角不被垂直拉伸（正常按钮 h≈20，被拉伸会 >40）
+    let h = primary.1.y1 - primary.1.y0;
+    assert!(h < 40.0, "主角按钮高 {h:.1}px——被 cross_justify 垂直拉伸");
+    // ② 第一排：两个试转按钮同 y 且相邻
+    assert!((test_conv.1.y0 - test10.1.y0).abs() < 2.0, "试转排两按钮应同行");
+    // ③ 第二排：工具按钮与主角同 y（±3——主角稍高有纵向偏移）
+    assert!((open.1.y0 - primary.1.y0).abs() < 4.0, "工具按钮与主角应同排");
+    // ④ 零重叠：主角左缘必须在最右工具按钮右缘之右
+    assert!(primary.1.x0 > remove.1.x1, "主角 x0={:.1} 与 Remove x1={:.1} 重叠", primary.1.x0, remove.1.x1);
+    assert!(primary.1.x0 > open.1.x1, "主角 x0={:.1} 与 Open x1={:.1} 重叠", primary.1.x0, open.1.x1);
 }

@@ -7,7 +7,7 @@ use crate::subtitles::{SubtitleMode, SubtitleSource};
 use crate::t;
 use crate::ui::queue_panel::truncate_name;
 use crate::ui::test_dialog::TestDialogState;
-use crate::ui::theme::{colors, dim_text, icon_text, icons, info_text, metrics, primary_button_full_width, semibold};
+use crate::ui::theme::{colors, dim_text, icon_text, icons, info_text, metrics, primary_button_enabled, semibold};
 
 /// 展开态读写助手——按 job+section 存 egui 临时记忆
 fn expanded(ui: &egui::Ui, job_id: u64, section: &str) -> bool {
@@ -79,7 +79,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
             ui.add_space(metrics::SPACE_XS);
 
             // 内容区：滚动区限高+剩余空间填充——按钮真正钉在底部（#12）
-            let btn_h = 116.0; // 主角行+次要排+分隔线+间距的真实占用（interact 30px 时代实测）
+            let btn_h = 104.0; // 两排按钮+分隔线+间距的真实占用（小号按钮排实测）
             let avail = ui.available_height();
             egui::ScrollArea::vertical()
                 .max_height((avail - btn_h).max(120.0))
@@ -97,16 +97,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
             ui.allocate_space(egui::vec2(1.0, filler));
 
             // —— 底部固定按钮区（#12）——
-            // v0.9.21 层级重构：主角独占全宽一行，次要动作降格小号一排。
-            // 五个平级按钮挤两排=决策瘫痪+廉价感；专业工具的动作区永远有主角
+            // v0.9.21 用户裁决布局：第一排试转动作，第二排工具按钮（带文字）在左、
+            // 主角"完整转换"小按钮右对齐——经典对话框按钮排范式（次级左/主确认右）。
+            // 注：全宽英雄方案已废弃——centered_and_justified 垂直拉伸事故的教训见 theme 注释
             ui.separator();
             ui.add_space(metrics::SPACE_SM);
             let is_running = matches!(job.status, JobStatus::Running);
-            // 全宽英雄用 min_size 实现——centered_and_justified 会垂直拉伸吃光剩余空间（见 theme 注释）
-            if primary_button_full_width(ui, !is_running, icon_text(icons::PLAY, t!(lang, "Full Conversion"))).clicked() {
-                state.start_job(id, None);
-            }
-            ui.add_space(metrics::SPACE_XS);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if ui.small_button(icon_text(icons::TEST, t!(lang, "Test Conversion"))).clicked() {
@@ -115,24 +111,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                 if ui.add_enabled(!is_running, egui::Button::new(icon_text(icons::TIMER, t!(lang, "Test 10s"))).small()).clicked() {
                     state.start_job(id, Some(10));
                 }
+            });
+            ui.add_space(metrics::SPACE_XS);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // 启用条件（用户裁决）：输出目录里有文件即可打开——不管是不是
+                // 本应用转换的。read_dir().next() 只取首项，大目录也是 O(1)
+                let dir = output_dir_of(state, &job);
+                let openable = dir_nonempty(&dir);
+                if ui.add_enabled(openable, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open Folder"))).small()).clicked() {
+                    let _ = open::that_detached(&dir);
+                }
+                if ui.add_enabled(!is_running, egui::Button::new(icon_text(icons::CLOSE, t!(lang, "Remove"))).small()).clicked() {
+                    state.remove_job(id);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // 图标化按钮——345px 窄栏里四个文字按钮必然溢出截断，
-                    // 纯图标+tooltip 是专业工具窄栏动作的标准解（文案经 i18n 进 tooltip）
-                    if ui.add_enabled(!is_running, egui::Button::new(egui::RichText::new(icons::CLOSE).size(metrics::FONT_BODY)).small())
-                        .on_hover_text(t!(lang, "Remove from queue"))
-                        .clicked()
-                    {
-                        state.remove_job(id);
-                    }
-                    // 启用条件（用户裁决）：输出目录里有文件即可打开——不管是不是
-                    // 本应用转换的。read_dir().next() 只取首项，大目录也是 O(1)
-                    let dir = output_dir_of(state, &job);
-                    let openable = dir_nonempty(&dir);
-                    if ui.add_enabled(openable, egui::Button::new(egui::RichText::new(icons::FOLDER_OPEN).size(metrics::FONT_BODY)).small())
-                        .on_hover_text(t!(lang, "Open output folder"))
-                        .clicked()
-                    {
-                        let _ = open::that_detached(&dir);
+                    if primary_button_enabled(ui, !is_running, icon_text(icons::PLAY, t!(lang, "Full Conversion"))).clicked() {
+                        state.start_job(id, None);
                     }
                 });
             });

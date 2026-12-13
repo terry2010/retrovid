@@ -238,8 +238,8 @@ fn zh(key: &'static str) -> &'static str {
         "Test 10s" => "试转10s",
         "Test 30s" => "试转30s",
         "Test Conversion (preview window)" => "测试转换（弹窗预览）",
-        "Open output folder" => "打开输出目录",
-        "Remove from queue" => "从队列移除",
+        "Open Folder" => "打开输出目录",
+        "Remove" => "从队列移除",
         "Converting…" => "转换中…",
         // —— 设置 ——
         "Language:" => "语言:",
@@ -441,8 +441,8 @@ fn ja(key: &'static str) -> &'static str {
         "Test 10s" => "10秒テスト",
         "Test 30s" => "30秒テスト",
         "Test Conversion (preview window)" => "テスト変換（プレビューウィンドウ）",
-        "Open output folder" => "出力フォルダを開く",
-        "Remove from queue" => "キューから削除",
+        "Open Folder" => "フォルダを開く",
+        "Remove" => "削除",
         "Converting…" => "変換中…",
         // —— 设置 ——
         "Language:" => "言語:",

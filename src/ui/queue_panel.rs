@@ -115,12 +115,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 })
                                 .response;
                             let info_resp = ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::text()));
-                                    if job.is_demo() {
-                                        status_badge(ui, "DEMO", colors::warning());
-                                    }
-                                });
+                                // 文件名独占第一行——DEMO 徽章挪第二行（v0.9.21 重叠事故：
+                                // 徽章~50px+42字符截断在字号+0.5 后总宽撞进右侧 150px 预设下拉区，
+                                // 左右两段无宽度管理各自为政。第二行大小信息短、天然免疫）
+                                ui.label(semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::text()));
                                 // 大小 → 预估 + 进度
                                 let probe = state.probes.get(&id);
                                 let size_text = probe.map(|p| human_size(p.size_bytes)).unwrap_or_else(|| "?".into());
@@ -135,6 +133,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                     crate::ui::theme::mono_text(ui, &size_text);
                                     ui.label(egui::RichText::new("→").size(metrics::FONT_SMALL).color(colors::accent()));
                                     crate::ui::theme::mono_text(ui, format!("~{est}"));
+                                    if job.is_demo() {
+                                        status_badge(ui, "DEMO", colors::warning());
+                                    }
                                 });
                             }).response;
                             passive = Some(icon_resp.union(info_resp));

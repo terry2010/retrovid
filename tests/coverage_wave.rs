@@ -2,7 +2,7 @@
 //! 实证事实：accesskit 树只暴露 Button 类节点（sense-click Label 不可达）；
 //! 展开态=egui temp data（Id::unique 确定性哈希——测试可播种）
 
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::ffmpeg::probe::{AudioStreamInfo, ProbeResult, SubtitleStreamInfo};
@@ -146,23 +146,37 @@ fn detail_state_variant_matrix() {
         d.insert_temp(egui::Id::unique(("detail_expand", id, "output")), true);
     });
     h.run_steps(4);
-    // 组合框群点击——音轨/字幕/预设下拉开合（借用纪律：每轮重新查询——节点借用不过步进）
-    for round in 0..3usize {
-        {
+    // 精准下拉选项选择——覆盖 L411/461/528 突变分支：
+    // 点击 ComboBox 展开→下拉内选项是 Button 节点（文本=音轨/字幕描述）→点击选择
+    for round in 0..6usize {
+        let combo_count = {
             let combos: Vec<_> = h.query_all_by_role(egui::accesskit::Role::ComboBox).collect();
-            if let Some(c) = combos.get(round % combos.len().max(1)) {
-                c.click();
-            }
-        }
+            if combos.is_empty() { break; }
+            let idx = round % combos.len();
+            combos[idx].click();
+            combos.len()
+        };
+        let _ = combo_count;
         h.run_steps(3);
-        // 下拉内选项点击——首个非选中项（突变分支）
-        {
-            let opts: Vec<_> = h.query_all_by_role(egui::accesskit::Role::Button).collect();
-            if let Some(o) = opts.first() {
-                o.click();
+        // 展开后——选项按内容文本点击（音轨描述含 ch/字幕描述/preset 名）
+        let clicked = {
+            let mut hit = false;
+            for pat in ["ch", "3DS", "PSP", "Vita", "subrip", "track", "None", "Off", "Embedded", "PGS", "chi", "aac", "ac3"] {
+                let opts: Vec<_> = h.query_all_by_label_contains(pat).collect();
+                // 跳过 combobox 自身——选项是 Button
+                for o in opts.iter() {
+                    if o.accesskit_node().role() == egui::accesskit::Role::Button {
+                        o.click();
+                        hit = true;
+                        break;
+                    }
+                }
+                if hit { break; }
             }
-        }
-        h.run_steps(2);
+            hit
+        };
+        let _ = clicked;
+        h.run_steps(3);
         h.key_press(egui::Key::Escape);
         h.run_steps(1);
     }
@@ -241,4 +255,42 @@ fn stream_window_live_server_states() {
         state.toggle_lan_server();
     }
     h.run_steps(3);
+}
+
+/// 设置面板交互——ffmpeg 模式段控/custom 变体/目录打开链
+#[test]
+fn settings_interaction_matrix() {
+    retrovid::test_support::isolate_config();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
+    // custom 模式变体——路径编辑行渲染分支
+    app.settings.ffmpeg_mode = "custom".into();
+    app.settings.ffmpeg_custom_path = "/tmp/custom_ffmpeg".into();
+    let mut h = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::settings_ui::ui_content(ui, app);
+        },
+        app,
+    );
+    let ctx = h.ctx.clone();
+    retrovid::ui::install_cjk_fonts(&ctx);
+    h.run_steps(4);
+    // Open 用户预设目录——create_dir_all+open::that 分支
+    click_if_exists(&h, "Open");
+    h.run_steps(2);
+    // 段控点击——ffmpeg 模式切换保存分支（段控是按钮群）
+    click_if_exists(&h, "Auto");
+    h.run_steps(2);
+    click_if_exists(&h, "Bundled");
+    h.run_steps(2);
+    // 文本编辑框 focus+失焦保存分支
+    {
+        let inputs: Vec<_> = h.query_all_by_role(egui::accesskit::Role::TextInput).collect();
+        if let Some(inp) = inputs.first() {
+            inp.focus();
+        }
+    }
+    h.run_steps(1);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
 }

@@ -1035,6 +1035,16 @@ impl TestDialogState {
     }
     #[doc(hidden)]
     pub fn test_close_output(&mut self) { self.close_output(); }
+    #[doc(hidden)]
+    pub fn test_set_duration(&mut self, secs: f64) { self.duration_secs = secs; }
+    #[doc(hidden)]
+    pub fn test_start_conversion(&mut self, state: &AppState) { self.start_conversion(state); }
+    #[doc(hidden)]
+    pub fn test_open_output(&mut self, state: &AppState) { self.open_output_preview(state); }
+    #[doc(hidden)]
+    pub fn test_seek_relative(&mut self, state: &AppState, job: &crate::queue::Job, delta: f64) {
+        self.seek_relative(state, job, delta);
+    }
 
     pub fn shutdown(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);

@@ -176,5 +176,14 @@ fn preview_open_close_cycles_no_fd_leak() {
     let after = fd_count();
     let growth = after as i64 - baseline as i64;
     assert!(growth <= 2, "fd 泄漏：{baseline} → {after}（+{growth}，6 轮开合）");
-    assert_eq!(live_ffmpeg_children(), 0, "ffmpeg 子进程残留——kill+wait 链断");
+    // 子进程计数轮询收敛（v1.0.1 flaky 根修）——本测试与同二进制兄弟测试并行，
+    // 兄弟的 ffmpeg 子进程也在 pgrep -P 视野内：固定 600ms 窗口在负载/coverage
+    // 构建下会误捕兄弟的活进程。轮询至零或 4s 上限——真泄漏永不收敛故仍捕获
+    let mut leftover = live_ffmpeg_children();
+    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    while leftover > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(150));
+        leftover = live_ffmpeg_children();
+    }
+    assert_eq!(leftover, 0, "ffmpeg 子进程残留——kill+wait 链断");
 }

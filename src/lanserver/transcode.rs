@@ -936,10 +936,15 @@ impl TranscodeManager {
                 proc_resume(c.id());
                 slog(&format!("watch-priority: item={item} 触摸即醒"));
             }
-            // LRU 活跃度落盘——内存 Instant 重启即失，flag mtime 才是持久证据
+            // LRU 活跃度落盘——内存 Instant 重启即失，mtime 才是持久证据。
+            // 完成品重写 done.flag；进行中写 .warm——挂起追剧的 dir mtime
+            // 冻结在上次写片，若无温暖记录，每日观看的进行中内容在 LRU
+            // 眼里比完成品更冷=优先被逐（审计实证的驱逐受害者错选）
             let flag = sg.dir.join("done.flag");
             if flag.exists() {
                 let _ = std::fs::write(&flag, b"ok");
+            } else {
+                let _ = std::fs::write(sg.dir.join(".warm"), b"ok");
             }
         }
     }
@@ -1005,6 +1010,7 @@ impl TranscodeManager {
             let mtime = std::fs::metadata(d.join("done.flag"))
                 .and_then(|m| m.modified())
                 .ok()
+                .or_else(|| std::fs::metadata(d.join(".warm")).and_then(|m| m.modified()).ok())
                 .or_else(|| std::fs::metadata(&d).and_then(|m| m.modified()).ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as u64) // 毫秒精度——同秒创建的目录排序不可分辨（审计实证）
@@ -1515,6 +1521,33 @@ mod tests {
         let tm2 = TranscodeManager::new();
         tm2.lru_evict_at(&root, 1000);
         assert!(middle.exists() && newest.exists(), "cap 内零驱逐");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// .warm 温暖优先级回归锁（v1.0.1 审计修复）——观看中的进行中内容
+    /// 必须比无温暖记录的冷半成品活得更久：.warm mtime 介入排序
+    #[test]
+    fn lru_warm_partial_outranks_cold_partial() {
+        let root = std::env::temp_dir().join(format!("lru-warm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // 热半成品先建——目录 mtime 更旧（决定性隔离：无 .warm 它必死）
+        let warm = root.join("warm-partial");
+        std::fs::create_dir_all(&warm).unwrap();
+        std::fs::write(warm.join("seg00000.ts"), vec![0u8; 100]).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        // 冷半成品后建——目录 mtime 更新，无 .warm 时它比 warm 热
+        let cold = root.join("cold-partial");
+        std::fs::create_dir_all(&cold).unwrap();
+        std::fs::write(cold.join("seg00000.ts"), vec![0u8; 100]).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        // 补 .warm——模拟 touch 落盘（观看温暖盖过目录年龄）
+        std::fs::write(warm.join(".warm"), b"ok").unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        let tm = TranscodeManager::new();
+        tm.lru_evict_at(&root, 150); // 逼逐一个
+        assert!(!cold.exists(), "冷半成品必须被逐");
+        assert!(warm.exists(), "观看中的热半成品必须存活");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -565,6 +565,13 @@ fn folder_drop_expands_recursively_sorted() {
     let e2 = names.iter().position(|n| n == "E02.mkv").unwrap();
     let e3 = names.iter().position(|n| n == "E03.mkv").unwrap();
     assert!(e1 < e2 && e2 < e3, "集序必须排序: {names:?}");
+    // 自然排序（v1.0.1）——非零填充集数命名 E2 必须在 E10 前
+    let mut nat = vec!["E10".to_string(), "E1".to_string(), "E2".to_string(), "E11".to_string()];
+    nat.sort_by(|a, b| retrovid::app::natural_cmp(a, b));
+    assert_eq!(nat, vec!["E1", "E2", "E10", "E11"], "自然序非字典序");
+    use std::cmp::Ordering;
+    assert_eq!(retrovid::app::natural_cmp("episode 3.mkv", "Episode 10.mkv"), Ordering::Less, "大小写不敏感+数值");
+    assert_eq!(retrovid::app::natural_cmp("E01", "E1"), Ordering::Greater, "零填充同值短者优先——确定性");
     // 散文件原样透传
     let single = base.join("solo.mkv");
     std::fs::write(&single, b"x").unwrap();

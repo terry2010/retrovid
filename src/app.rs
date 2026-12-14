@@ -48,6 +48,53 @@ pub fn is_video_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// 自然排序比较（v1.0.1）——数字段按数值比较：E2 < E10。
+/// 字典序对非零填充集数命名乱序（E1,E10,E11,E2）——批量转换序=出片序，
+/// 追剧用户要的是集序就绪。逐字符走查：双 digit 段对齐数值比较
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ca = a.chars().peekable();
+    let mut cb = b.chars().peekable();
+    loop {
+        match (ca.peek().copied(), cb.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                // 双数字段——提取整段数值比较（前导零同值时短者优先——稳定 deterministic）
+                let mut na = String::new();
+                let mut nb = String::new();
+                while let Some(&c) = ca.peek() {
+                    if !c.is_ascii_digit() { break; }
+                    na.push(c); ca.next();
+                }
+                while let Some(&c) = cb.peek() {
+                    if !c.is_ascii_digit() { break; }
+                    nb.push(c); cb.next();
+                }
+                let va: u64 = na.parse().unwrap_or(0);
+                let vb: u64 = nb.parse().unwrap_or(0);
+                match va.cmp(&vb) {
+                    std::cmp::Ordering::Equal => {
+                        if na.len() != nb.len() {
+                            return na.len().cmp(&nb.len());
+                        }
+                    }
+                    ord => return ord,
+                }
+            }
+            (Some(x), Some(y)) => {
+                // 大小写不敏感——Finder 语义（Episode 与 episode 相邻）
+                match x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()) {
+                    std::cmp::Ordering::Equal => {
+                        ca.next(); cb.next();
+                    }
+                    ord => return ord,
+                }
+            }
+        }
+    }
+}
+
 /// 拖入路径递归展开（v1.0.1）——文件夹拖入是批量场景 core workflow。
 /// 设计裁决：
 /// - 深度限 8——防 symlink 循环的同时覆盖任何真实媒体库嵌套
@@ -63,7 +110,12 @@ pub fn expand_drop_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         }
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
-        entries.sort();
+        entries.sort_by(|x, y| {
+            natural_cmp(
+                &x.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                &y.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+            )
+        });
         for p in entries {
             if p.is_dir() {
                 walk(&p, depth + 1, out);

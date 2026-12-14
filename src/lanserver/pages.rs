@@ -158,12 +158,27 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     } else {
         ""
     };
+    // 3DS 浏览器视口实测 320×240（viddim 信标实证）：width:100% 把 800×240 SBS
+    // 帧压到 320 宽→高仅 96px=上下大黑边（v1.0.2 串流立体半高事故）。立体帧改
+    // 高度优先——撑满屏高、宽度随宽高比自然溢出（SBS 双眼帧本就 2× 宽，视口装不下
+    // 全宽是必然）。240px 先行声明给不支持 vh 的老 WebKit 回退。
+    let vstyle = if stereo && dev == DeviceKind::N3ds {
+        "width:auto;max-width:none;height:240px;height:100vh;display:block;margin:0 auto;background:#000"
+    } else {
+        "width:100%;background:#000"
+    };
+    // 视频撑满屏高后 PLAY 按钮被挤出视口——立体页改固定浮层保证仍可点
+    let btnstyle = if stereo && dev == DeviceKind::N3ds {
+        "position:fixed;bottom:0;left:0;right:0;z-index:9;font-size:22px;padding:14px 28px;width:100%;background:#000c"
+    } else {
+        "font-size:22px;padding:14px 28px;width:100%"
+    };
     // 播放错误信标——MediaError.code 回传服务器（2=network 3=decode 4=src_not_supported），
     // 一比特信息区分解码失败/拉流失败/格式拒绝（032-2902 类谜案的判决性证据）。
     // 3DS 播放器接管后 JS 存活已实证（diag 心跳）——信标通道可靠
     let video = format!(
-        "{subwatch}<video id=\"v\" controls autoplay{onclick} style=\"width:100%;background:#000\" src=\"{src}\">{track}</video>\
-         <div style=\"padding:8px\"><button style=\"font-size:22px;padding:14px 28px;width:100%\"\
+        "{subwatch}<video id=\"v\" controls autoplay{onclick} style=\"{vstyle}\" src=\"{src}\">{track}</video>\
+         <div style=\"padding:8px\"><button style=\"{btnstyle}\"\
          onclick=\"var v=document.getElementById('v');v.play();this.style.display='none'\">{PLAY_TRI} PLAY</button></div>\
          <script>(function(){{var v=document.getElementById('v');if(!v)return;\
          function beacon(m){{try{{var x=new XMLHttpRequest();x.open('GET','/diag/log?m='+encodeURIComponent(m),true);x.send(null);}}catch(e){{}}}}\
@@ -183,6 +198,7 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
          +'@'+Math.round(r.left)+','+Math.round(r.top)\
          +' iw='+(window.innerWidth||0)+'x'+(window.innerHeight||0)\
          +' sw='+(screen.width||0)+'x'+(screen.height||0)\
+         +' bsw='+(document.body?document.body.scrollWidth:0)+'x'+(document.body?document.body.scrollHeight:0)\
          +' dpr='+(window.devicePixelRatio||1)+' src={src}');\
          }},true);\
          }})();</script>"

@@ -149,7 +149,8 @@ open target/release/RetroVid.app # 实机验证打包品
 
 ## LAN 串流缓存架构事实（v0.9.2 起）
 
-- **HLS 转码产物持久缓存在 `~/Library/Caches/retrovid-hls/`**——key=输入路径 canonical+size+mtime+设备+stereo+remux 的 hash。**改任何影响输出的参数必须 bump cache_key 里的版本号字符串**（当前 "v4"），否则旧缓存错配。
+- **HLS 转码产物持久缓存在 `~/Library/Caches/retrovid-hls/`**——key=输入路径 canonical+size+mtime+设备+**Input3DFormat 判别式**+remux 的 hash（v1.0.2 起布局到变体级——Ou/OuReversed/OuHalf 重排结果不同，不能只哈希 SEI 值）。**改任何影响输出的参数必须 bump cache_key 里的版本号字符串**（当前 "v6"），否则旧缓存错配。
+- **串流 3D 转码布局语义（v1.0.2 实证修复）**：`StereoKind`（Sbs/Ou/None 三态混淆投影）已被 `Input3DFormat` 取代——tc_input 可能是原始输入或转换产物，http.rs 按 `tc_input==input_path` 选 `item.input3d`/`item.output3d.as_input3d()`。**Ou 家族 vf 必须 `stereo3d=abl|abr:sbsl` 先重排再 scale**——直接 scale 上下堆叠帧=左右半幅各吞半幅上下眼=横向腰斩变形（bbb_sunflower OU 实测 L/R 差 78.7→4.3）；OuHalf 另加 `scale=iw:ih*2` unsquish（与 split_filter_chain 同纪律）。**输出恒规范化为 SBS**——frame-packing SEI 恒 3，Ou 不再是 4；ab2l/ab2r 与 abl/abr 像素路径全同（vf_stereo3d.c 源码实证，差异仅 SAR 元数据——不用以防 SAR 污染）
 - **完成品证据=done.flag+ENDLIST 双条件**；in-progress.flag 是抢占协议（mtime<120s=他方活跃）。
 - **观看门控（v0.9.15 用户裁决，推翻 v0.9.2"转码一旦开始不杀"铁律）**：用户原话"硬盘空间宝贵，不要偷偷占用，实时转码就够用了。用户想转换的话，让他去主界面转换"。规则：**观看才转，不看就停**——无观看活动的转码 SIGSTOP 挂起（零 CPU 零写盘进度不丢），挂起永不自动恢复，唯一唤醒通道是被再次观看（touch 即醒）；app 退出 kill_all 兜底。**严禁恢复任何形式的"空闲资产建设/睡前挂机转完"设计**——完整转换是主界面转换队列的职责，串流链不做
 - **demo/试转产物跳过 dedupe 直接覆盖**——试转是一次性预览非资产，同片重试增殖 _1/_2/_3 编号副本是纯磁盘浪费（实证 Avatar 试转 3 份 3.4MB 副本）；完整转换保留 dedupe 防误覆盖用户资产。字体名等用户可编辑样式字段必须 sanitize（逗号/换行破坏 ASS Style 行与 force_style 串的逗号分隔结构）

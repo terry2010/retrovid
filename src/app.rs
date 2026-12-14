@@ -493,6 +493,15 @@ impl AppState {
                         crate::lanserver::StereoKind::None
                     }
                 };
+                // 转码布局投影——与 stereo 提示解耦：输入/输出各自的真实布局，
+                // http 层按 tc_input 实际来源取用（见 ServeItem.input3d 注释）
+                let input3d = j.resolved_input3d();
+                let preset_requires_sbs = self
+                    .registry
+                    .get(&j.preset_id)
+                    .map(|p| p.meta.requires_sbs)
+                    .unwrap_or(false);
+                let output3d = j.output3d.resolve(preset_requires_sbs);
                 crate::lanserver::ServeItem {
                     id: j.id,
                     name: j.input.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| j.input.display().to_string()),
@@ -500,6 +509,8 @@ impl AppState {
                     output_path: output,
                     subtitle,
                     stereo,
+                    input3d,
+                    output3d,
                 }
             })
             .collect();

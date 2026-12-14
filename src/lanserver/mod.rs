@@ -44,6 +44,13 @@ pub struct ServeItem {
     /// 立体排布投影——转码链注入 frame-packing SEI（编码层 3D 信号，
     /// 容器无关，浏览器解码栈若识别即可自动 3D）+播放器页操作提示
     pub stereo: StereoKind,
+    /// 转码输入的真实 3D 布局——原始输入（resolved_input3d，Auto 已解析）
+    /// 与输出产物（output3d 按预设解析）分开携带：transcode vf 按
+    /// tc_input 实际来源取对应布局。v1.0.2 实证：Ou 输入+Sbs 输出预设
+    /// 下旧 stereo 混淆投影=Sbs→OU 帧按 SBS 解释=横向腰斩变形
+    pub input3d: crate::input3d::Input3DFormat,
+    /// 输出产物的 3D 布局（已按预设解析 Auto）——tc_input=产物时的 vf 真相
+    pub output3d: crate::input3d::Output3DFormat,
 }
 
 /// 立体排布——x264 frame-packing SEI arrangement_type 的直接映射

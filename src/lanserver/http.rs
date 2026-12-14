@@ -559,10 +559,20 @@ async fn hls_playlist(
     let can_remux = probe_cached(&shared, &tc_input)
         .map(|pr| device::remux_ok(d, &pr.video_codec, pr.width, pr.height, &pr.video_pix_fmt))
         .unwrap_or(false);
+    // 转码布局实况——tc_input 的真实 3D 几何按来源取任务侧真相：
+    // 原始输入→resolved_input3d；产物→output3d（我们产的文件布局自知，
+    // 不靠容器元数据猜——half 变体 mkv stereo_mode 无法区分）。
+    // v1.0.2 实证：Ou 输入+Sbs 输出预设时旧 stereo 混淆投影=Sbs，
+    // OU 帧被按 SBS 解释强制 scale=横向腰斩变形
+    let tc_layout = if tc_input == item.input_path {
+        item.input3d
+    } else {
+        item.output3d.as_input3d()
+    };
     let sess = if can_remux {
         shared.transcoder.ensure_remux(id, d, &tc_input, &shared.ffmpeg, input_secs)
     } else {
-        shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, item.stereo, input_secs, interlaced)
+        shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, tc_layout, input_secs, interlaced)
     };
     let sess = match sess {
         Ok(s) => s,

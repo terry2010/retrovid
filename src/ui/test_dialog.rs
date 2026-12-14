@@ -131,14 +131,19 @@ impl TestDialogState {
         }
     }
 
-    /// 自动布局判定：OU 家族或竖屏源 → Horizontal
+    /// 自动布局判定：OU 家族 → Horizontal（原始左/成品右）——
+    /// 上下堆叠眼球在纵向三段里被压成极扁条，无法目检 stereo3d 重排效果；
+    /// 其余默认纵向三段（原始视频/测试生成视频/功能按钮——用户指定）
     fn auto_layout(&mut self, job: &Job, state: &AppState) {
         if self.layout_manual {
             return;
         }
-        // 默认纵向三段：原始视频/测试生成视频/功能按钮（用户指定）
-        self.layout = PreviewLayout::Vertical;
-        let _ = (job, state);
+        self.layout = if job.resolved_input3d().is_ou_family() {
+            PreviewLayout::Horizontal
+        } else {
+            PreviewLayout::Vertical
+        };
+        let _ = state;
     }
 
     /// 测试/截图用：强制布局

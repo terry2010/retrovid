@@ -180,7 +180,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                     .animate(true)
                                     .fill(colors::progress()),
                             ))
-                        } else if job.status == JobStatus::Done {
+                        } else if job.status == JobStatus::Done && !job.is_demo() {
+                            // demo 完成不显示 Completed——试转产物是验证品而非
+                            // 转换成果，DEMO 徽章已表明身份（v1.0.2 用户实证：
+                            // 试转后列表出现 Completed 造成"已完成正式转换"误读）
                             Some(ui.label(egui::RichText::new(t!(lang, "Completed")).size(metrics::FONT_SMALL).color(colors::success())))
                         } else if job.status == JobStatus::Failed {
                             job.error.as_ref().map(|err| ui.label(egui::RichText::new(truncate_name(err, 90)).size(metrics::FONT_SMALL).color(colors::danger())))

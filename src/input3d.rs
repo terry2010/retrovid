@@ -192,6 +192,14 @@ impl Input3DFormat {
         matches!(self, Self::Flat2D)
     }
 
+    /// 打包立体家族（SBS/OU 全变体）——串流转码把 Ou 重排为 SBS 后输出
+    /// 恒为 side-by-side，frame-packing SEI 恒为 3（v1.0.2：Ou 不再是 4）
+    pub fn is_packed_stereo(&self) -> bool {
+        matches!(self,
+            Self::Sbs | Self::SbsReversed | Self::SbsHalf | Self::SbsHalfReversed |
+            Self::Ou | Self::OuReversed | Self::OuHalf | Self::OuHalfReversed)
+    }
+
     pub fn is_anaglyph(&self) -> bool {
         matches!(self, Self::AnaglyphRedCyan | Self::AnaglyphRedBlue | Self::AnaglyphRedGreen)
     }
@@ -656,5 +664,21 @@ impl Output3DFormat {
 
     pub fn is_mono(&self) -> bool {
         matches!(self, Self::Mono2D)
+    }
+
+    /// 输出格式→串流转码布局等价物（Input3DFormat）。
+    /// Ou 变体全保留——串流 vf 按变体分派 stereo3d 重排（abl/abr/ab2l/ab2r）；
+    /// SBS 族塌缩为 Sbs——串流对 half/RL 一视同仁整帧拉伸（v0.9.14 纪律）；
+    /// 其余（mono/红蓝/交错/auto）→ Flat2D——转码链按平面装盒处理（现状语义）
+    pub fn as_input3d(&self) -> Input3DFormat {
+        use Input3DFormat as I;
+        match self {
+            Self::Sbs | Self::SbsReversed | Self::SbsHalf | Self::SbsHalfReversed => I::Sbs,
+            Self::Ou => I::Ou,
+            Self::OuReversed => I::OuReversed,
+            Self::OuHalf => I::OuHalf,
+            Self::OuHalfReversed => I::OuHalfReversed,
+            _ => I::Flat2D,
+        }
     }
 }

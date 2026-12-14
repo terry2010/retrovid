@@ -169,9 +169,9 @@ fn endpoint_matrix_devices_and_items() {
     let ext_sub = video.with_extension("srt");
     std::fs::write(&ext_sub, "1\n00:00:01,000 --> 00:00:02,000\nhi\n").unwrap();
     let items = vec![
-        ServeItem { id: 1, name: "平面无字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None },
-        ServeItem { id: 2, name: "外挂字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::External(ext_sub.clone()), stereo: StereoKind::None },
-        ServeItem { id: 3, name: "立体片".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::Embedded(0), stereo: StereoKind::Sbs },
+        ServeItem { id: 1, name: "平面无字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+        ServeItem { id: 2, name: "外挂字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::External(ext_sub.clone()), stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+        ServeItem { id: 3, name: "立体片".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::Embedded(0), stereo: StereoKind::Sbs, input3d: retrovid::input3d::Input3DFormat::Sbs, output3d: retrovid::input3d::Output3DFormat::Sbs },
     ];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 设备族索引页矩阵
@@ -392,7 +392,7 @@ fn rich_state_endpoints_during_transcode() {
         return;
     }
     let items = vec![
-        ServeItem { id: 88, name: "富状态".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None },
+        ServeItem { id: 88, name: "富状态".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
     ];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 触发转码
@@ -457,7 +457,7 @@ fn endpoint_error_branches() {
         return;
     }
     let items = vec![
-        ServeItem { id: 55, name: "无字幕item".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None },
+        ServeItem { id: 55, name: "无字幕item".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
     ];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 严格资源端点——显式 item 查找，不存在必须 404
@@ -509,7 +509,7 @@ fn vod_and_diag_asset_endpoints() {
         return;
     }
     let items = vec![
-        ServeItem { id: 77, name: "vod测试".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None },
+        ServeItem { id: 77, name: "vod测试".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
     ];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // /vod——无 remux 产物时的行为（404/受控）与存在 item 的决策路径

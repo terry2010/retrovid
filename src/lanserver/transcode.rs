@@ -147,9 +147,13 @@ fn xcode_args(
     }
     args.push("-vf".into());
     args.push(vf.into());
-    // 关键帧对齐分片边界——独立于 fps 的强制表达
+    // 关键帧对齐分片边界——独立于 fps 的强制表达。
+    // 网格必须锚定 SEG_SECS 常量而非字面量（v1.0.1 审计——两处独立
+    // 维护的"4"是错位漂移的潜伏引信：改常量不改表达式=分片边界漂移）
+    let kf_expr = format!("expr:gte(t,n_forced*{SEG_SECS})");
+    args.push("-force_key_frames".into());
+    args.push(kf_expr.into());
     for a in [
-        "-force_key_frames", "expr:gte(t,n_forced*4)",
         "-c:a", "aac", "-b:a", prof.audio_bitrate, "-ac", "2",
         "-af", "aformat=channel_layouts=stereo:sample_rates=48000,loudnorm=I=-14:TP=-1.5:LRA=11",
         "-ar", "48000",
@@ -1265,9 +1269,19 @@ pub fn slog(msg: &str) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        let s = now.as_secs();
-        // 本地时分秒——日志给人看，UTC 偏移心算成本不值得精确时区库
-        format!("{:02}:{:02}:{:02}.{:03}", (s / 3600) % 24, (s / 60) % 60, s % 60, now.subsec_millis())
+        let s = now.as_secs() as i64;
+        // 真本地时区（v1.0.1 审计修复）——旧实现是 UTC 时分秒却注释"本地"，
+        // UTC+8/+9 用户对照壁钟排查错位 8-9 小时。libc::localtime_r 已在
+        // 依赖树（非 unix 退化回 UTC 近似——windows 调试 ergonomics 次要）
+        #[cfg(unix)]
+        let (hh, mm, ss) = unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&s as *const i64, &mut tm);
+            (tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32)
+        };
+        #[cfg(not(unix))]
+        let (hh, mm, ss) = ((s / 3600) % 24, (s / 60) % 60, s % 60);
+        format!("{hh:02}:{mm:02}:{ss:02}.{:03}", now.subsec_millis())
     };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         use std::io::Write;

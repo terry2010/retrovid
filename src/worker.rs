@@ -35,8 +35,25 @@ impl<F: FnMut(f32, u64, Option<u64>) + Send, L: FnMut(&str) + Send> ProgressSink
     }
 }
 
+/// 取消错误的类型化标记（v1.0.1 stringly-typed 根修）——downcast 分类
+/// 替代 error 字符串包含检查，重构/改文案不再 silently 破坏取消语义
+#[derive(Debug)]
+pub struct ConversionCancelled;
+
+impl std::fmt::Display for ConversionCancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "conversion cancelled")
+    }
+}
+
+impl std::error::Error for ConversionCancelled {}
+
 pub struct Converter {
     pub bins: FFmpegBins,
+    /// ffmpeg 子进程 pid 注册槽（v1.0.1 shutdown 竞态根修）——spawn 即登记、
+    /// wait 后清零。on_exit 直读直杀：不再依赖 worker 读循环的观察延迟
+    /// （-progress 输出间隔可达秒级，固定 400ms 宽限会把 ffmpeg 孤儿化）
+    pid_slot: Option<Arc<std::sync::atomic::AtomicU32>>,
 }
 
 /// 字幕准备结果
@@ -53,7 +70,13 @@ pub struct SubtitlePrep {
 
 impl Converter {
     pub fn new(bins: FFmpegBins) -> Self {
-        Self { bins }
+        Self { bins, pid_slot: None }
+    }
+
+    /// 挂载 pid 注册槽——worker 主链专用（probe/测试对话框无 shutdown 竞态不挂）
+    pub fn with_pid_slot(mut self, slot: Arc<std::sync::atomic::AtomicU32>) -> Self {
+        self.pid_slot = Some(slot);
+        self
     }
 
     /// 探测输入文件
@@ -222,6 +245,10 @@ impl Converter {
                 cmd.current_dir(dir);
             }
         let mut child = cmd.spawn().context("无法启动 ffmpeg")?;
+        // spawn 即登记 pid——on_exit 直杀通道（worker 观察延迟不再生死攸关）
+        if let Some(slot) = &self.pid_slot {
+            slot.store(child.id(), std::sync::atomic::Ordering::Relaxed);
+        }
 
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -277,12 +304,16 @@ impl Converter {
         }
 
         let status = child.wait().context("等待 ffmpeg 退出失败")?;
+        // 进程已回收——注册槽清零（死后 pid 可被系统复用，必须即时摘牌）
+        if let Some(slot) = &self.pid_slot {
+            slot.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
         let _ = stderr_thread.join();
         let tail = stderr_tail.lock().unwrap().join("\n");
 
         if cancel.load(Ordering::Relaxed) || killed {
             let _ = std::fs::remove_file(&part_output);
-            return Err(anyhow!("conversion cancelled"));
+            return Err(ConversionCancelled.into());
         }
         if !status.success() {
             let _ = std::fs::remove_file(&part_output);

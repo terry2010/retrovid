@@ -87,6 +87,8 @@ pub struct AppState {
     task_tx: Sender<ConversionTask>,
     event_rx: Receiver<JobEvent>,
     cancel_flag: Arc<AtomicBool>,
+    /// worker ffmpeg 子进程 pid（shutdown 直杀通道——v1.0.1 竞态根修）
+    pub worker_pid: Arc<std::sync::atomic::AtomicU32>,
     probe_tx: Sender<(u64, PathBuf)>,
     probe_rx: Receiver<ProbeEvent>,
 }
@@ -107,6 +109,7 @@ impl AppState {
         let (task_tx, task_rx) = mpsc::channel::<ConversionTask>();
         let (event_tx, event_rx) = mpsc::channel::<JobEvent>();
         let cancel_flag = Arc::new(AtomicBool::new(false));
+        let worker_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
         // ffmpeg 定位
         let custom = if settings.ffmpeg_mode == "custom" && !settings.ffmpeg_custom_path.is_empty() {
@@ -126,8 +129,9 @@ impl AppState {
         if let Some(b) = &bins {
             let bins = b.clone();
             let cancel = cancel_flag.clone();
+            let pid_slot = worker_pid.clone();
             std::thread::spawn(move || {
-                worker_loop(task_rx, event_tx, bins, cancel);
+                worker_loop(task_rx, event_tx, bins, cancel, pid_slot);
             });
         }
 
@@ -177,6 +181,7 @@ impl AppState {
             stream_qr: None,
             task_tx,
             event_rx,
+            worker_pid,
             cancel_flag,
             probe_tx,
             probe_rx,
@@ -449,7 +454,7 @@ impl AppState {
 
     /// 开始全部排队任务
     pub fn start_all(&mut self) {
-        self.cancel_flag.store(false, Ordering::Relaxed);
+        // 同 start_job——取消消费权归 worker 任务起点，派发侧永不重置
         let queued_ids: Vec<u64> = self.queue.jobs.iter()
             .filter(|j| j.status == JobStatus::Queued)
             .map(|j| j.id)
@@ -468,7 +473,9 @@ impl AppState {
 
     /// 单个任务开始（完整转换或试转）
     pub fn start_job(&mut self, id: u64, demo_secs: Option<u64>) {
-        self.cancel_flag.store(false, Ordering::Relaxed);
+        // cancel_flag 不在此重置（v1.0.1 竞态根修）——取消语义归 worker 消费：
+        // 任务起点才清零。若在派发侧重置，用户取消后立刻启动新任务会把
+        // 尚未被 worker 观察到的取消抹掉——旧转换僵尸化烧满全程
         // 重置状态
         if let Some(job) = self.queue.get_mut(id) {
             job.demo_secs = demo_secs;
@@ -557,14 +564,22 @@ impl AppState {
                 }
                 JobEvent::Failed { id, error } => {
                     if let Some(job) = self.queue.get_mut(id) {
-                        // 取消导致的失败标记为 Cancelled
-                        job.status = if error.contains("conversion cancelled") { JobStatus::Cancelled } else { JobStatus::Failed };
+                        job.status = JobStatus::Failed;
                         job.error = Some(error.clone());
                     }
                     if self.running_job == Some(id) {
                         self.running_job = None;
                     }
                     self.log(crate::i18n::trf(self.lang(), "Failed: {error}", &[&error]));
+                }
+                JobEvent::Cancelled { id } => {
+                    if let Some(job) = self.queue.get_mut(id) {
+                        job.status = JobStatus::Cancelled;
+                    }
+                    if self.running_job == Some(id) {
+                        self.running_job = None;
+                    }
+                    self.log(crate::i18n::tr(self.lang(), "Cancelled").to_string());
                 }
                 JobEvent::Log { id, line } => {
                     let name = self.queue.get(id).map(|j| j.file_name()).unwrap_or_default();
@@ -637,10 +652,16 @@ fn worker_loop(
     tx: Sender<JobEvent>,
     bins: FFmpegBins,
     cancel: Arc<AtomicBool>,
+    pid_slot: Arc<std::sync::atomic::AtomicU32>,
 ) {
-    let converter = Converter::new(bins);
+    let converter = Converter::new(bins).with_pid_slot(pid_slot);
     for task in rx {
         let id = task.job_id;
+        // 取消消费点（v1.0.1 竞态根修）：stale cancel 在任务起点清零——
+        // 语义="取消派发时正在运行的那个转换"。上一任务的取消已被其死亡
+        // 消费，不得污染后继任务；任务运行中新到的取消在清零之后置位，
+        // 读循环必然观察到——时序无洞
+        cancel.store(false, Ordering::Relaxed);
         // v0.5.3 审计四轮：panic 隔离——worker 线程 panic 不再静默杀死整个转换系统
         // （线程死后 job 永卡 Running+队列后续全灭）。单任务 panic 降级为该任务失败
         if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -704,7 +725,12 @@ fn process_task(
                 let _ = tx.send(JobEvent::Done { id, output });
             }
             Err(e) => {
-                let _ = tx.send(JobEvent::Failed { id, error: e.to_string() });
+                // 类型化分类——取消不再是字符串匹配的伪失败
+                if e.downcast_ref::<crate::worker::ConversionCancelled>().is_some() {
+                    let _ = tx.send(JobEvent::Cancelled { id });
+                } else {
+                    let _ = tx.send(JobEvent::Failed { id, error: e.to_string() });
+                }
             }
         }
         // v0.5.0 审计修复：取消标志消费后复位——原实现标志残留导致队列后续

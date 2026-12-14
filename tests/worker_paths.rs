@@ -125,3 +125,115 @@ fn conversion_eta_progress_events() {
     }
     assert!(saw_progress, "进度事件链覆盖");
 }
+
+/// shutdown 直杀机制全链回归（v1.0.1 竞态根修）——pid 注册/存活/直杀/摘牌生命周期。
+/// 场景复刻 on_exit：转换进行中直接 SIGKILL 已登记 pid（不再依赖 worker
+/// 观察延迟），转换必须收敛到终态且注册槽清零
+#[test]
+fn shutdown_direct_kill_lifecycle() {
+    let Some(asset) = long_asset() else { return };
+    let out_dir = std::env::temp_dir().join(format!("rv-shutkill-{}", std::process::id()));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.output_dir = out_dir.clone();
+    app.add_files(vec![asset]);
+    let id = app.queue.jobs[0].id;
+    app.start_job(id, None);
+    // 等转换运行+pid 注册——注册槽非零是 shutdown 直杀的前提
+    let mut registered = false;
+    for _ in 0..80 {
+        app.handle_events();
+        let pid = app.worker_pid.load(std::sync::atomic::Ordering::Relaxed);
+        if pid != 0 {
+            // pid 必须指向真实存活进程
+            #[cfg(unix)]
+            {
+                let alive = unsafe { libc::kill(pid as i32, 0) } == 0;
+                assert!(alive, "注册的 pid={pid} 必须存活");
+            }
+            registered = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(registered, "转换运行期 pid 必须注册");
+    // 复刻 on_exit 顺序：cancel 置位+直杀（不等 worker 观察）
+    app.cancel_running();
+    let pid = app.worker_pid.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(unix)]
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    // 泵到终态——直杀后 worker 读 EOF 收敛
+    let mut terminal = false;
+    for _ in 0..120 {
+        app.handle_events();
+        if matches!(app.queue.get(id).map(|j| &j.status), Some(retrovid::queue::JobStatus::Cancelled | retrovid::queue::JobStatus::Failed)) {
+            terminal = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(terminal, "直杀后必须收敛终态");
+    // 注册槽最终清零（wait 回收后摘牌）
+    let mut cleared = false;
+    for _ in 0..40 {
+        if app.worker_pid.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            cleared = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(cleared, "wait 回收后注册槽必须清零");
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// cancel-reset 竞态回归锁（v1.0.1 根修）——取消后立刻派发新任务，
+/// 进行中的转换仍必须被杀死。旧设计 start_job 重置 cancel_flag 会把
+/// 未观察的取消抹掉=转换僵尸化；worker 消费语义下时序无洞
+#[test]
+fn cancel_survives_immediate_redispatch() {
+    let Some(asset) = long_asset() else { return };
+    let asset2 = asset.clone(); // 同源异任务——worker 串行不冲突
+    let out_dir = std::env::temp_dir().join(format!("rv-race-{}", std::process::id()));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.output_dir = out_dir.clone();
+    app.add_files(vec![asset, asset2]);
+    let id_a = app.queue.jobs[0].id;
+    let id_b = app.queue.jobs[1].id;
+    app.start_job(id_a, None);
+    // 等 A 运行
+    let mut running = false;
+    for _ in 0..60 {
+        app.handle_events();
+        if matches!(app.queue.get(id_a).map(|j| &j.status), Some(retrovid::queue::JobStatus::Running)) {
+            running = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(running, "A 进入运行态");
+    // 竞态复刻：取消与再派发紧贴——旧设计此处抹掉取消
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.cancel_running();
+    app.start_job(id_b, None); // 立刻派发 B——不得影响 A 的死亡
+    // A 必须到终态（Cancelled/Failed）
+    let mut a_terminal = false;
+    for _ in 0..120 {
+        app.handle_events();
+        if matches!(app.queue.get(id_a).map(|j| &j.status), Some(retrovid::queue::JobStatus::Cancelled | retrovid::queue::JobStatus::Failed)) {
+            a_terminal = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(a_terminal, "取消必须杀死 A 即使 B 已派发");
+    // B 不得 insta-die——stale cancel 不得污染后继（消费语义另一面）：
+    // B 应当活着（Running/Queued）或已完成——绝不能 Cancelled/Failed
+    app.handle_events();
+    let b_status = app.queue.get(id_b).map(|j| format!("{:?}", j.status)).unwrap_or_default();
+    assert!(!b_status.contains("Cancelled"), "B 不得被 A 的取消污染: {b_status}");
+    // 收尾——杀掉 B 防测试后孤儿
+    app.cancel_running();
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let _ = std::fs::remove_dir_all(&out_dir);
+}

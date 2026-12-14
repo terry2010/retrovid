@@ -55,6 +55,13 @@ impl eframe::App for RetroVidApp {
     fn on_exit(&mut self) {
         let converting = self.state.is_converting();
         self.state.shutdown_conversions();
+        // v1.0.1 shutdown 竞态根修：直杀已登记 pid——不再依赖 worker 读循环
+        // 在 400ms 宽限内观察到 cancel（-progress 输出间隔可达秒级，观察
+        // 失败=ffmpeg 孤儿化烧 CPU 到完成）。SIGKILL 瞬死无等待窗口
+        let pid = self.state.worker_pid.load(std::sync::atomic::Ordering::Relaxed);
+        if pid != 0 {
+            kill_pid_gracefully(pid);
+        }
         // LAN 服务器显式停——HLS 转码 ffmpeg 不能成孤儿（同 v0.5.4 纪律）
         if let Some(mut srv) = self.state.lan_server.take() {
             srv.stop();
@@ -70,6 +77,19 @@ impl eframe::App for RetroVidApp {
     }
 }
 
+
+/// 按 pid 直杀 ffmpeg（unix=SIGKILL 瞬杀）。Windows 无 libc::kill——
+/// 退化保留 400ms 宽限由 worker 读循环 observe-kill（平台退化清单同款，
+/// AGENTS.md windows 退化记载一致）
+#[cfg(unix)]
+pub(crate) fn kill_pid_gracefully(pid: u32) {
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+}
+
+#[cfg(not(unix))]
+pub(crate) fn kill_pid_gracefully(_pid: u32) {
+    // windows 退化——见上注释
+}
 
 /// 独立 OS 窗口（原生视口）——三窗统一外壳。
 /// 注意：绝不能在应用首帧开窗——egui 0.38/macOS 首帧建 surface 会永久空白

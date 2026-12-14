@@ -51,6 +51,8 @@ pub struct TestDialogState {
     pub output_file: Option<PathBuf>,
     // 转换线程
     cancel: Arc<AtomicBool>,
+    /// 试转 ffmpeg pid（shutdown 直杀——主队列同款 v1.0.1 竞态根修）
+    child_pid: Arc<std::sync::atomic::AtomicU32>,
     event_rx: Option<Receiver<TestEvent>>,
     // 布局
     layout: PreviewLayout,
@@ -104,6 +106,7 @@ impl TestDialogState {
             out_texture: None,
             output_file: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            child_pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             event_rx: None,
             layout: PreviewLayout::Vertical,
             layout_manual: false,
@@ -964,11 +967,12 @@ impl TestDialogState {
         let (tx, rx) = mpsc::channel::<TestEvent>();
         self.event_rx = Some(rx);
         let cancel = self.cancel.clone();
+        let pid_slot = self.child_pid.clone();
         let work_dir = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id()));
         let lang_copy = self.lang;
 
         std::thread::spawn(move || {
-            let converter = Converter::new(bins);
+            let converter = Converter::new(bins).with_pid_slot(pid_slot);
             // 字幕准备
             let prep_job = {
                 let mut j = job.clone();
@@ -1009,6 +1013,12 @@ impl TestDialogState {
 
     pub fn shutdown(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+        // 直杀已登记 pid（主队列同款）——试转 ffmpeg 不得孤儿化。
+        // 只杀一次：SIGKILL 后槽位由 worker 的 wait 清零，重复读必然为 0
+        let pid = self.child_pid.load(Ordering::Relaxed);
+        if pid != 0 {
+            crate::ui::kill_pid_gracefully(pid);
+        }
         self.src_player.stop();
         self.out_player.stop();
     }

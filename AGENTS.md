@@ -66,6 +66,13 @@ open target/release/RetroVid.app # 实机验证打包品
 `bash scripts/package_macos.sh` 生成 `target/release/RetroVid.app`——用户只测这个路径的包。
 提醒用户 ⌘Q 完全退出旧实例再重开（egui 进程不退出会跑到旧二进制）。
 
+## 转换生命周期纪律（v1.0.1 审计实证）
+
+1. **shutdown 杀 ffmpeg 不得依赖 worker 读循环观察 cancel**——`-progress` 输出间隔可达秒级，固定宽限 sleep 必然存在观察不到的窗口=ffmpeg 孤儿化烧 CPU 到完成。正解=pid 注册表直杀：convert spawn 即登记 `worker_pid`、wait 后清零，on_exit `libc::kill(SIGKILL)` 直读直杀零延迟。windows 无 libc::kill 退化保留宽限（平台退化清单一致）
+2. **cancel flag 是单次消费语义——派发侧永不重置**——`start_job`/`start_all` 重置 cancel 会把"已发出但 worker 尚未观察"的取消抹掉（取消后立刻启动新任务=旧转换僵尸化）。正解=worker 在任务起点消费清零：stale cancel 不污染后继，运行中新取消在清零之后置位必被观察——时序无洞。回归锁 `cancel_survives_immediate_redispatch`
+3. **取消分类必须类型化**——error 字符串包含检查（"conversion cancelled"）是 stringly-typed 隐式契约，重构/改文案 silent 破坏。正解=`ConversionCancelled` 错误类型+downcast+`JobEvent::Cancelled` 专用变体
+4. **test_dialog 的每转换新建 Arc<AtomicBool> 是更优模式**——取消作用域绑定单次转换对象，天然免疫 reset 竞态
+
 ## 永远不要
 
 - **python 锚点字符串编辑大文件后不审计函数清单**——v1.0.1 实证事故：探针删除逻辑锚点误算，把 5819694 已提交的 `lru_evict_partial_dirs_use_dir_mtime` 测试整块吞掉，diff 抽查才发现。**批量 python 编辑后必须做函数级对账**：`git show HEAD:file | grep -oE "fn \w+" | sort` vs 当前——丢失为零才准提交

@@ -169,6 +169,9 @@ pub enum JobEvent {
     Progress { id: u64, progress: f32, out_time_us: u64, eta_secs: Option<u64> },
     Done { id: u64, output: PathBuf },
     Failed { id: u64, error: String },
+    /// 用户取消的专用变体（v1.0.1 stringly-typed 根修）——取消不再伪装成
+    /// "含特定字符串的失败"经 error 文本分类
+    Cancelled { id: u64 },
     Log { id: u64, line: String },
 }
 

@@ -71,7 +71,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         // 更新可用徽标（v1.0.1）——罕见才打扰：仅检查到有新版时出现，
                         // 点击直达设置页（下载链接在 Updates 区块）
                         if let crate::app::UpdateState::Done(Some(info)) = &state.update_state {
-                            let badge = format!("↑ {}", info.latest);
+                            let badge = format!("{} {}", icons::UPDATE, info.latest);
                             let btn = egui::Button::new(egui::RichText::new(badge).color(colors::accent()));
                             let hover = crate::i18n::trf(lang, "New version available: {}", &[&info.latest]);
                             if ui.add(btn).on_hover_text(hover).clicked() {

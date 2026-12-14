@@ -124,7 +124,8 @@ fn topbar_update_badge_appears_only_when_newer() {
         app
     );
     harness.run_steps(2);
-    assert!(harness.query_all_by_label_contains("↑").next().is_none(),
+    let arrow = retrovid::ui::theme::icons::UPDATE.to_string();
+    assert!(harness.query_all_by_label_contains(&arrow).next().is_none(),
             "Idle 态不应有更新徽标");
     // 有新版——徽标出现且点击直达设置页
     harness.state_mut().update_state = UpdateState::Done(Some(UpdateInfo {
@@ -134,7 +135,7 @@ fn topbar_update_badge_appears_only_when_newer() {
     }));
     harness.run_steps(2);
     let clicked = {
-        let mut nodes = harness.query_all_by_label_contains("↑ 9.9.9");
+        let mut nodes = harness.query_all_by_label_contains("9.9.9");
         nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
     };
     assert!(clicked, "更新徽标应可见可点");

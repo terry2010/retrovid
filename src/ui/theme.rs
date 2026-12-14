@@ -493,6 +493,7 @@ pub mod icons {
     pub const PAUSE: &str = ph::PAUSE;
     pub const STOP: &str = ph::STOP;
     pub const SETTINGS: &str = ph::GEAR_SIX;
+    pub const UPDATE: &str = ph::ARROW_LINE_UP;
     pub const FOLDER_OPEN: &str = ph::FOLDER_OPEN;
     pub const FOLDER: &str = ph::FOLDER;
     pub const TRASH: &str = ph::TRASH;

@@ -872,7 +872,7 @@ impl TranscodeManager {
             generation: 1,
             input: input.to_path_buf(),
             ffmpeg: ffmpeg.to_path_buf(),
-            stereo: super::StereoKind::None,
+            stereo: crate::lanserver::StereoKind::None,
             last_restart: None,
             dev,
             remux: true,
@@ -1958,6 +1958,69 @@ mod tests {
     }
 
     /// holes 记账——追加合并相邻/重叠区间（跳转驱动的收敛不变量）
+    /// 回填 respawn 直调行为锁（v1.0.1 覆盖率攻坚）——transcode 294-314
+    /// 簇此前零覆盖：洞核销顺序/spawn 启动/限时参数三件套
+    #[test]
+    fn respawn_hole_debits_first_and_spawns_limited() {
+        let bins = match crate::ffmpeg::locate(None) { Ok(b) => b, Err(_) => return };
+        let uniq = format!("backfill-test-{}-{}", std::process::id(), 1);
+        let dir = cache_root().join(&uniq);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 两洞档案——回填必须取首洞且即时核销
+        write_holes(&dir, &[(10, 14), (40, 42)]);
+        // 输入资产——短源够 spawn 即可（respawn 后立刻 kill，不依赖产出）
+        let input = dir.join("in.mkv");
+        let st = std::process::Command::new(&bins.ffmpeg)
+            .args(["-hide_banner","-loglevel","error","-y","-f","lavfi","-i","testsrc2=size=320x240:rate=24:duration=30","-c:v","libx264","-crf","30","-preset","ultrafast"])
+            .arg(&input).output().unwrap();
+        assert!(st.status.success());
+        let mut sg = Session {
+            dir: dir.clone(),
+            started: Instant::now(),
+            last_touch: Instant::now(),
+            done: false, failed: false,
+            child: None,
+            stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+            input_secs: Some(30.0),
+            generation: 1,
+            input: input.clone(),
+            ffmpeg: bins.ffmpeg.clone(),
+            stereo: crate::lanserver::StereoKind::None,
+            last_restart: None,
+            dev: crate::lanserver::device::DeviceKind::N3ds,
+            remux: false,
+            suspended: std::sync::atomic::AtomicBool::new(false),
+        };
+        respawn_hole_locked(&mut sg);
+        // 断言 1——首洞核销，次洞存留（串行收敛语义）
+        let rest = read_holes(&dir);
+        assert_eq!(rest, vec![(40, 42)], "首洞必须即时核销只留次洞: {rest:?}");
+        // 断言 2——child 已 spawn
+        assert!(sg.child.is_some(), "回填必须 spawn ffmpeg");
+        // 断言 3——in-progress 所有权标记（respawn 写入）
+        assert!(dir.join("in-progress.flag").exists(), "respawn 必须写所有权");
+        // 清理——kill 防泄漏
+        if let Some(mut c) = sg.child.take() { let _ = c.kill(); let _ = c.wait(); }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回填命令参数级验证——-ss 起点/-t 限时/start_number 三件套必须命中洞几何
+    #[test]
+    fn respawn_hole_args_hit_hole_geometry() {
+        // xcode_args 直测——回填分支 resume=(seq,secs)+limit 组合
+        let dir = std::path::Path::new("/tmp/nonexist-xcode-test");
+        let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        let args = xcode_args(
+            &prof, std::path::Path::new("/tmp/in.mkv"), dir,
+            Some((10, 40.0)), Some(20.0), crate::lanserver::StereoKind::None,
+        );
+        let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
+        let joined = flat.join(" ");
+        assert!(joined.contains("-ss 40.000"), "洞起点 ss: {joined}");
+        assert!(joined.contains("-t 20.000"), "洞长限时: {joined}");
+        assert!(joined.contains("-start_number 10"), "洞序号: {joined}");
+    }
+
     #[test]
     fn holes_merge_adjacent_and_overlap() {
         let dir = std::env::temp_dir().join(format!("holes-merge-{}", std::process::id()));

@@ -261,15 +261,7 @@ async fn player_page(
             let (label, srclang) = probe_cached(&shared, &item.input_path)
                 .and_then(|pr| {
                     pr.subtitle_streams.iter().find(|s| s.index == *idx).map(|s| {
-                        let lang = s.language.clone().unwrap_or_else(|| "und".into());
-                        let label = match lang.as_str() {
-                            "chi" | "zho" | "zh" | "chs" => "中文".to_string(),
-                            "eng" | "en" => "English".to_string(),
-                            "jpn" | "ja" => "日本語".to_string(),
-                            other => other.to_string(),
-                        };
-                        let title = s.title.clone().map(|t| format!(" {t}")).unwrap_or_default();
-                        (format!("{label}{title}"), lang)
+                        embedded_track_label(s.language.as_deref(), s.title.as_deref())
                     })
                 })
                 .unwrap_or_else(|| (format!("Track {idx}"), "und".into()));
@@ -637,6 +629,11 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
     if !seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') || seg.contains("..") {
         return (StatusCode::BAD_REQUEST, "bad segment").into_response();
     }
+    // .tmp 显式拒绝——temp_file 原子写的纵深：写入中半成品分片即使被
+    // 手工构造 URL 直探也不服务（清单永不引用 .tmp——正常客户端无此流量）
+    if seg.ends_with(".tmp") {
+        return (StatusCode::NOT_FOUND, "segment in progress").into_response();
+    }
     shared.transcoder.touch(id, d);
     // 播放进度推断：seg00042.ts → 42
     if let Some(numstr) = seg.strip_prefix("seg").and_then(|s| s.strip_suffix(".ts"))
@@ -712,6 +709,20 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
 /// 多语版本/多字幕文件时无法分辨。从外挂文件名语言标记推断友好名：
 /// movie.chs.srt→简体中文、movie.zh-TW.srt→繁體中文、movie.eng.srt→English……
 /// 未知标记保留原文（用户自己的命名最亲切），无标记用文件名主体
+/// 内嵌字幕轨标签映射（纯函数可测）——ISO 语言码→友好名+title 拼接。
+/// 返回 (label, srclang)：友好标签给用户看，srclang 原码给播放器 track 元素
+pub(crate) fn embedded_track_label(lang: Option<&str>, title: Option<&str>) -> (String, String) {
+    let lang = lang.unwrap_or("und");
+    let label = match lang {
+        "chi" | "zho" | "zh" | "chs" => "中文".to_string(),
+        "eng" | "en" => "English".to_string(),
+        "jpn" | "ja" => "日本語".to_string(),
+        other => other.to_string(),
+    };
+    let title = title.map(|t| format!(" {t}")).unwrap_or_default();
+    (format!("{label}{title}"), lang.to_string())
+}
+
 pub(crate) fn sub_label(path: &std::path::Path) -> (String, &'static str) {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
     // 最后一段 `.` 分隔作为语言标记候选——chs/zh-CN/eng/简体…
@@ -945,6 +956,22 @@ mod tests {
 
     /// playlist 手术文本逻辑——直接合成 playlist 覆盖：
     /// 头部直通/sequence 改写/起点前剔除/ENDLIST 保留/边缘（单分片/越界）
+    #[test]
+    fn embedded_track_label_mapping() {
+        // ISO 三字母/两字母同族归一——国人资源内嵌轨实测分布
+        assert_eq!(super::embedded_track_label(Some("chi"), None).0, "中文");
+        assert_eq!(super::embedded_track_label(Some("zho"), None).0, "中文");
+        assert_eq!(super::embedded_track_label(Some("eng"), None).0, "English");
+        assert_eq!(super::embedded_track_label(Some("jpn"), None).0, "日本語");
+        // title 拼接——碟片轨常带 "BD PGS" 类注释
+        let (l, s) = super::embedded_track_label(Some("eng"), Some("SDH"));
+        assert_eq!(l, "English SDH");
+        assert_eq!(s, "eng");
+        // und/缺失轨——语言码原样透出+und 兜底
+        assert_eq!(super::embedded_track_label(None, None).1, "und");
+        assert_eq!(super::embedded_track_label(Some("kor"), None).0, "kor");
+    }
+
     #[test]
     fn sub_label_filename_parsing() {
         use std::path::Path;

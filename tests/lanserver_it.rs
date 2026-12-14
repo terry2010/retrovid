@@ -188,6 +188,9 @@ fn hls_live_transcode_end_to_end() {
     // 路径穿越防线
     let (st, _, _) = http_get(port, "/live/7/psp/..%2F..%2Fetc", "x");
     assert!(st == 400 || st == 404, "穿越必须拒绝: {st}");
+    // .tmp 显式拒绝（v1.0.1 temp_file 纵深）——写入中半成品即使手工直探也不服务
+    let (st, _, _) = http_get(port, "/live/7/psp/seg00000.ts.tmp", "x");
+    assert_eq!(st, 404, ".tmp 半成品必须拒绝: {st}");
     // 播放状态推断——segment 访问后应有记录
     let plays = retrovid::lanserver::infer_playback(&srv.shared);
     assert!(!plays.is_empty(), "播放状态推断应有条目");

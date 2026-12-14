@@ -69,7 +69,7 @@ Style: Default,{font},{size},{primary},&H000000FF,{outline},&H00000000,\
 \n\
 [Events]\n\
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-        font = style.font_name,
+        font = sanitize_font_name(&style.font_name),
         size = style.font_size,
         primary = style.primary_color,
         outline = style.outline_color,
@@ -137,11 +137,18 @@ fn escape_ass_text(text: &str) -> String {
     text.replace('{', "｛").replace('}', "｝")
 }
 
+/// 字体名消毒——ASS Style 行与 force_style 串均为逗号分隔结构，
+/// 用户可编辑字段含逗号/换行/冒号会破坏整体格式（转换谜语失败）。
+/// 剔除结构性字符而非拒绝——字体名几乎不可能合法含这些字符
+pub fn sanitize_font_name(name: &str) -> String {
+    name.chars().filter(|c| !matches!(c, ',' | '\n' | '\r' | ':' | ';' | '=')).collect()
+}
+
 /// libass force_style 字符串（注入用户样式覆盖）
 pub fn force_style_string(style: &AssStyleSpec) -> String {
     format!(
         "FontName={},FontSize={},PrimaryColour={},OutlineColour={},Outline={:.1},Bold={},MarginV={}",
-        style.font_name,
+        sanitize_font_name(&style.font_name),
         style.font_size,
         style.primary_color,
         style.outline_color,
@@ -169,6 +176,23 @@ pub fn escape_filter_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn font_name_sanitized_against_structure_injection() {
+        // v1.0.1 审计修复回归锁——用户可编辑字体名含逗号/换行会破坏
+        // ASS Style 行与 force_style 串的逗号分隔结构（转换谜语失败）
+        assert_eq!(sanitize_font_name("Arial,Hello"), "ArialHello");
+        assert_eq!(sanitize_font_name("Font\nInjection"), "FontInjection");
+        assert_eq!(sanitize_font_name("a:b;c=d"), "abcd");
+        // 正常名无损——空格/连字符/汉字全保留
+        assert_eq!(sanitize_font_name("PingFang SC"), "PingFang SC");
+        assert_eq!(sanitize_font_name("Hiragino Sans"), "Hiragino Sans");
+        // force_style 集成层——注入字体名不破坏键值结构
+        let spec = AssStyleSpec { font_name: "Evil,FontSize=999".into(), ..Default::default() };
+        let fs = force_style_string(&spec);
+        assert!(!fs.contains("FontSize=999,FontSize"), "注入键不得存活: {fs}");
+        assert!(fs.contains("FontName=EvilFontSize999"));
+    }
+
     #[test]
     fn ou_margins() {
         // v0.5.1 回归：OU 布局两副本——上眼抬升+水平视差

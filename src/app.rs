@@ -456,9 +456,12 @@ impl AppState {
             .queue
             .jobs
             .iter()
-            .filter(|j| !j.is_demo())
+            // demo 任务照常投影——v1.0.2 实证事故：试转后 demo_secs 永久置位
+            // （is_demo），旧实现整项过滤=用户试转完文件从串流页消失。
+            // 正确语义：条目保留、仅屏蔽其半截产物（output_path=None 回退
+            // 实时转码原始输入），3DS 恒走 input_path 本就不受影响
             .map(|j| {
-                let output = if matches!(j.status, crate::queue::JobStatus::Done) {
+                let output = if matches!(j.status, crate::queue::JobStatus::Done) && !j.is_demo() {
                     j.output_path.clone().filter(|p| p.exists())
                 } else {
                     None
@@ -1094,6 +1097,49 @@ mod tests {
         let lib = app.lan_server.as_ref().unwrap().shared.library.read().unwrap().clone();
         let item4 = lib.iter().find(|i| i.id == id4).unwrap();
         assert_eq!(item4.stereo, crate::lanserver::StereoKind::None, "显式 Flat2D 必须压过误检");
+    }
+
+    /// demo 任务串流投影回归哨兵——v1.0.2 实证事故：试转后 demo_secs 永久置位
+    /// （is_demo=true），sync_stream_library 旧实现整项过滤=用户试转完文件从
+    /// 串流页/3DS 索引消失。正确语义：条目保留+半截产物屏蔽（回退实时转码输入）
+    #[test]
+    fn demo_job_still_projects_to_stream_library() {
+        let mut app = crate::app::AppState {
+            lan_server: Some(crate::lanserver::LanServer::start(
+                std::path::PathBuf::from("/bin/true"), std::path::PathBuf::from("/bin/true"), 0,
+            )),
+            ..Default::default()
+        };
+        // demo 任务：demo_secs=Some（试转后残留态）+ Done + 产物文件真实存在
+        let id = app.queue.add(std::path::PathBuf::from("/tmp/demo_src.mp4"), "3ds-sbs");
+        let out = std::env::temp_dir().join(format!("retrovid-test-demo-out-{}.mp4", std::process::id()));
+        std::fs::write(&out, b"fake").unwrap();
+        if let Some(job) = app.queue.get_mut(id) {
+            job.demo_secs = Some(30);
+            job.status = crate::queue::JobStatus::Done;
+            job.output_path = Some(out.clone());
+        }
+        app.sync_stream_library();
+        let lib = app.lan_server.as_ref().unwrap().shared.library.read().unwrap().clone();
+        let item = lib.iter().find(|i| i.id == id)
+            .expect("demo 任务必须投影进服务库——试转不得让文件从串流消失");
+        assert!(item.output_path.is_none(),
+            "demo 半截产物不得暴露给直发路径——必须回退实时转码原始输入");
+        // 对照：完整转换 Done 任务产物照常暴露（直发优化不受影响）
+        let id2 = app.queue.add(std::path::PathBuf::from("/tmp/full_src.mp4"), "3ds-sbs");
+        let out2 = std::env::temp_dir().join(format!("retrovid-test-full-out-{}.mp4", std::process::id()));
+        std::fs::write(&out2, b"fake").unwrap();
+        if let Some(job) = app.queue.get_mut(id2) {
+            job.status = crate::queue::JobStatus::Done;
+            job.output_path = Some(out2.clone());
+        }
+        app.sync_stream_library();
+        let lib = app.lan_server.as_ref().unwrap().shared.library.read().unwrap().clone();
+        let item2 = lib.iter().find(|i| i.id == id2).unwrap();
+        assert_eq!(item2.output_path.as_deref(), Some(out2.as_path()),
+            "完整转换产物必须照常暴露");
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&out2);
     }
 
     #[test]

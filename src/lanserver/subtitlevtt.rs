@@ -54,12 +54,24 @@ pub fn ensure_vtt(item: &ServeItem, ffmpeg: &Path) -> Option<PathBuf> {
         return Some(out);
     }
 
+    // 原子写（v1.0.1 审计修复——对齐本库 temp_file 标准）：双请求并发
+    // 或写中途崩溃时，直写路径会留下半成品 vtt 被命中缓存的读者服务——
+    // 浏览器解析失败静默无字幕。tmp+rename 读者只见全部或全无；
+    // tmp 带 pid 防同进程并发的 tmp 互踩（rename 后败者 rename 失败无害）
+    // tmp 唯一性=进程 id+调用计数——pid  alone 不区分同进程并发请求
+    // （tokio handler 真实并发形态），双写者各有独立 tmp，rename 最后
+    // 胜者完整覆盖（同参数请求产物字节相同，谁胜都正确）
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = cache_dir().join(format!(".{}-{}-{seq}.tmp", item.id, std::process::id()));
     let result = if kind == "srt" {
         // 纯文本快路径——字符集可能非 utf8，复用 subtitles 模块检测
         let raw = std::fs::read(&src_path).ok()?;
         let text = crate::subtitles::decode_to_utf8(&raw);
         let vtt = srt_to_vtt(&text);
-        std::fs::write(&out, vtt).ok().map(|_| ())
+        std::fs::write(&tmp, vtt).ok()
+            .and_then(|_| std::fs::rename(&tmp, &out).ok())
+            .map(|_| ())
     } else {
         // ass/ssa 外挂 or 内嵌轨——ffmpeg 转换/提取
         let mut args: Vec<std::ffi::OsString> = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
@@ -76,7 +88,12 @@ pub fn ensure_vtt(item: &ServeItem, ffmpeg: &Path) -> Option<PathBuf> {
             args.push("-c:s".into());
             args.push("webvtt".into());
         }
-        args.push(out.clone().into());
+        // -f 显式 muxer（v1.0.1 回归实证）——原子写改造后输出路径是
+        // 无 .vtt 后缀的 tmp，ffmpeg 按扩展名推断格式会失败：
+        // "Unable to find a suitable output format"。格式语义本就该显式
+        args.push("-f".into());
+        args.push("webvtt".into());
+        args.push(tmp.clone().into());
         // run_capture_timeout（v1.0.1 挂死根修）——本函数在 tokio HTTP handler
         // 内同步执行：病理输入无限阻塞会钉死 worker 线程。内嵌抽取读全文件
         // 远非注释旧称的"100ms 级"——健康大文件也需秒级~分钟级，120s 上限
@@ -85,7 +102,7 @@ pub fn ensure_vtt(item: &ServeItem, ffmpeg: &Path) -> Option<PathBuf> {
             &ffmpeg.to_path_buf(), &args, std::time::Duration::from_secs(120),
         ).ok().and_then(|(_, _, success)| {
             if success { Some(()) } else { None }
-        })
+        }).and_then(|_| std::fs::rename(&tmp, &out).ok())
     };
     result.and_then(|_| if out.exists() { Some(out) } else { None })
 }

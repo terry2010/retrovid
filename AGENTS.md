@@ -111,6 +111,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **homebrew-tap 自动同步**：macOS job 末尾 `scripts/update_homebrew_tap.sh` 条件执行（var `HOMEBREW_TAP_SYNC=1`+secret `HOMEBREW_TAP_TOKEN` 均已配，token=gh CLI OAuth token 带 repo scope）——发版即更新 `terry2010/homebrew-tap` 的 cask version+sha256，`brew upgrade --cask retrovid` 用户即刻可升。cask 关键点：`depends_on arch: :arm64`（CI 产物 arm64-only）；`postflight_steps` 声明式 DSL 用 `run`+`{{appdir}}` 模板 token 清 quarantine——**旧 `postflight`/system_command 写法在新 DSL 上下文不存在会报 unreadable**（v0.9.19 实证踩坑）
 
 **windows v1 平台退化（诚实清单）**：无 SIGSTOP 等价物——观看门控的冻结不生效（行为退回持续转码，NtSuspendProcess 真挂起留作迭代）；pid 存活探测退化给 mtime<120s 代理；hwaccel=auto（mac 保持显式 videotoolbox）。unix（mac/linux）行为无损。
+**ffmpeg 按扩展名推断输出格式**——原子写改造把输出重定向到无后缀 tmp 时，muxer 推断失败（"Unable to find a suitable output format"）提取全灭（v1.0.1 vtt 原子化实证，lanserver_it 集成测试抓获）。输出到 tmp 必须显式 `-f <muxer>`
 **heredoc/模板写脚本吞变量陷阱**：`cat > script.sh << EOF`（无引号）或 python/模板替换写 shell 脚本时，`$VAR` 会在写入时被展开成空串——产出脚本字面上变成 `""` 空调用，`bash -n` 查不出（语法合法），只有真跑才爆（v0.9.20 windows 打包首轮实证）。纪律：写脚本一律 quoted heredoc `<< 'EOF'` 或 python 写文件，**写后必查** `grep '\$' script.sh` 确认变量引用存活；新打包逻辑先在本地用 macOS bsdtar 等价验证再推
 **pipefail+grep -q 陷阱**：`cmd | grep -q` 在 pipefail 下因 SIGPIPE 必假——验证门必须先收集输出再 grep（fetch_ffmpeg.sh 实证）。
 

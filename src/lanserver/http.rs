@@ -523,6 +523,9 @@ async fn diag_log(
         use std::io::Write as _;
         let _ = writeln!(std::io::stderr().lock(), "[3DS-DIAG] {m}");
     }
+    // 持久化到 server.log——stderr 在 .app 场景不可回收，slog 是唯一
+    // 可事后取证的通道（v1.0.3 立体黑边诊断实证需求）
+    super::transcode::slog(&format!("[3DS-DIAG] {m}"));
     log_access(&shared, Access {
         ts: std::time::Instant::now(),
         client: peer.ip().to_string(),

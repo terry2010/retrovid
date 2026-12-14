@@ -166,7 +166,7 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
          <div style=\"padding:8px\"><button style=\"font-size:22px;padding:14px 28px;width:100%\"\
          onclick=\"var v=document.getElementById('v');v.play();this.style.display='none'\">{PLAY_TRI} PLAY</button></div>\
          <script>(function(){{var v=document.getElementById('v');if(!v)return;\
-         function beacon(m){{try{{var x=new XMLHttpRequest();x.open('GET','/diaglog?m='+encodeURIComponent(m),true);x.send(null);}}catch(e){{}}}}\
+         function beacon(m){{try{{var x=new XMLHttpRequest();x.open('GET','/diag/log?m='+encodeURIComponent(m),true);x.send(null);}}catch(e){{}}}}\
          v.addEventListener('error',function(){{var c=v.error?(v.error.code||0):-1;\
          beacon('player-error code='+c+' src={src}');\
          var d=document.createElement('div');\
@@ -175,6 +175,16 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
          document.body.insertBefore(d,v.parentNode.nextSibling);\
          }},true);\
          v.addEventListener('stalled',function(){{beacon('player-stalled src={src}');}},true);\
+         v.addEventListener('loadedmetadata',function(){{\
+         var r=v.getBoundingClientRect?v.getBoundingClientRect():{{left:0,top:0,width:0,height:0}};\
+         beacon('viddim vw='+v.videoWidth+'x'+v.videoHeight\
+         +' cw='+v.clientWidth+'x'+v.clientHeight\
+         +' r='+Math.round(r.width)+'x'+Math.round(r.height)\
+         +'@'+Math.round(r.left)+','+Math.round(r.top)\
+         +' iw='+(window.innerWidth||0)+'x'+(window.innerHeight||0)\
+         +' sw='+(screen.width||0)+'x'+(screen.height||0)\
+         +' dpr='+(window.devicePixelRatio||1)+' src={src}');\
+         }},true);\
          }})();</script>"
     );
 

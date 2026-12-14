@@ -368,7 +368,24 @@ pub fn part_path(output: &Path) -> PathBuf {
 
 /// 输出路径冲突时追加 _1 _2 后缀
 pub fn dedupe_output_path(path: &Path) -> PathBuf {
-    if !path.exists() && !part_path(path).exists() {
+    // 陈旧 .part 回收（v1.0.1 审计修复）——crash/退出残留的半成品
+    // 不可续传（单 pass 编码无续传语义）=纯垃圾：既白占磁盘（用户红线），
+    // 又被 dedupe 误判为碰撞导致输出无谓移位增殖。判活标准对齐串流
+    // in-progress 协议的 120s 语义：活跃 ffmpeg 持续写盘，mtime 超 120s
+    // 未更新=写者已死。鲜 .part（他实例/本队列进行中）仍作碰撞保护
+    fn part_is_collision(part: &Path) -> bool {
+        let Ok(meta) = std::fs::metadata(part) else { return false };
+        let fresh = meta.modified().ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|e| e.as_secs() < 120)
+            .unwrap_or(false);
+        if fresh {
+            return true; // 活跃写入——真碰撞
+        }
+        // 陈旧垃圾——回收；删失败则保守视作碰撞（移位优于覆盖未知物）
+        std::fs::remove_file(part).is_err()
+    }
+    if !path.exists() && !part_is_collision(&part_path(path)) {
         return path.to_path_buf();
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -376,7 +393,7 @@ pub fn dedupe_output_path(path: &Path) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     for i in 1..1000 {
         let candidate = parent.join(format!("{stem}_{i}{ext}"));
-        if !candidate.exists() && !part_path(&candidate).exists() {
+        if !candidate.exists() && !part_is_collision(&part_path(&candidate)) {
             return candidate;
         }
     }

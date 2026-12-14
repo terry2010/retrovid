@@ -20,6 +20,17 @@ impl RetroVidApp {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         install_cjk_fonts(&_cc.egui_ctx);
         let mut state = AppState::new();
+        // 启动清扫输出目录的陈旧 .part（v1.0.1 审计修复——用户硬盘红线）：
+        // crash/强退残留的半成品不可续传（单 pass 编码）=纯垃圾，单文件
+        // 可上 GB。此刻本进程尚未开始任何转换=无活跃写者；120s 鲜度保护
+        // 他实例的进行中转换（对齐串流 in-progress 协议语义）。
+        // 范围=输出目录顶层+一级子目录（preset subdir 结构）。放在 GUI
+        // 构造而非 AppState::new——后者被 harness 测试共用，不能让测试
+        // 扫真实用户输出目录（test_support 隔离的是配置不是输出路径）
+        let swept = crate::app::sweep_stale_parts(&state.settings.output_dir);
+        if swept > 0 {
+            state.log(format!("启动清扫：回收 {swept} 个陈旧 .part 半成品"));
+        }
         theme::install_theme(&_cc.egui_ctx, theme::ThemeMode::parse(&state.settings.theme));
         // 开发钩子：RETROVID_STREAM_WINDOW=1 启动即开串流窗+起服务（截图/联调用）
         // dev 钩子只挂"请求"——真正开窗延迟到运行 2s 后（首帧建视口 surface

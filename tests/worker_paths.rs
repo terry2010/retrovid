@@ -288,3 +288,63 @@ fn completion_collision_shifts_not_overwrites() {
     assert!(target.exists() && r2.exists(), "两变体全存活零丢失");
     let _ = std::fs::remove_dir_all(&out_dir);
 }
+
+/// v1.0.1 审计修复回归锁——陈旧 .part 回收与鲜 .part 保护。
+/// crash 残留的不可续传半成品：既占盘又误导 dedupe 移位增殖
+#[cfg(unix)]
+fn set_mtime_old(p: &std::path::Path) {
+    // mtime 回拨 1 小时——libc::utimes（已在依赖树）
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+    unsafe {
+        let mut times: [libc::timeval; 2] = std::mem::zeroed();
+        let old = libc::time(std::ptr::null_mut::<libc::time_t>()) - 3600;
+        times[0].tv_sec = old; times[1].tv_sec = old;
+        libc::utimes(c.as_ptr(), times.as_ptr());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dedupe_reclaims_stale_part_no_shift() {
+    let dir = std::env::temp_dir().join(format!("retrovid-parttest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("Movie.mkv");
+    let part = dir.join("Movie.mkv.part");
+    std::fs::write(&part, b"partial garbage").unwrap();
+    set_mtime_old(&part);
+    // 陈旧 .part——回收+不移位
+    let resolved = retrovid::worker::dedupe_output_path(&target);
+    assert_eq!(resolved, target, "陈旧 .part 必须回收且不产生移位");
+    assert!(!part.exists(), "陈旧 .part 必须被删除");
+    // 鲜 .part——视作碰撞移位保护
+    std::fs::write(&part, b"active conversion").unwrap(); // 新建=mtime 现在=鲜
+    let resolved2 = retrovid::worker::dedupe_output_path(&target);
+    assert_ne!(resolved2, target, "鲜 .part（进行中转换）必须移位保护");
+    assert!(part.exists(), "鲜 .part 不得删除");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_stale_parts_top_and_subdir() {
+    let dir = std::env::temp_dir().join(format!("retrovid-sweeptest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let sub = dir.join("psp");
+    std::fs::create_dir_all(&sub).unwrap();
+    let stale1 = dir.join("A.mkv.part");
+    let stale2 = sub.join("B.mkv.part");
+    let fresh = dir.join("C.mkv.part");
+    let normal = dir.join("D.mkv");
+    for p in [&stale1, &stale2, &fresh, &normal] {
+        std::fs::write(p, b"x").unwrap();
+    }
+    set_mtime_old(&stale1);
+    set_mtime_old(&stale2);
+    let swept = retrovid::app::sweep_stale_parts(&dir);
+    assert_eq!(swept, 2, "顶层+子目录陈旧 .part 全回收");
+    assert!(fresh.exists(), "鲜 .part 不动");
+    assert!(normal.exists(), "正常文件不动");
+    let _ = std::fs::remove_dir_all(&dir);
+}

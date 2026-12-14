@@ -83,6 +83,40 @@ pub fn expand_drop_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
+/// 输出目录陈旧 .part 清扫（v1.0.1）——顶层+一级子目录，返回回收数。
+///
+/// 与 dedupe_output_path 同款 120s 鲜度判据：活跃转换持续写盘，超时的
+/// .part 写者必死=不可续传的垃圾
+pub fn sweep_stale_parts(output_dir: &std::path::Path) -> usize {
+    let mut swept = 0;
+    let scan = |dir: &std::path::Path| {
+        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+        rd.filter_map(|e| e.ok().map(|e| e.path())).collect::<Vec<_>>()
+    };
+    let mut targets = scan(output_dir);
+    // 一级子目录（preset subdir）
+    for entry in scan(output_dir) {
+        if entry.is_dir() {
+            targets.extend(scan(&entry));
+        }
+    }
+    for p in targets {
+        let is_part = p.file_name().map(|n| n.to_string_lossy().ends_with(".part")).unwrap_or(false);
+        if !is_part {
+            continue;
+        }
+        let stale = std::fs::metadata(&p).ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .map(|e| e.as_secs() >= 120)
+            .unwrap_or(false);
+        if stale && std::fs::remove_file(&p).is_ok() {
+            swept += 1;
+        }
+    }
+    swept
+}
+
 /// probe 工作线程 → UI 事件（v0.5.0 审计修复——probe/3D识别原本在 UI 线程
 /// 同步执行：ffprobe 30-80ms+抽帧识别 100-300ms/文件，批量拖入冻结 UI 数秒）
 #[derive(Debug)]

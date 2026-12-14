@@ -517,7 +517,12 @@ async fn diag_log(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let m = params.get("m").cloned().unwrap_or_default();
-    eprintln!("[3DS-DIAG] {}", m);
+    // 容错写——HTTP handler 内 panic 虽被 tokio 隔离但杀任务即断 diag 链；
+    // 管道截断/关闭 stderr 场景 eprintln 自身会 panic（v1.0.1 崩溃报告教训）
+    {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), "[3DS-DIAG] {m}");
+    }
     log_access(&shared, Access {
         ts: std::time::Instant::now(),
         client: peer.ip().to_string(),

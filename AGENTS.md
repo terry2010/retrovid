@@ -93,6 +93,8 @@ open target/release/RetroVid.app # 实机验证打包品
 3. **隔行输入反交错插入点是链首垫改写**——yadif 必须在 split/crop/zscale 全部几何操作之前的完整帧上执行；`fc.starts_with("[0:V]")` 统一变换覆盖模板/合成/单声道全部链形状。检测=ffprobe field_order ∈ {tt,bb,tb,bt}（progressive/unknown 保守不插——yadif 白插入渐进源是画质净损失）
 4. **资源泄漏的实证方法**：/dev/fd 计数（macOS 可用）+pgrep 子进程残留——N 轮开合循环后增量必须收敛零。preview 的 kill+wait+join 链已实证无泄漏
 5. **fuzz 夹具自身也会 panic**——u32 乘法溢出在 debug 构建爆炸（`i*2654435761`）——生成器必须 wrapping_mul
+6. **Rust 打印宏是 panic 源——`app | head` 即可崩掉全 app**（v1.0.1 真实崩溃报告实证链）：println!/eprintln! 遇 EPIPE panic；**tracing_subscriber fmt 层内部也走 std eprint 机器**——stderr 断裂时每个 tracing::info! 都是 panic 点（panic 位置落在业务代码里极度误导）。三层装甲：①CLI 打印 writeln!+let _ 容错 ②tracing with_writer 自定义吞错写者（日志丢失优于崩溃）③panic 钩子绝不链 default_hook（其打印同款 panic=double-panic abort）——write_crash 文件+容错 stderr 双通道自足。回归锁 tests/broken_pipe.rs（spawn 即关双管断言退出 0）
+7. **meta-test 自解析必须字节忠实**——逐字节 push(char) 会把多字节 UTF-8 拆成乱码造成两侧提取语义 mismatch=假阳性；且假阳性报警诱发的"修复"会引入重复 key（unreachable pattern 警告是唯一能抓住它的网）
 
 ## 永远不要
 

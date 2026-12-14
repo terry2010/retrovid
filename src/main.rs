@@ -26,11 +26,15 @@ fn write_crash(msg: &str) {
             .unwrap_or(0);
         let _ = writeln!(f, "[{ts}] {msg}");
     }
-    eprintln!("retrovid crash: {msg}");
+    // 容错写 stderr（v1.0.1 真实崩溃报告根修）——eprintln! 写入失败会
+    // panic，而此处已在 panic 钩子链上：stdout/stderr 被管道截断（app | head
+    // 是最常见 shell 用法）时首次 panic 正是 EPIPE，此处再 panic=double-panic
+    // abort——崩溃报告通道自身必须不可失败，writeln! 返回 Result 可吞
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr().lock(), "retrovid crash: {msg}");
 }
 
 fn install_panic_hook() {
-    let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let loc = info.location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
@@ -39,7 +43,10 @@ fn install_panic_hook() {
             .or_else(|| info.payload().downcast_ref::<String>().map(|s| s.as_str()))
             .unwrap_or("<non-string payload>");
         write_crash(&format!("PANIC at {loc}: {payload}\nbacktrace: {:?}", std::backtrace::Backtrace::capture()));
-        default_hook(info);
+        // 不链 default_hook——其 panic 消息打印走 std eprint 机器，stderr 断裂
+        // 时钩子内再 panic=double-panic abort。write_crash 的文件+容错 stderr
+        // 已覆盖可观测性，管道死掉时反正无人看得见终端输出
+
     }));
 }
 
@@ -140,12 +147,26 @@ fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--gpu-probe") {
         gpu_probe_mode();
     }
-    // 日志
+    // 日志——容错 writer（v1.0.1 真实崩溃报告根修）：tracing fmt 层写事件
+    // 走 std eprint 机器——stderr 管道断裂（app | head 类用法）时每次日志
+    // 写入都是 panic 点，panic 位置甚至在 resolve_gpu_backend 的业务代码里。
+    // 包装写者吞错——管道死掉时日志静默丢失远优于整个 app 崩溃
+    struct TolerantStderr;
+    impl std::io::Write for TolerantStderr {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            match std::io::stderr().lock().write(buf) {
+                Ok(n) => Ok(n),
+                Err(_) => Ok(buf.len()), // 谎称全写——日志通道失败不得升级
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
+        .with_writer(|| TolerantStderr)
         .init();
     resolve_gpu_backend();
 
@@ -158,10 +179,14 @@ fn main() -> eframe::Result<()> {
     // CLI 冒烟测试出口（CI 用）
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
-        println!("retrovid {}", env!("CARGO_PKG_VERSION"));
+        // 容错打印——println! 遇断裂管道（| head / | grep 提前退出）会 panic
+        // =用户 shell 管道习惯动作即可崩掉 app（v1.0.1 真实崩溃报告实证）
+        use std::io::Write as _;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "retrovid {}", env!("CARGO_PKG_VERSION"));
         match retrovid::ffmpeg::locate(None) {
-            Ok(bins) => println!("ffmpeg: {} ({})", bins.ffmpeg.display(), bins.source),
-            Err(e) => println!("ffmpeg: 未找到 ({e})"),
+            Ok(bins) => { let _ = writeln!(out, "ffmpeg: {} ({})", bins.ffmpeg.display(), bins.source); }
+            Err(e) => { let _ = writeln!(out, "ffmpeg: 未找到 ({e})"); }
         }
         return Ok(());
     }

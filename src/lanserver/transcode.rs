@@ -70,13 +70,14 @@ fn xcode_args(
     //  实测 vf_stereo3d.c：ABOVE_BELOW_2 与 ABOVE_BELOW 像素提取全同），
     // OuHalf 眼内容纵向压缩×2，重排后须 scale=iw:ih*2 还原（与转换链
     // split_filter_chain 的 unsquish 同纪律）再进统一强拉伸
-    // setsar=1（v1.0.3 实证修复）：scale 强拉会按"保输入 DAR"自动补 SAR
-    // （bbb OU→SBS 实测 SAR 16:15、Avatar SAR 1437:2695、LionKing 32:45——
-    // 全是 scale 的 DAR 保护伪影）。非方形像素让 3DS 浏览器按错误 DAR
-    // letterbox 立体眼=上下大黑边。设备适配的立体帧必须方形像素——
-    // SAR=1 → DAR=像素比 → 每眼 5:3 撑满屏（与转换链产物 SAR=1:1 一致）
+    // setsar=1/2（v1.0.3 实证修正——setsar=1 是误诊，已反转）：播放器立体模式
+    // 按**整帧 DAR**决定每眼显示比例（v1.0.0 阿凡达 SAR 1437:2695→帧 DAR 1.78
+    // 无黑边 vs setsar=1→DAR 3.33 半高黑边 的回归对照实证；若按每眼 SAR 模型
+    // v1.0.0 会是竖向 0.89 变形，与实际不符——证伪每眼模型）。SBS 帧横向挤两眼，
+    // 像素比恒 2×每眼宽高比——要帧 DAR=屏比例 5:3 撑满，SAR 必须恒 1/2（与分辨率
+    // 无关）。这正是 homebrew 播放器对 800x240 SBS 的通行信令（setsar 1:2）。
     use crate::input3d::Input3DFormat as I;
-    let force = format!("scale={maxw}:{maxh}:force_divisible_by=2,setsar=1", maxw = prof.max_w, maxh = prof.max_h);
+    let force = format!("scale={maxw}:{maxh}:force_divisible_by=2,setsar=1/2", maxw = prof.max_w, maxh = prof.max_h);
     let vf = match layout {
         I::Ou => format!("stereo3d=abl:sbsl,{force}"),
         I::OuReversed => format!("stereo3d=abr:sbsl,{force}"),
@@ -1463,7 +1464,9 @@ fn cache_key(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DForma
     // v6：OU 家族 stereo3d 重排——旧缓存 Ou 串流是横向腰斩变形产物，必须全废
     // v7：立体强拉补 setsar=1——scale 的 DAR 保护 SAR 让 3DS 浏览器 letterbox
     // 立体眼=上下黑边；旧缓存全是非方形像素产物，必须全废重转
-    "v7".hash(&mut h);
+    // v8：setsar=1 反转为 setsar=1/2——v7 是误诊（DAR 3.33 反致半高黑边），
+    // 播放器按整帧 DAR 定立体比例，须 1:2 使帧 DAR=屏比例 5:3；旧缓存全废
+    "v8".hash(&mut h);
     canonical.to_string_lossy().hash(&mut h);
     size.hash(&mut h);
     mtime.hash(&mut h);
@@ -2439,9 +2442,10 @@ mod tests {
         let pos = args.iter().position(|a| a == "-vf").unwrap();
         let vf2d = args[pos + 1].to_string_lossy().to_string();
         assert!(vf2d.contains("force_original_aspect_ratio"), "平面片保持装盒等比: {vf2d}");
-        // v1.0.3 SAR 哨兵——立体强拉末尾必须 setsar=1（scale 的 DAR 保护 SAR
-        // 让 3DS 浏览器 letterbox 立体眼=上下黑边）；平面等比缩放禁加
-        assert!(vf.ends_with("setsar=1"), "立体帧必须方形像素 setsar=1: {vf}");
+        // v1.0.3 SAR 哨兵——立体强拉末尾必须 setsar=1/2（播放器按整帧 DAR 定
+        // 立体比例，须 SAR 1:2 使帧 DAR=屏比例 5:3 撑满；setsar=1 的 DAR 3.33
+        // 反致半高黑边=误诊已反转）；平面等比缩放禁加（须随源保 DAR）
+        assert!(vf.ends_with("setsar=1/2"), "立体帧 SAR 必须 1:2: {vf}");
         assert!(!vf2d.contains("setsar"), "平面片 SAR 须随源保 DAR: {vf2d}");
     }
 

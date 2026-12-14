@@ -70,8 +70,13 @@ fn xcode_args(
     //  实测 vf_stereo3d.c：ABOVE_BELOW_2 与 ABOVE_BELOW 像素提取全同），
     // OuHalf 眼内容纵向压缩×2，重排后须 scale=iw:ih*2 还原（与转换链
     // split_filter_chain 的 unsquish 同纪律）再进统一强拉伸
+    // setsar=1（v1.0.3 实证修复）：scale 强拉会按"保输入 DAR"自动补 SAR
+    // （bbb OU→SBS 实测 SAR 16:15、Avatar SAR 1437:2695、LionKing 32:45——
+    // 全是 scale 的 DAR 保护伪影）。非方形像素让 3DS 浏览器按错误 DAR
+    // letterbox 立体眼=上下大黑边。设备适配的立体帧必须方形像素——
+    // SAR=1 → DAR=像素比 → 每眼 5:3 撑满屏（与转换链产物 SAR=1:1 一致）
     use crate::input3d::Input3DFormat as I;
-    let force = format!("scale={maxw}:{maxh}:force_divisible_by=2", maxw = prof.max_w, maxh = prof.max_h);
+    let force = format!("scale={maxw}:{maxh}:force_divisible_by=2,setsar=1", maxw = prof.max_w, maxh = prof.max_h);
     let vf = match layout {
         I::Ou => format!("stereo3d=abl:sbsl,{force}"),
         I::OuReversed => format!("stereo3d=abr:sbsl,{force}"),
@@ -1456,7 +1461,9 @@ fn cache_key(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DForma
     // v0.9.14：立体帧 scale 修复——旧缓存 3D 片是 426x240 半分辨率（每眼 213），
     // 修复后 800x240 全像素——不 bump 则用户永远停在半清晰度
     // v6：OU 家族 stereo3d 重排——旧缓存 Ou 串流是横向腰斩变形产物，必须全废
-    "v6".hash(&mut h);
+    // v7：立体强拉补 setsar=1——scale 的 DAR 保护 SAR 让 3DS 浏览器 letterbox
+    // 立体眼=上下黑边；旧缓存全是非方形像素产物，必须全废重转
+    "v7".hash(&mut h);
     canonical.to_string_lossy().hash(&mut h);
     size.hash(&mut h);
     mtime.hash(&mut h);
@@ -2432,6 +2439,10 @@ mod tests {
         let pos = args.iter().position(|a| a == "-vf").unwrap();
         let vf2d = args[pos + 1].to_string_lossy().to_string();
         assert!(vf2d.contains("force_original_aspect_ratio"), "平面片保持装盒等比: {vf2d}");
+        // v1.0.3 SAR 哨兵——立体强拉末尾必须 setsar=1（scale 的 DAR 保护 SAR
+        // 让 3DS 浏览器 letterbox 立体眼=上下黑边）；平面等比缩放禁加
+        assert!(vf.ends_with("setsar=1"), "立体帧必须方形像素 setsar=1: {vf}");
+        assert!(!vf2d.contains("setsar"), "平面片 SAR 须随源保 DAR: {vf2d}");
     }
 
     /// 观看优先调度实证——SIGSTOP/SIGCONT 状态机。

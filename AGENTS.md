@@ -17,6 +17,11 @@ open target/release/RetroVid.app # 实机验证打包品
 - **跨栈联调**：`RETROVID_UPDATE_ENDPOINT=http://127.0.0.1:PORT/retrovid/v1/check cargo test --test updatecheck_live -- --ignored --nocapture`（需先起 zhuikan-api 本地实例+publish 一个版本）
 - 协议改动红线：canon `rv1|iid|day|pkg|version|os|arch` 与签名 key 必须两端（Rust/Python）逐字节一致——`sig_known_answer_cross_language` KAT 是唯一硬锁
 
+## 调研存档索引（docs/ 本地文档，未立项≠已否决）
+
+- **`docs/MOBIPEG.md`**（v1.0, 2026-12-15）：mobipeg/Mobiclip 3DS 原生格式 spike 全记录——裸 ffmpeg 直转已实测打通（moflex3d 单/双文件两路径）、3DS 解码硬件格局（moflex=老 3DS 唯一硬解路径）、encode.py 缺陷清单、集成成本（二进制 +64.7MB 或自编译合并，mobipeg ffmpeg 无 libass 不能替换现有捆绑）。若做"拷 SD 卡原生播放"产品线从这里读起
+- `docs/LAN_STREAMING.md`：LAN 串流方案规格
+
 ## 关键架构约束（改动前必读）
 
 1. **bin/ffmpeg 是开发/测试/发布的唯一正确 ffmpeg**——martin-riedl 静态构建（arm64, 含 libass）。brew 的 ffmpeg 无 libass，subtitles 滤镜不存在，混入会导致字幕烧录谜之失败。`locate()` 有 libass 检测。

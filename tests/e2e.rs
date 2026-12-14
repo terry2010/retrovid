@@ -1025,3 +1025,33 @@ fn template_path_uses_capital_v() {
     assert!(!fc.contains("[0:v]"), "模板 fc 不得含小写 v 垫（封面流陷阱）: {fc}");
     assert!(fc.contains("[0:V]"), "模板 fc 必须大写 V 起手: {fc}");
 }
+
+/// v1.0.1——3d-convert preset 端到端零覆盖补锁：源尺寸跟随+音频直通+SBS 重排。
+/// 该 preset 行为独特（width/height=0 源跟随、copy 音频、requires_sbs），
+/// 主流 preset 的 e2e 全不覆盖此形状
+#[test]
+fn convert3d_preset_passthrough_e2e() {
+    ensure_assets();
+    let input = assets_dir().join("hsbs.mkv");
+    if !input.exists() {
+        // hsbs 资产未生成则跳过（资产矩阵全覆盖时恒存在）
+        eprintln!("hsbs 资产缺失跳过");
+        return;
+    }
+    let src_probe = probe::probe(&bins().ffprobe, &input).expect("源 probe");
+    let out = out_dir("conv3d").join("out.mkv");
+    let mut spec = make_spec("3d-convert", &input, &out, Input3DFormat::SbsHalf);
+    // 复刻生产单点解析（build_task/test_dialog 双处的零尺寸回填）——
+    // width/height=0 跟随源：probe 尺寸回填进 preset，否则几何退化 1x2
+    if spec.preset.video.width == 0 { spec.preset.video.width = src_probe.width.max(2); }
+    if spec.preset.video.height == 0 { spec.preset.video.height = src_probe.height.max(2); }
+    assert!(run_ffmpeg(&spec), "3d-convert 全链转换失败");
+    let opr = probe::probe(&bins().ffprobe, &out).expect("输出 probe");
+    // 源尺寸跟随——零尺寸 preset 解析为 probe 尺寸（test_dialog 注释的单点逻辑）
+    assert_eq!((opr.width, opr.height), (src_probe.width, src_probe.height),
+        "3d-convert 必须保源几何: out={}x{} src={}x{}", opr.width, opr.height, src_probe.width, src_probe.height);
+    // 音频直通——codec 与源一致（copy 零损失）
+    let src_acodec = probe::probe(&bins().ffprobe, &input).map(|p| p.audio_streams.first().map(|a| a.codec.clone()).unwrap_or_default()).unwrap_or_default();
+    let out_acodec = opr.audio_streams.first().map(|a| a.codec.clone()).unwrap_or_default();
+    assert_eq!(src_acodec, out_acodec, "音频必须直通同 codec: {src_acodec} vs {out_acodec}");
+}

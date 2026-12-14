@@ -57,3 +57,47 @@ fn corrupted_container_probe_clean_failure() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 畸形 ass 语料——ass_generate/parse 链不许 panic。
+/// ass 比 srt 复杂（事件格式/样式/覆盖标签全自由文本），真实世界
+/// 字幕组产物千奇百怪
+#[test]
+fn malformed_ass_never_panics() {
+    let cases: Vec<String> = vec![
+        String::new(),
+        "\x00\x01\x02 binary".into(),
+        "[Events]\nDialogue: broken\n".into(),
+        "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,text\n".repeat(500),
+        "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,bad,bad,Default,text\n".into(),
+        "[Events]\nDialogue: 0,99:99:99.99,99:99:99.99,Default,,0,0,0,,{\\pos(-99999,99999)}evil\n".into(),
+        "汉字乱码\u{fffd}\u{fffd} binary mixed".into(),
+        "[Events]\nDialogue: ".into(),
+    ];
+    for (i, text) in cases.iter().enumerate() {
+        let r = std::panic::catch_unwind(|| {
+            let _ = retrovid::subtitles::ass_generate::parse_any(text, std::path::Path::new("x.ass"));
+        });
+        assert!(r.is_ok(), "ass case {i} panic——解析器必须容错");
+    }
+}
+
+/// ASS 时间戳解析数值边界——畸形/溢出/超长输入不得 panic
+#[test]
+fn ass_time_parse_extremes_no_panic() {
+    use retrovid::subtitles::ass_generate::parse_ass_time;
+    let cases = [
+        "", "0", "0:00:00.00", "99:99:99.99", "-1:00:00.00",
+        "9999999999:99:99.99", "0:00:00", "0:00", "abc", "0:00:00,00",
+        "  0:00:01.00  ", "0:00:00.999999999", "1e5:00:00.00",
+    ];
+    for ts in cases {
+        let r = std::panic::catch_unwind(|| {
+            let _ = parse_ass_time(ts);
+        });
+        assert!(r.is_ok(), "时间戳 {ts:?} panic——解析器必须容错");
+    }
+    // u64 溢出哨兵——小时位巨大时不得 wrap 出小值（wrap=字幕错位到片头）
+    if let Some(v) = parse_ass_time("9999999999:00:00.00") {
+        assert!(v > 3_600_000_000u64, "巨大时间戳必须大值或 None 不得 wrap: {v}");
+    }
+}

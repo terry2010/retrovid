@@ -54,6 +54,7 @@ fn xcode_args(
     resume: Option<(u32, f64)>,
     limit_secs: Option<f64>,
     stereo: super::StereoKind,
+    interlaced: bool,
 ) -> Vec<std::ffi::OsString> {
     // 缩放——立体与平面几何本质不同（v0.9.14 画质根修）：
     // 平面片——装盒等比（超档才缩，小的不放大）；
@@ -145,6 +146,9 @@ fn xcode_args(
             args.push(xp.into());
         }
     }
+    // 隔行反交错（v1.0.1 实证轮——转换链同款修复的串流侧接线）：
+    // 重编码缩放会把场间错位永久混合——yadif 必须在 scale 前执行
+    let vf = if interlaced { format!("yadif,{vf}") } else { vf };
     args.push("-vf".into());
     args.push(vf.into());
     // 关键帧对齐分片边界——独立于 fps 的强制表达。
@@ -255,7 +259,7 @@ fn archive_index(dir: &Path) {
 fn respawn_locked(sg: &mut Session, start_seq: u32, start_secs: f64, limit_secs: Option<f64>) {
     archive_index(&sg.dir);
     let prof = device::profile(sg.dev);
-    let args = xcode_args(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs, sg.stereo);
+    let args = xcode_args(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs, sg.stereo, sg.interlaced);
     slog(&format!(
         "respawn: seq={start_seq} t={start_secs:.1} limit={:?} gen->{} dir={}",
         limit_secs, sg.generation + 1, sg.dir.display()
@@ -356,6 +360,8 @@ pub struct Session {
     pub input: PathBuf,
     pub ffmpeg: PathBuf,
     pub stereo: super::StereoKind,
+    /// 输入隔行标记——respawn 重建命令需要（重 spawn 不经 probe 通道）
+    pub interlaced: bool,
     /// 跳转防抖——连续拖动触发密集请求，5s 内最多重启一次
     pub last_restart: Option<Instant>,
     /// 设备档——respawn 重建命令需要 profile（不经 ensure 的跳转/回填路径）
@@ -461,6 +467,7 @@ impl TranscodeManager {
 
     /// 确保会话存在——返回会话 Arc（调用方读 playlist/segment 路径）
     /// input 不存在或 ffmpeg spawn 失败返回 Err
+    #[allow(clippy::too_many_arguments)] // 会话参数族内聚——结构化重构动荡大于收益
     pub fn ensure(
         &self,
         item: u64,
@@ -469,8 +476,9 @@ impl TranscodeManager {
         ffmpeg: &Path,
         stereo: super::StereoKind,
         input_secs: Option<f64>,
+        interlaced: bool,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
-        self.ensure_inner(item, dev, input, ffmpeg, stereo, input_secs, false)
+        self.ensure_inner(item, dev, input, ffmpeg, stereo, input_secs, interlaced, false)
     }
 
     /// remux 切片模式——codec 兼容输入免重编码直接分片：
@@ -485,7 +493,7 @@ impl TranscodeManager {
         ffmpeg: &Path,
         input_secs: Option<f64>,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
-        self.ensure_inner(item, dev, input, ffmpeg, crate::lanserver::StereoKind::None, input_secs, true)
+        self.ensure_inner(item, dev, input, ffmpeg, crate::lanserver::StereoKind::None, input_secs, false, true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -497,6 +505,7 @@ impl TranscodeManager {
         ffmpeg: &Path,
         stereo: super::StereoKind,
         input_secs: Option<f64>,
+        interlaced: bool,
         remux: bool,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
         // 快路径：已存在——但 stereo 失配必须弃旧重建（v0.9.12 竞态自愈）：
@@ -546,6 +555,7 @@ impl TranscodeManager {
                 input: input.to_path_buf(),
                 ffmpeg: ffmpeg.to_path_buf(),
                 stereo,
+                interlaced,
                 last_restart: None,
                 dev,
                 remux,
@@ -592,6 +602,7 @@ impl TranscodeManager {
                 input: input.to_path_buf(),
                 ffmpeg: ffmpeg.to_path_buf(),
                 stereo,
+                interlaced,
                 last_restart: None,
                 dev,
                 remux,
@@ -654,7 +665,7 @@ impl TranscodeManager {
             }
             return self.spawn_remux(item, dev, input, ffmpeg, input_secs, &dir);
         }
-        let args = xcode_args(&prof, input, &dir, resume_at, None, stereo);
+        let args = xcode_args(&prof, input, &dir, resume_at, None, stereo, interlaced);
         let _ = stereo; // SEI 时代残留——cache_key 仍含 stereo 防旧缓存错配
 
 
@@ -703,6 +714,7 @@ impl TranscodeManager {
             input: input.to_path_buf(),
             ffmpeg: ffmpeg.to_path_buf(),
             stereo,
+            interlaced,
             last_restart: None,
             dev,
             remux: false,
@@ -877,6 +889,7 @@ impl TranscodeManager {
             input: input.to_path_buf(),
             ffmpeg: ffmpeg.to_path_buf(),
             stereo: crate::lanserver::StereoKind::None,
+            interlaced: false,
             last_restart: None,
             dev,
             remux: true,
@@ -1592,7 +1605,7 @@ mod tests {
         }
         let dev = crate::lanserver::device::DeviceKind::N3ds;
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(91, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(600.0)).expect("ensure");
+        let sess = tm.ensure(91, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(600.0), false).expect("ensure");
         // 确定性测试窗——实证：Apple Silicon 上 640x480 testsrc 转码 ~46x 实时，
         // 600s 片 13s 转完（完成路径删 flag=测试永远输）。观看门控 SIGSTOP
         // 冻结转码：冻结进程永不完成，monitor 心跳照常（锁内直改 last_touch
@@ -1641,7 +1654,7 @@ mod tests {
     #[test]
     fn xcode_args_hls_atomic_write() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None, false);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let fi = flat.iter().position(|a| a == "-hls_flags").expect("hls_flags 必须存在");
         assert!(flat[fi + 1].contains("temp_file"), "原子写 flag: {}", flat[fi + 1]);
@@ -1669,7 +1682,7 @@ mod tests {
         }
         let dev = crate::lanserver::device::DeviceKind::N3ds;
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(92, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0)).expect("ensure");
+        let sess = tm.ensure(92, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0), false).expect("ensure");
         let dir = sess.lock().unwrap().dir.clone();
         // 高频轮询 10s——捕捉写入中瞬间
         let mut saw_tmp = false;
@@ -1716,7 +1729,7 @@ mod tests {
     fn xcode_args_vt_branch_composition() {
         let mut prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         prof.use_vt = true;
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None, false);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let joined = flat.join(" ");
         assert!(joined.contains("h264_videotoolbox"), "vt 编码器: {joined}");
@@ -1774,7 +1787,7 @@ mod tests {
         let tm = TranscodeManager::new();
         let dev = crate::lanserver::device::DeviceKind::N3ds;
         // 先起一次真会话拿到 cache 目录（hash 不可重建——只能查）
-        let s1 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0)).expect("首次 ensure");
+        let s1 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0), false).expect("首次 ensure");
         let dir = s1.lock().unwrap().dir.clone();
         tm.kill_all();
         // 等残留 spawn 停
@@ -1787,7 +1800,7 @@ mod tests {
         }
         std::fs::write(dir.join("in-progress.flag"), "4000000").unwrap(); // 死 pid——不得误判他方活跃
         // ensure——必须进续转路径而非清零重来
-        let s2 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0)).expect("续转 ensure");
+        let s2 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(60.0), false).expect("续转 ensure");
         let _ = s2;
         // part 归档发生=续转路径实证
         assert!(dir.join("index_part0.m3u8").exists() || dir.join("index.m3u8").exists(),
@@ -1827,14 +1840,14 @@ mod tests {
         // in-progress.flag——本进程 pid=必然存活+新鲜
         std::fs::write(dir.join("in-progress.flag"), format!("{}", std::process::id())).unwrap();
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0))
+        let sess = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0), false)
             .expect("消费端 ensure");
         let sg = sess.lock().unwrap();
         assert!(sg.child.is_none(), "消费端不得持有转码进程——共享产物模式实证");
         assert_eq!(sg.dir, dir, "必须共享同一产物目录");
         drop(sg);
         // 二次 ensure——幂等返回同一会话（last_touch 刷新路径）
-        let sess2 = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0)).expect("二次 ensure");
+        let sess2 = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0), false).expect("二次 ensure");
         assert!(sess2.lock().unwrap().child.is_none(), "幂等共享");
         tm.kill_all();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1867,7 +1880,7 @@ mod tests {
         // 死 pid（4M 不存在）——孤儿 flag
         std::fs::write(dir.join("in-progress.flag"), "4000000").unwrap();
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(78, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0))
+        let sess = tm.ensure(78, dev, &input, &bins.ffmpeg, crate::lanserver::StereoKind::None, Some(30.0), false)
             .expect("ensure");
         // 必须自持转码进程（续转/重开生产者）——非消费端
         assert!(sess.lock().unwrap().child.is_some(), "死 pid 必须判孤儿——自持转码进程");
@@ -1928,7 +1941,7 @@ mod tests {
     #[test]
     fn xcode_args_backfill_limit_present() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, Some(12.5), crate::lanserver::StereoKind::None);
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, Some(12.5), crate::lanserver::StereoKind::None, false);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let ti = flat.iter().position(|a| a == "-t").expect("limit 必须有 -t");
         assert_eq!(flat[ti + 1], "12.500", "限时毫秒精度");
@@ -1974,6 +1987,7 @@ mod tests {
             input: Path::new("/x").to_path_buf(),
             ffmpeg: Path::new("/ff").to_path_buf(),
             stereo: crate::lanserver::StereoKind::None,
+            interlaced: false,
             last_restart: None,
             dev: crate::lanserver::device::DeviceKind::N3ds,
             remux: false,
@@ -2023,6 +2037,7 @@ mod tests {
             input: input.clone(),
             ffmpeg: bins.ffmpeg.clone(),
             stereo: crate::lanserver::StereoKind::None,
+            interlaced: false,
             last_restart: None,
             dev: crate::lanserver::device::DeviceKind::N3ds,
             remux: false,
@@ -2047,7 +2062,7 @@ mod tests {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         let args = xcode_args(
             &prof, std::path::Path::new("/tmp/in.mkv"), std::path::Path::new("/tmp/x"),
-            None, None, crate::lanserver::StereoKind::None,
+            None, None, crate::lanserver::StereoKind::None, false,
         );
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         for w in flat.windows(2) {
@@ -2065,7 +2080,7 @@ mod tests {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         let args = xcode_args(
             &prof, std::path::Path::new("/tmp/in.mkv"), dir,
-            Some((10, 40.0)), Some(20.0), crate::lanserver::StereoKind::None,
+            Some((10, 40.0)), Some(20.0), crate::lanserver::StereoKind::None, false,
         );
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let joined = flat.join(" ");
@@ -2127,7 +2142,7 @@ mod tests {
             std::fs::copy(&asset, &input).expect("copy asset");
         }
         let tc = TranscodeManager::new();
-        let sess = tc.ensure(555, DeviceKind::N3ds, &input, &ff, crate::lanserver::StereoKind::None, Some(60.0)).expect("ensure");
+        let sess = tc.ensure(555, DeviceKind::N3ds, &input, &ff, crate::lanserver::StereoKind::None, Some(60.0), false).expect("ensure");
         // 立即跳转 40s=seg10——frontier 0-1 记洞 [f,10)
         assert!(tc.seek_restart(555, DeviceKind::N3ds, 10), "seek_restart 应触发");
         {
@@ -2267,7 +2282,7 @@ mod tests {
     #[test]
     fn ensure_requires_existing_input() {
         let m = TranscodeManager::new();
-        let r = m.ensure(1, DeviceKind::Psp, Path::new("/nonexistent/x.mp4"), Path::new("/bin/true"), crate::lanserver::StereoKind::None, None);
+        let r = m.ensure(1, DeviceKind::Psp, Path::new("/nonexistent/x.mp4"), Path::new("/bin/true"), crate::lanserver::StereoKind::None, None, false);
         assert!(r.is_err());
     }
 
@@ -2281,7 +2296,7 @@ mod tests {
             return; // 资产不在则跳过（e2e 会先生成）
         }
         let m = TranscodeManager::new();
-        let sess = m.ensure(999, DeviceKind::Psp, &input, &ff, crate::lanserver::StereoKind::None, None).expect("会话创建");
+        let sess = m.ensure(999, DeviceKind::Psp, &input, &ff, crate::lanserver::StereoKind::None, None, false).expect("会话创建");
         // 等 playlist 出现——veryfast 下数秒内
         let pl = sess.lock().unwrap().playlist();
         let mut waited = 0;
@@ -2313,7 +2328,7 @@ mod tests {
 
         // 冷命中实证——新 manager（模拟重启）ensure 同输入：零 ffmpeg 直接完成态
         let m2 = TranscodeManager::new();
-        let sess2 = m2.ensure(999, DeviceKind::Psp, &input, &ff, crate::lanserver::StereoKind::None, None).expect("冷命中会话");
+        let sess2 = m2.ensure(999, DeviceKind::Psp, &input, &ff, crate::lanserver::StereoKind::None, None, false).expect("冷命中会话");
         let sg2 = sess2.lock().unwrap();
         assert!(sg2.done, "冷命中必须立即完成态——重启复用是长片救赎");
         assert!(sg2.child.is_none(), "冷命中不起 ffmpeg");
@@ -2336,22 +2351,22 @@ mod tests {
     #[test]
     fn x264_params_frame_packing_constructed() {
         let prof3ds = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Sbs);
+        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Sbs, false);
         let pos = args.iter().position(|a| a == "-x264-params").expect("x264-params 应存在");
         let val = args[pos + 1].to_string_lossy();
         assert!(val.contains("frame-packing=3"), "SBS 应注入 type3: {val}");
         // OU→type4
-        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Ou);
+        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Ou, false);
         let pos = args.iter().position(|a| a == "-x264-params").unwrap();
         assert!(args[pos + 1].to_string_lossy().contains("frame-packing=4"), "OU 应注入 type4");
         // 2D 不注入
-        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None, false);
         let pos = args.iter().position(|a| a == "-x264-params").unwrap();
         assert!(!args[pos + 1].to_string_lossy().contains("frame-packing"), "2D 不得注入 SEI");
         // 统一 x264 架构——任何设备档不得再出现 videotoolbox 编码器（v0.9.11 vt 退役）
         for dev in [crate::lanserver::device::DeviceKind::N3ds, crate::lanserver::device::DeviceKind::Psp, crate::lanserver::device::DeviceKind::Vita, crate::lanserver::device::DeviceKind::Pc] {
             let p = crate::lanserver::device::profile(dev);
-            let args = xcode_args(&p, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+            let args = xcode_args(&p, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None, false);
             assert!(!args.iter().any(|a| a.to_string_lossy().contains("h264_videotoolbox")), "{dev:?} 不应再用 vt 编码器");
             // hwaccel 解码卸载全设备在位
             assert!(args.iter().any(|a| a == "-hwaccel"), "{dev:?} 应有 hwaccel 解码");
@@ -2363,16 +2378,32 @@ mod tests {
     /// v0.9.13 前保 AR scale 把 HSBS 当 16:9 缩到 426x240——分眼后每眼 213
     /// 横向像素腰斩——用户"码率低/画质差"观感的真凶。此测试锁死参数构造
     #[test]
+    fn interlaced_inserts_yadif_before_scale() {
+        // v1.0.1 实证轮——串流链隔行接线回归锁：yadif 必须在 scale 之前
+        // （缩放混合场间错位后梳齿纹永久烧入——顺序即正确性本身）
+        let prof = device::profile(DeviceKind::Psp);
+        let args = xcode_args(&prof, std::path::Path::new("/x.mkv"), std::path::Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None, true);
+        let pos = args.iter().position(|a| a == "-vf").expect("-vf 必在");
+        let vf = args[pos + 1].to_string_lossy().to_string();
+        assert!(vf.starts_with("yadif,"), "隔行输入 vf 必须 yadif 起手: {vf}");
+        assert!(vf.find("yadif").unwrap() < vf.find("scale").unwrap(), "yadif 必须先于 scale: {vf}");
+        // 渐进输入不得插入（白插 yadif 是画质净损失）
+        let args2 = xcode_args(&prof, std::path::Path::new("/x.mkv"), std::path::Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None, false);
+        let pos2 = args2.iter().position(|a| a == "-vf").unwrap();
+        assert!(!args2[pos2 + 1].to_string_lossy().contains("yadif"), "渐进输入禁插 yadif");
+    }
+
+    #[test]
     fn stereo_scale_full_frame_constructed() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         // 立体——强制拉伸到整框，不保 AR
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Sbs);
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::Sbs, false);
         let pos = args.iter().position(|a| a == "-vf").unwrap();
         let vf = args[pos + 1].to_string_lossy().to_string();
         assert!(vf.starts_with("scale=800:240"), "立体帧必须整帧拉伸满框: {vf}");
         assert!(!vf.contains("force_original_aspect_ratio"), "立体帧保 AR=几何错误（每眼像素腰斩）");
         // 平面——装盒等比维持（防放大+宏块率纪律）
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None);
+        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::lanserver::StereoKind::None, false);
         let pos = args.iter().position(|a| a == "-vf").unwrap();
         let vf2d = args[pos + 1].to_string_lossy().to_string();
         assert!(vf2d.contains("force_original_aspect_ratio"), "平面片保持装盒等比: {vf2d}");
@@ -2403,6 +2434,7 @@ mod tests {
                 input: std::path::PathBuf::from("/x"),
                 ffmpeg: std::path::PathBuf::from("/bin/true"),
                 stereo: crate::lanserver::StereoKind::None,
+                interlaced: false,
                 last_restart: None,
                 dev: DeviceKind::N3ds,
                 remux: false,
@@ -2477,8 +2509,8 @@ mod tests {
         std::fs::copy(&asset, &input2d).unwrap();
 
         let m = TranscodeManager::new();
-        let sess3d = m.ensure(501, DeviceKind::N3ds, &input3d, &ff, crate::lanserver::StereoKind::Sbs, None).expect("3d 会话");
-        let sess2d = m.ensure(502, DeviceKind::N3ds, &input2d, &ff, crate::lanserver::StereoKind::None, None).expect("2d 会话");
+        let sess3d = m.ensure(501, DeviceKind::N3ds, &input3d, &ff, crate::lanserver::StereoKind::Sbs, None, false).expect("3d 会话");
+        let sess2d = m.ensure(502, DeviceKind::N3ds, &input2d, &ff, crate::lanserver::StereoKind::None, None, false).expect("2d 会话");
         // 等两边第一分片落盘
         let dir3d = sess3d.lock().unwrap().dir.clone();
         let dir2d = sess2d.lock().unwrap().dir.clone();

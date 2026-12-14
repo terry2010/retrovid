@@ -545,7 +545,10 @@ async fn hls_playlist(
         PlayPlan::LiveTranscode(p) => p,
         PlayPlan::Progressive(_) => item.input_path.clone(),
     };
-    let input_secs = probe_cached(&shared, &tc_input).map(|pr| pr.duration_secs);
+    // probe 一次三用（cached 单实探）——时长/兼容判定/隔行标记同渠
+    let tc_probe = probe_cached(&shared, &tc_input);
+    let input_secs = tc_probe.as_ref().map(|pr| pr.duration_secs);
+    let interlaced = tc_probe.as_ref().map(|pr| pr.interlaced).unwrap_or(false);
     // remux/转码分流（v0.9.0 核心）：codec+尺寸达标即切片免重编码——
     // mkv 里的 h264 同样 copy 得动（容器无关），Avatar 类场景就绪时间 15-30min→1-2min
     let can_remux = probe_cached(&shared, &tc_input)
@@ -554,7 +557,7 @@ async fn hls_playlist(
     let sess = if can_remux {
         shared.transcoder.ensure_remux(id, d, &tc_input, &shared.ffmpeg, input_secs)
     } else {
-        shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, item.stereo, input_secs)
+        shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, item.stereo, input_secs, interlaced)
     };
     let sess = match sess {
         Ok(s) => s,

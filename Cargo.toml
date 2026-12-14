@@ -18,12 +18,15 @@ egui = "0.38.0"
 egui-phosphor = "0.15.0"
 encoding_rs = "0.8.44"
 ffmpeg-sidecar = "2.7.1"
+getrandom = "0.4.4"
+hmac = "0.13.0"
 libc = "0.2.172"
 qrcode = "0.14"
 rfd = "0.18.0"
 rodio = "0.23.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 sys-locale = "0.3.2"
 thiserror = "2.0.21"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
@@ -32,6 +35,7 @@ tower = "0.5"
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 wgpu = "30.0"
 
 [dev-dependencies]

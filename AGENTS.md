@@ -11,6 +11,12 @@ bash scripts/package_macos.sh    # macOS .app+.dmg 打包
 open target/release/RetroVid.app # 实机验证打包品
 ```
 
+## 更新检查管道速查（v1.0.1）
+
+- 客户端 `src/updatecheck.rs`；服务端 zhuikan-api `/retrovid/v1/`（独立仓）；报表 `zhuikan.net/server/report_stats.py` 同 cron 便车。架构全貌见 `docs/DEV.md` §17
+- **跨栈联调**：`RETROVID_UPDATE_ENDPOINT=http://127.0.0.1:PORT/retrovid/v1/check cargo test --test updatecheck_live -- --ignored --nocapture`（需先起 zhuikan-api 本地实例+publish 一个版本）
+- 协议改动红线：canon `rv1|iid|day|pkg|version|os|arch` 与签名 key 必须两端（Rust/Python）逐字节一致——`sig_known_answer_cross_language` KAT 是唯一硬锁
+
 ## 关键架构约束（改动前必读）
 
 1. **bin/ffmpeg 是开发/测试/发布的唯一正确 ffmpeg**——martin-riedl 静态构建（arm64, 含 libass）。brew 的 ffmpeg 无 libass，subtitles 滤镜不存在，混入会导致字幕烧录谜之失败。`locate()` 有 libass 检测。

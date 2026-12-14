@@ -136,6 +136,14 @@ fn zh(key: &'static str) -> &'static str {
     match key {
         // —— 顶栏/状态栏 ——
         "RetroVid" => "RetroVid",
+        // —— 更新检查（v1.0.1）——
+        "Updates" => "更新",
+        "Check for updates" => "检查更新",
+        "Checking…" => "检查中…",
+        "New version available: {}" => "发现新版本: {}",
+        "You are up to date" => "已是最新版本",
+        "Current version: {}" => "当前版本: {}",
+        "Download" => "下载",
         "Default preset:" => "默认预设:",
         "Output:" => "输出:",
         "Input:" => "输入:",
@@ -342,6 +350,14 @@ fn ja(key: &'static str) -> &'static str {
     match key {
         // —— 顶栏/状态栏 ——
         "RetroVid" => "RetroVid",
+        // —— 更新检查（v1.0.1）——
+        "Updates" => "アップデート",
+        "Check for updates" => "アップデートを確認",
+        "Checking…" => "確認中…",
+        "New version available: {}" => "新しいバージョン: {}",
+        "You are up to date" => "最新版です",
+        "Current version: {}" => "現在のバージョン: {}",
+        "Download" => "ダウンロード",
         "Default preset:" => "デフォルトプリセット:",
         "Output:" => "出力:",
         "Input:" => "入力:",

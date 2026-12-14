@@ -1,0 +1,242 @@
+//! 每日更新检查——协议复刻插件管道（news-update.zhuikan.net 同款形状）：
+//! 客户端每天最多一次 GET 上报自身版本/平台维度+验签安装 id，端点只回答
+//! "最新是什么"——下载留在 GitHub 直链（带宽免费+download_count 保留）。
+//!
+//! 用户裁决语义（v1.0.1 定稿）：
+//! - API 不可达/任何异常 → 按"无新版本"处理——检查失败不打扰用户，
+//!   统计缺失是可接受代价（不做 GitHub 直连 fallback）
+//! - 服务端记录完整 IP（运营决策）；上行仅 version/os/arch/lang+iid 签名
+//! - iid 是首跑生成的随机 uuid——统计去重用，无机器信息；签名防污染
+//!   非安全边界（密钥随二进制公开，挡扫描噪音不挡逆向）
+
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
+
+/// 上报防污染签名 key——与 zhuikan-api ZK_RETROVID_REPORT_KEY 默认一致。
+/// 公开源码内，防随手伪造不防逆向（同插件管道口径）。
+const REPORT_KEY: &str = "7d3a91f4c8e2b650a1d9f3c7e4b2861fa5c0d8e3b7a492f6c1e5d0b3a8f7c2e694";
+const ENDPOINT: &str = "https://api-site.zhuikan.com/retrovid/v1/check";
+const PKG: &str = "retrovid";
+const RESPONSE_CAP: u64 = 16 * 1024;
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 下行响应（消毒后形状）——url/notes 可选，latest 必备
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateInfo {
+    pub latest: String,
+    pub url: Option<String>,
+    pub notes: Option<String>,
+}
+
+/// 宽松 semver 比较：x[.y[.z]][-prerelease]——预发版 < 同号正式版。
+/// 解析不出返回 None（调用方宁可漏报不误报——插件管道同款保守语义）
+pub fn compare_semver(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    fn parse(v: &str) -> Option<([u64; 3], &str)> {
+        let v = v.trim().strip_prefix('v').unwrap_or(v.trim());
+        let (core, pre) = match v.split_once('-') {
+            Some((c, p)) => (c, p),
+            None => (v, ""),
+        };
+        let mut num = [0u64; 3];
+        for (i, part) in core.split('.').enumerate() {
+            if i > 2 {
+                return None;
+            }
+            num[i] = part.parse().ok()?;
+        }
+        Some((num, pre))
+    }
+    let (na, pa) = parse(a)?;
+    let (nb, pb) = parse(b)?;
+    for i in 0..3 {
+        if na[i] != nb[i] {
+            return Some(na[i].cmp(&nb[i]));
+        }
+    }
+    if pa == pb {
+        return Some(std::cmp::Ordering::Equal);
+    }
+    if pa.is_empty() {
+        return Some(std::cmp::Ordering::Greater);
+    }
+    if pb.is_empty() {
+        return Some(std::cmp::Ordering::Less);
+    }
+    Some(pa.cmp(pb))
+}
+
+/// 上报签名：rv1.<16hex>，canon = rv1|iid|day|pkg|version|os|arch——
+/// 服务端 recompute 校验，篡改任一计数字段签名即失效
+pub fn report_sig(iid: &str, day: &str, version: &str, os: &str, arch: &str) -> String {
+    let canon = format!("rv1|{iid}|{day}|{PKG}|{version}|{os}|{arch}");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(REPORT_KEY.as_bytes()).expect("hmac key length free");
+    mac.update(canon.as_bytes());
+    let hex = mac.finalize().into_bytes();
+    format!("rv1.{}", hex[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// UTC 日字符串（无 chrono 依赖——civil-from-days 直算）
+pub fn utc_day(ts_secs: u64) -> String {
+    let days = (ts_secs / 86400) as i64;
+    // Howard Hinnant civil_from_days
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub fn os_tag() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        ""
+    }
+}
+
+pub fn arch_tag() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else {
+        ""
+    }
+}
+
+/// 响应消毒——shape 不对即 None（服务端被劫持也只能拿到"无更新"，插件管道同款防线）
+fn sanitize(v: &serde_json::Value) -> Option<UpdateInfo> {
+    let latest = v.get("latest")?.as_str()?;
+    if !latest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let url = v.get("url").and_then(|u| u.as_str())
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .map(|s| s.to_string());
+    let notes = v.get("notes").and_then(|n| n.as_str())
+        .map(|s| s.chars().take(200).collect());
+    Some(UpdateInfo { latest: latest.to_string(), url, notes })
+}
+
+/// 打一次端点——任何失败/异常 → None（调用方按无新版处理，用户裁决语义）
+pub fn check_once(version: &str, lang: &str, iid: &str, day: &str) -> Option<UpdateInfo> {
+    let os = os_tag();
+    let arch = arch_tag();
+    let t = report_sig(iid, day, version, os, arch);
+    // 端点 env 可覆盖——跨栈联调/故障排查通道（生产留空走默认）
+    let endpoint = std::env::var("RETROVID_UPDATE_ENDPOINT")
+        .ok().filter(|s| !s.is_empty()).unwrap_or_else(|| ENDPOINT.to_string());
+    let url = format!(
+        "{endpoint}?pkg={PKG}&version={}&os={}&arch={}&lang={}&iid={}&d={}&t={}",
+        urlencoded(version), os, arch, urlencoded(lang), urlencoded(iid), urlencoded(day), t,
+    );
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_global(Some(TIMEOUT))
+            .build(),
+    );
+    let mut resp = agent.get(&url)
+        .header("user-agent", &format!("{PKG}/{version}"))
+        .call()
+        .ok()?;
+    if resp.status() != 200 {
+        return None;
+    }
+    let text = resp.body_mut().with_config().limit(RESPONSE_CAP).read_to_string().ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    sanitize(&v)
+}
+
+fn urlencoded(s: &str) -> String {
+    s.chars().map(|c| match c {
+        'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
+        _ => format!("%{:02X}", c as u32),
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_lenient_compare() {
+        use std::cmp::Ordering::*;
+        assert_eq!(compare_semver("1.0.1", "1.0.0"), Some(Greater));
+        assert_eq!(compare_semver("1.0.0", "1.0.1"), Some(Less));
+        assert_eq!(compare_semver("1.0.0", "1.0.0"), Some(Equal));
+        assert_eq!(compare_semver("v1.2", "1.2.0"), Some(Equal));
+        assert_eq!(compare_semver("1.0.0-rc1", "1.0.0"), Some(Less));
+        assert_eq!(compare_semver("garbage", "1.0.0"), None);
+        assert_eq!(compare_semver("2.0", "1.9.9"), Some(Greater));
+    }
+
+    /// 跨语言已知答案测试——Python 服务端（zhuikan-api hmac.new(key,canon,sha256)）
+    /// 独立计算的期望值硬编码于此。异语言/异仓库协议对齐的唯一硬锁：
+    /// 任何一端 canon/key 漂移此测试即红
+    #[test]
+    fn sig_known_answer_cross_language() {
+        assert_eq!(
+            report_sig("test-uuid-1234", "2026-12-04", "1.0.0", "macos", "arm64"),
+            "rv1.cf0c46104a5d0d02"
+        );
+        assert_eq!(
+            report_sig("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "2027-01-15", "2.3.1", "windows", "x64"),
+            "rv1.9931545e5b4d16f6"
+        );
+    }
+
+    #[test]
+    fn sig_binds_all_counted_fields() {
+        let base = report_sig("uuid-1", "2026-12-02", "1.0.0", "macos", "arm64");
+        assert!(base.starts_with("rv1."));
+        assert_eq!(base.len(), 4 + 16);
+        // 任一字段变化签名即变——服务端防污染语义锁定
+        assert_ne!(base, report_sig("uuid-2", "2026-12-02", "1.0.0", "macos", "arm64"));
+        assert_ne!(base, report_sig("uuid-1", "2026-12-03", "1.0.0", "macos", "arm64"));
+        assert_ne!(base, report_sig("uuid-1", "2026-12-02", "1.0.1", "macos", "arm64"));
+        assert_ne!(base, report_sig("uuid-1", "2026-12-02", "1.0.0", "windows", "arm64"));
+        assert_ne!(base, report_sig("uuid-1", "2026-12-02", "1.0.0", "macos", "x64"));
+        // 确定性——同输入同签名
+        assert_eq!(base, report_sig("uuid-1", "2026-12-02", "1.0.0", "macos", "arm64"));
+    }
+
+    #[test]
+    fn utc_day_civil_correct() {
+        assert_eq!(utc_day(0), "1970-01-01");
+        assert_eq!(utc_day(86400), "1970-01-02");
+        assert_eq!(utc_day(1764633600), "2025-12-02"); // 已知锚点
+        // 闰年
+        assert_eq!(utc_day(1582934400), "2020-02-29");
+        assert_eq!(utc_day(1583020800), "2020-03-01");
+    }
+
+    #[test]
+    fn sanitize_rejects_malformed() {
+        assert!(sanitize(&serde_json::json!({"latest": "1.0.1"})).is_some());
+        assert!(sanitize(&serde_json::json!({"latest": "v1.0.1"})).is_none()); // 必须数字开头
+        assert!(sanitize(&serde_json::json!({"latest": 101})).is_none());
+        assert!(sanitize(&serde_json::json!({"other": "x"})).is_none());
+        assert!(sanitize(&serde_json::json!("string")).is_none());
+        let good = sanitize(&serde_json::json!({
+            "latest": "1.0.1", "url": "https://github.com/x", "notes": "fixes"
+        })).unwrap();
+        assert_eq!(good.latest, "1.0.1");
+        assert_eq!(good.url.as_deref(), Some("https://github.com/x"));
+    }
+
+    #[test]
+    fn os_arch_tags_nonempty_on_desktop() {
+        assert!(["macos", "windows", "linux"].contains(&os_tag()));
+        assert!(["arm64", "x64"].contains(&arch_tag()));
+    }
+}

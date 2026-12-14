@@ -10,6 +10,7 @@ pub mod settings;
 pub mod subtitles;
 pub mod tempclean;
 pub mod ui;
+pub mod updatecheck;
 pub mod worker;
 
 /// 本地时区时分秒（v1.0.1 审计统一）——libc::localtime_r 真时区解析。

@@ -51,6 +51,10 @@ The cask automatically removes the quarantine flag on install, so the app opens 
 
 Or download packages directly from [Releases](../../releases): macOS (.dmg), Windows (.zip), Linux (tar.gz). Manual macOS installs are ad-hoc signed — on macOS 15+ go to System Settings → Privacy & Security → "Open Anyway" after the first-launch dialog (right-click → Open on macOS 14 or earlier). On Windows, SmartScreen will warn because the exe is unsigned — click "More info" → "Run anyway". Both are once per machine.
 
+## Update Checks
+
+RetroVid checks for updates once per day at startup (manual check available in Settings → Updates). The check sends only: app version, OS, CPU architecture, UI language, and a random install id generated on first launch (no hardware or personal information). The server records the request's IP address. Downloads themselves always come directly from GitHub Releases — the update API only answers "what is the latest version". If the check fails for any reason (offline, server down), RetroVid treats it as "no news" and never nags you about it.
+
 ## Build
 
 ```bash

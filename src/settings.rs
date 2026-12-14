@@ -26,6 +26,13 @@ pub struct Settings {
     /// 用户自定义字幕样式预设（命名保存）
     #[serde(default)]
     pub custom_subtitle_styles: Vec<SubtitleStylePreset>,
+    /// 更新检查装机 id——首跑随机生成 uuid 形态，无机器信息；
+    /// 统计去重+验签防污染用（协议复刻插件管道）。用户可删除重置
+    #[serde(default)]
+    pub install_id: Option<String>,
+    /// 上次自动检查更新的 UTC 日——每日至多一次（成败都计，插件管道同纪律）
+    #[serde(default)]
+    pub update_last_attempt_day: String,
 }
 
 impl Default for Settings {
@@ -39,6 +46,8 @@ impl Default for Settings {
             theme: default_theme(),
             lan_port: default_lan_port(),
             custom_subtitle_styles: Vec::new(),
+            install_id: None,
+            update_last_attempt_day: String::new(),
         }
     }
 }
@@ -103,6 +112,24 @@ impl Settings {
         std::fs::write(&tmp, content)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
+    }
+
+    /// 装机 id 惰性生成——uuid v4 形态（随机源 getrandom，无机器指纹）
+    pub fn ensure_install_id(&mut self) -> String {
+        if let Some(id) = &self.install_id {
+            return id.clone();
+        }
+        let mut b = [0u8; 16];
+        getrandom::fill(&mut b).expect("os randomness unavailable");
+        b[6] = (b[6] & 0x0f) | 0x40; // v4
+        b[8] = (b[8] & 0x3f) | 0x80; // variant
+        let id = format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
+        );
+        self.install_id = Some(id.clone());
+        id
     }
 }
 

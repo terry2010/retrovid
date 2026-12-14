@@ -110,6 +110,38 @@ fn topbar_settings_button_opens() {
     }
 }
 
+#[test]
+fn topbar_update_badge_appears_only_when_newer() {
+    use retrovid::app::UpdateState;
+    use retrovid::updatecheck::UpdateInfo;
+    // 无更新态——徽标不出现（常态安静纪律）
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.language = "en".into();
+    let mut harness = new_harness!(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::topbar::show(ui, app);
+        },
+        app
+    );
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("↑").next().is_none(),
+            "Idle 态不应有更新徽标");
+    // 有新版——徽标出现且点击直达设置页
+    harness.state_mut().update_state = UpdateState::Done(Some(UpdateInfo {
+        latest: "9.9.9".into(),
+        url: Some("https://github.com/x".into()),
+        notes: None,
+    }));
+    harness.run_steps(2);
+    let clicked = {
+        let mut nodes = harness.query_all_by_label_contains("↑ 9.9.9");
+        nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
+    };
+    assert!(clicked, "更新徽标应可见可点");
+    harness.run_steps(2);
+    assert!(harness.state().show_settings, "徽标点击应直达设置页");
+}
+
 // ——— settings_ui 交互 ———
 
 #[test]

@@ -177,6 +177,15 @@ pub struct ProbeEvent {
     pub result: Result<(ProbeResult, Option<crate::input3d::Input3DFormat>), String>,
 }
 
+/// 更新检查状态机（v1.0.1）——用户裁决：API 不可达/异常=按无新版处理
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    /// 完成——Some=有新版（版本号+下载页），None=已最新或检查失败
+    Done(Option<crate::updatecheck::UpdateInfo>),
+}
+
 /// 应用状态机——全部逻辑在此，UI 仅渲染+转发（§13.0 架构约束）
 pub struct AppState {
     /// 启动时刻——dev 实验钩子用（延迟触发模拟真实点击时序）
@@ -216,6 +225,9 @@ pub struct AppState {
     pub worker_pid: Arc<std::sync::atomic::AtomicU32>,
     probe_tx: Sender<(u64, PathBuf)>,
     probe_rx: Receiver<ProbeEvent>,
+    /// 更新检查一次性结果通道——线程回报后清空
+    update_rx: Option<Receiver<Option<crate::updatecheck::UpdateInfo>>>,
+    pub update_state: UpdateState,
 }
 
 impl Default for AppState {
@@ -310,6 +322,8 @@ impl AppState {
             cancel_flag,
             probe_tx,
             probe_rx,
+            update_rx: None,
+            update_state: UpdateState::Idle,
         }
     }
 
@@ -687,9 +701,69 @@ impl AppState {
         changed
     }
 
+    /// 启动一次更新检查——manual=false 时每日至多一次（成败都计，持久化防重）
+    /// 用户裁决语义：任何失败=无新版——不做 GitHub fallback，不打扰用户
+    pub fn start_update_check(&mut self, manual: bool) {
+        if self.update_rx.is_some() {
+            return; // 已在检查中
+        }
+        let today = crate::updatecheck::utc_day(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        );
+        if !manual {
+            if self.settings.update_last_attempt_day == today {
+                return; // 今日已查（成败都计——插件管道同纪律）
+            }
+            self.settings.update_last_attempt_day = today.clone();
+            let _ = self.settings.save();
+        }
+        // iid 惰性生成+持久化——首跑即固定
+        if self.settings.install_id.is_none() {
+            self.settings.ensure_install_id();
+            let _ = self.settings.save();
+        }
+        let iid = self.settings.install_id.clone().unwrap_or_default();
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        let lang = self.lang().code().to_string();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let info = crate::updatecheck::check_once(&version, &lang, &iid, &today);
+            let _ = tx.send(info); // 接收端销毁=app 退出，静默丢弃
+        });
+        self.update_rx = Some(rx);
+        self.update_state = UpdateState::Checking;
+    }
+
+    /// 轮询更新检查结果——有新版则与当前版本宽松 semver 比对裁决
+    fn poll_update_check(&mut self) -> bool {
+        let Some(rx) = &self.update_rx else { return false };
+        match rx.try_recv() {
+            Ok(info) => {
+                self.update_rx = None;
+                let current = env!("CARGO_PKG_VERSION");
+                let newer = info.as_ref().and_then(|i| {
+                    crate::updatecheck::compare_semver(&i.latest, current)
+                }).is_some_and(|ord| ord == std::cmp::Ordering::Greater);
+                self.update_state = UpdateState::Done(if newer { info } else { None });
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                // 线程异常死亡——按无新版收官（用户裁决语义）
+                self.update_rx = None;
+                self.update_state = UpdateState::Done(None);
+                true
+            }
+        }
+    }
+
     /// 处理 worker 事件，更新队列状态。返回是否有变更
     pub fn handle_events(&mut self) -> bool {
-        let mut changed = self.handle_probe_events();
+        let mut changed = self.poll_update_check();
+        changed |= self.handle_probe_events();
         while let Ok(ev) = self.event_rx.try_recv() {
             changed = true;
             match ev {

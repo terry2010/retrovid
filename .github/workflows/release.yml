@@ -144,6 +144,15 @@ jobs:
           else
             gh release create "$TAG" $files --notes-file notes.md --title "$TAG"
           fi
+      # 版本元数据推送更新 API（zhuikan-api）——secrets.RETROVID_PUBLISH_TOKEN
+      # 配置后启用；推送失败/未配置均不阻塞发布（客户端对 API 不可达按
+      # 无新版处理——用户裁决语义）
+      - name: publish version to update API
+        if: ${{ vars.RETROVID_UPDATE_PUSH == '1' }}
+        env:
+          TAG: ${{ github.ref_name }}
+          PUSH_TOKEN: ${{ secrets.RETROVID_PUBLISH_TOKEN }}
+        run: bash scripts/publish_update_api.sh "$TAG" dist
       # homebrew-tap 自动同步——secrets.HOMEBREW_TAP_TOKEN 配置后启用
       # （跨仓库 push 权限超出 GITHUB_TOKEN 范围，需 PAT——fine-grained 限定
       # homebrew-tap 单仓库写权限即可）。未配置时跳过不阻塞发布

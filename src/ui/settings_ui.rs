@@ -116,6 +116,41 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
                     let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
                 }
             });
+            // —— 更新检查（v1.0.1）——用户裁决：API 不可达=按无新版，失败不打扰
+            ui.separator();
+            ui.add_space(metrics::SPACE_SM);
+            section_label(ui, t!(lang, "Updates"));
+            ui.add_space(metrics::SPACE_XS);
+            dim_text(ui, trf(lang, "Current version: {}", &[&env!("CARGO_PKG_VERSION").to_string()]));
+            ui.add_space(metrics::SPACE_XS);
+            {
+                use crate::app::UpdateState;
+                let checking = matches!(state.update_state, UpdateState::Checking);
+                ui.add_enabled_ui(!checking, |ui| {
+                    let label = if checking {
+                        t!(lang, "Checking…").to_string()
+                    } else {
+                        t!(lang, "Check for updates").to_string()
+                    };
+                    if ui.button(label).clicked() {
+                        state.start_update_check(true);
+                    }
+                });
+                if let UpdateState::Done(result) = &state.update_state {
+                    ui.add_space(metrics::SPACE_XS);
+                    match result {
+                        Some(info) => {
+                            ui.label(trf(lang, "New version available: {}", &[&info.latest]));
+                            if let Some(url) = &info.url {
+                                ui.hyperlink_to(t!(lang, "Download"), url);
+                            }
+                        }
+                        None => {
+                            dim_text(ui, t!(lang, "You are up to date"));
+                        }
+                    }
+                }
+            }
             ui.add_space(metrics::SPACE_SM);
             dim_text(ui, t!(lang, "Settings are saved automatically"));
         });

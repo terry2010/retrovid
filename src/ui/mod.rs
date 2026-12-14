@@ -32,6 +32,10 @@ impl RetroVidApp {
             state.log(format!("启动清扫：回收 {swept} 个陈旧 .part 半成品"));
         }
         theme::install_theme(&_cc.egui_ctx, theme::ThemeMode::parse(&state.settings.theme));
+        // 启动自动更新检查——每日至多一次（持久化门控），失败静默=无新版
+        // （用户裁决语义）。挂 GUI 构造而非 AppState::new——后者被 harness
+        // 测试共用，不能让测试打真实网络（与 sweep_stale_parts 同纪律）
+        state.start_update_check(false);
         // 开发钩子：RETROVID_STREAM_WINDOW=1 启动即开串流窗+起服务（截图/联调用）
         // dev 钩子只挂"请求"——真正开窗延迟到运行 2s 后（首帧建视口 surface
         // 在 egui 0.38/macOS 必空白；运行期开窗无恙——双路径实证）

@@ -26,6 +26,7 @@ video_pix_fmt: "yuv420p".into(),
 video_profile: "High".into(),
         stereo_mode: None,
         rotation: 0,
+        interlaced: false,
         audio_streams: vec![AudioStreamInfo { index: 0, abs_index: 1, codec: "aac".into(), channels: 2, language: None, title: None }],
         subtitle_streams: vec![],
     }

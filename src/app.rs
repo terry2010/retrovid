@@ -598,6 +598,7 @@ impl AppState {
             input_width: probe_ref.map(|p| p.width).unwrap_or(0),
             input_height: probe_ref.map(|p| p.height).unwrap_or(0),
             input_rotation: probe_ref.map(|p| p.rotation).unwrap_or(0),
+            input_interlaced: probe_ref.map(|p| p.interlaced).unwrap_or(false),
             final_style: final_style(&job, &preset),
             overwrite_ok: job.is_demo(),
         };

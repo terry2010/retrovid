@@ -86,6 +86,14 @@ open target/release/RetroVid.app # 实机验证打包品
 3. **取消分类必须类型化**——error 字符串包含检查（"conversion cancelled"）是 stringly-typed 隐式契约，重构/改文案 silent 破坏。正解=`ConversionCancelled` 错误类型+downcast+`JobEvent::Cancelled` 专用变体
 4. **test_dialog 的每转换新建 Arc<AtomicBool> 是更优模式**——取消作用域绑定单次转换对象，天然免疫 reset 竞态
 
+## v1.0.1 实证层审计教训（运行时验证轮）
+
+1. **ffprobe 对垃圾输入的 exit code 不可信作唯一判据**——部分损毁容器 exit 0+空 json。probe 边界拒绝的正确不变量是**无视频流即 Err**（codec_type=video 一个都没有）。semantic gate 必须有，不能只靠 exit status
+2. **流说明符大小写语义在 pad 级同样生效**——filter_complex 模板里的 `[0:v]` 与 `-map 0:v` 一样含封面 attached_pic。修模板类资产后**用户拷贝的旧模板**需取用点规范化（老配置免手工迁移）
+3. **隔行输入反交错插入点是链首垫改写**——yadif 必须在 split/crop/zscale 全部几何操作之前的完整帧上执行；`fc.starts_with("[0:V]")` 统一变换覆盖模板/合成/单声道全部链形状。检测=ffprobe field_order ∈ {tt,bb,tb,bt}（progressive/unknown 保守不插——yadif 白插入渐进源是画质净损失）
+4. **资源泄漏的实证方法**：/dev/fd 计数（macOS 可用）+pgrep 子进程残留——N 轮开合循环后增量必须收敛零。preview 的 kill+wait+join 链已实证无泄漏
+5. **fuzz 夹具自身也会 panic**——u32 乘法溢出在 debug 构建爆炸（`i*2654435761`）——生成器必须 wrapping_mul
+
 ## 永远不要
 
 - **python 锚点字符串编辑大文件后不审计函数清单**——v1.0.1 实证事故：探针删除逻辑锚点误算，把 5819694 已提交的 `lru_evict_partial_dirs_use_dir_mtime` 测试整块吞掉，diff 抽查才发现。**批量 python 编辑后必须做函数级对账**：`git show HEAD:file | grep -oE "fn \w+" | sort` vs 当前——丢失为零才准提交

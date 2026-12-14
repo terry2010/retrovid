@@ -125,3 +125,56 @@ fn preview_no_audio_track() {
     std::thread::sleep(Duration::from_millis(300));
     player.stop();
 }
+
+/// v1.0.1 实证轮——preview 开合循环的资源泄漏验证。
+/// 每次 open spawn 2 个 ffmpeg 子进程（视频+音频管道）+3-4 线程+
+/// 多个管道 fd——泄漏即每轮累积。断言：N 轮后 fd 增量与子进程残留
+/// 都收敛到零（垃圾回收点=drop 的 kill+wait+join 链）
+#[cfg(unix)]
+fn fd_count() -> usize {
+    std::fs::read_dir("/dev/fd").map(|d| d.count()).unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn live_ffmpeg_children() -> usize {
+    // pgrep -P 数本进程的直接子进程中的 ffmpeg——泄漏的子进程会被 init
+    // 收养而非留存于此，故另一信号：僵尸态……简化——pgrep 全量 ffmpeg
+    // 含他进程噪声，改用 /dev/fd 为主信号、本函数仅辅助（计数波动容忍）
+    let out = std::process::Command::new("pgrep")
+        .args(["-P", &std::process::id().to_string()])
+        .output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).lines().count()).unwrap_or(0)
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_open_close_cycles_no_fd_leak() {
+    if skip_on_headless_ci() { return; }
+    let input = make_input();
+    let bins = locate(None).unwrap();
+    // 预热一轮（lazy 初始化/字体缓存一次性成本不计入）
+    {
+        let mut p = PreviewPlayer::new();
+        let _ = p.open(&bins, &input, 0.0, None, 640, 360);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let baseline = fd_count();
+    for i in 0..6 {
+        {
+            let mut p = PreviewPlayer::new();
+            p.open(&bins, &input, 0.0, None, 640, 360).expect("open");
+            std::thread::sleep(Duration::from_millis(200));
+            // drop 在此发生——kill+wait+join 链必须完整回收
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        if i == 5 {
+            // 最终轮多等回收点
+            std::thread::sleep(Duration::from_millis(600));
+        }
+    }
+    let after = fd_count();
+    let growth = after as i64 - baseline as i64;
+    assert!(growth <= 2, "fd 泄漏：{baseline} → {after}（+{growth}，6 轮开合）");
+    assert_eq!(live_ffmpeg_children(), 0, "ffmpeg 子进程残留——kill+wait 链断");
+}

@@ -15,7 +15,7 @@ pix_fmt = "yuv420p"
 fps = 24
 width = 400
 height = 240
-filter_complex = "[0:v]{SPLIT_TO_EYES};{STACK},format=yuv420p,setsar=1{SUBS}[v]"
+filter_complex = "[0:V]{SPLIT_TO_EYES};{STACK},format=yuv420p,setsar=1{SUBS}[v]"
 
 [audio]
 loudnorm = true

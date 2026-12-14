@@ -114,7 +114,13 @@ fn probe_cached(shared: &Shared, path: &std::path::Path) -> Option<crate::ffmpeg
             }
     }
     let pr = crate::ffmpeg::probe::probe(&shared.ffprobe, path).ok()?;
-    shared.probe_cache.lock().unwrap().insert(path.to_path_buf(), (mtime, pr.clone()));
+    let mut cache = shared.probe_cache.lock().unwrap();
+    // 容量上限（v1.0.1 实证轮）——key 含路径+mtime 失效即重算，条目 ~200B；
+    // 512 远超片库常规规模，溢出全清重建是最简正确策略（cache 语义允许）
+    if cache.len() >= 512 {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (mtime, pr.clone()));
     Some(pr)
 }
 

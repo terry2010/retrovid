@@ -37,6 +37,9 @@ pub struct ConvertSpec {
     pub input_width: u32,
     pub input_height: u32,
     pub input_rotation: i32,
+    /// 输入隔行扫描标记（probe 回填）——置位时视频链最前端插 yadif
+    /// 反交错：必须在 split/crop/zscale 一切几何操作之前的全帧上执行
+    pub input_interlaced: bool,
 }
 
 /// 构建完整 ffmpeg 参数向量（不含 ffmpeg 可执行名本身）
@@ -144,7 +147,17 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
 
     let use_complex = v.filter_complex.is_some() || !in_flat;
     if use_complex {
-        let fc = if let Some(fc_template) = &v.filter_complex {
+        let fc = if let Some(fc_template_raw) = &v.filter_complex {
+            // v1.0.1 规范化：用户拷贝旧 preset 可能残留小写 [0:v]——
+            // pad 级流说明符同款语义：小写含封面 attached pic（封面前置
+            // mkv=JPEG 当正片）。取用点统一升级，老用户配置免手工迁移
+            let fc_template_owned;
+            let fc_template = if fc_template_raw.contains("[0:v]") {
+                fc_template_owned = fc_template_raw.replace("[0:v]", "[0:V]");
+                &fc_template_owned
+            } else {
+                fc_template_raw
+            };
             if in_flat || out3d.is_mono() {
                 // 模板预设遇平面/mono：绕开模板走统一链（模板只服务立体输出）
                 build_fc(spec)
@@ -169,6 +182,15 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
             // 无模板预设遇 3D 输入：合成链（mono 提取或立体——PSP 救星）
             build_fc(spec)
         };
+        // 隔行反交错（v1.0.1 实证轮）：一切链形状都以 [0:V] 输入垫起手——
+        // yadif 必须在 split/crop/zscale 全部几何操作之前的完整帧上执行，
+        // 首垫改写是唯一正确插入点。缺此 DVD/广播硬隔行源的梳齿纹会
+        // 经缩放烧进成品（隔行帧当渐进缩放=场间错位永久混合）
+        let fc = if spec.input_interlaced && fc.starts_with("[0:V]") {
+            format!("[0:V]yadif[deint];{}", fc.replacen("[0:V]", "[deint]", 1))
+        } else {
+            fc
+        };
         args.push("-filter_complex".into());
         args.push(fc);
         args.push("-map".into());
@@ -181,6 +203,9 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
         args.push("-map".into());
         args.push("0:V:0".into());
         let mut vf = v.vf.clone().unwrap_or_default();
+        if spec.input_interlaced {
+            vf = if vf.is_empty() { "yadif".to_string() } else { format!("yadif,{vf}") };
+        }
         // zimg 内核升级：preset vf 中的标准 scale 步骤替换为 zimg 链——
         // 几何经 decrease_fit_dims 预计算严格一致，只换重采样内核+中间精度。
         // 命中条件=内置 preset 的字面 scale 模式；用户自定义 vf 不受影响
@@ -448,6 +473,7 @@ mod tests {
             input_width: 0,
             input_height: 0,
             input_rotation: 0,
+            input_interlaced: false,
             final_style: AssStyleSpec::default(),
             overwrite_ok: true,
         }

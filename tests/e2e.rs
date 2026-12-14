@@ -167,6 +167,7 @@ fn make_spec(preset_id: &str, input: &Path, output: &Path, input3d: Input3DForma
         input_width: probe::probe(&bins().ffprobe, input).map(|p| p.width).unwrap_or(0),
         input_height: probe::probe(&bins().ffprobe, input).map(|p| p.height).unwrap_or(0),
         input_rotation: probe::probe(&bins().ffprobe, input).map(|p| p.rotation).unwrap_or(0),
+        input_interlaced: probe::probe(&bins().ffprobe, input).map(|p| p.interlaced).unwrap_or(false),
         final_style: AssStyleSpec::default(),
         overwrite_ok: true,
     }
@@ -946,4 +947,81 @@ fn e2e_native_vertical_input_pillarboxed() {
     let left_max = (0..240).map(|y| frame[y * 800 + 50]).max().unwrap_or(0);
     assert!(center_max > 40, "中心内容: {center_max}");
     assert!(left_max <= 24, "左翼黑边: {left_max}");
+}
+
+/// v1.0.1 实证轮——新增扩展名格式的真实转换矩阵。
+/// 此前只验证 demuxer/decoder 存在于 bundled ffmpeg，从未端到端转换——
+/// mpeg2/theora 解码链接进 zimg 缩放链的接缝（pix_fmt 协商/奇偶尺寸/
+/// fps 读取）只有真转才能暴露
+#[test]
+fn legacy_format_conversion_matrix() {
+    ensure_assets();
+    let dir = assets_dir();
+    // 合成三格式——编码器存在性已验证（rv30 无编码器=rmvb 不可合成，豁免）
+    let vob = dir.join("legacy.vob");
+    gen_once(&vob, &["-f", "lavfi", "-i", "testsrc2=size=640x480:duration=4:rate=24",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-c:v", "mpeg2video", "-c:a", "mp2", "-f", "vob"]);
+    let mts = dir.join("legacy.mts");
+    gen_once(&mts, &["-f", "lavfi", "-i", "testsrc2=size=640x480:duration=4:rate=24",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-c:v", "h264", "-c:a", "aac", "-f", "mpegts"]);
+    let ogv = dir.join("legacy.ogv");
+    gen_once(&ogv, &["-f", "lavfi", "-i", "testsrc2=size=640x480:duration=4:rate=24",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+        "-c:v", "libtheora", "-c:a", "libvorbis"]);
+    for (input, tag) in [(&vob, "vob"), (&mts, "mts"), (&ogv, "ogv")] {
+        assert!(input.exists(), "{tag} 资产合成失败");
+        // probe 必须可解析（尺寸/时长可读——转换链的前提）
+        let pr = probe::probe(&bins().ffprobe, input).unwrap_or_else(|_| panic!("{tag} probe 失败"));
+        assert_eq!((pr.width, pr.height), (640, 480), "{tag} probe 尺寸");
+        let out = out_dir("legacyfmt").join(format!("out_{tag}.mkv"));
+        let spec = make_spec("3ds-sbs", input, &out, Input3DFormat::Flat2D);
+        assert!(run_ffmpeg(&spec), "{tag} 真实转换链失败");
+        let opr = probe::probe(&bins().ffprobe, &out).unwrap_or_else(|_| panic!("{tag} 输出不可解析"));
+        assert_eq!((opr.width, opr.height), (800, 240), "{tag} 输出几何");
+    }
+}
+
+/// v1.0.1 实证轮——隔行输入的反交错链端到端：
+/// 硬隔行 vob（tinterlace 合成+ilme/ildct 编码——ffprobe field_order=tt 实证）
+/// 全链转换必须①probe 检出 interlaced ②args 首垫插 yadif ③转换成功
+/// ④输出为渐进帧（yadif 实效——否则梳齿纹烧进成品）
+#[test]
+fn interlaced_input_deinterlaced_e2e() {
+    ensure_assets();
+    let dir = assets_dir();
+    let ilace = dir.join("interlaced.vob");
+    // tinterlace=merge 把渐进帧对拆成场——硬隔行标志实证写入
+    gen_once(&ilace, &["-f", "lavfi", "-i", "testsrc2=size=640x480:duration=4:rate=24",
+        "-vf", "tinterlace=merge", "-c:v", "mpeg2video", "-flags", "+ildct+ilme", "-f", "vob"]);
+    assert!(ilace.exists());
+    let pr = probe::probe(&bins().ffprobe, &ilace).expect("隔行 probe");
+    assert!(pr.interlaced, "field_order=tt 必须检出 interlaced（实测 {:?}）", pr.interlaced);
+    // args 级——首垫 yadif 插入形态
+    let out = out_dir("deint").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &ilace, &out, Input3DFormat::Flat2D);
+    let args = build_args(&spec);
+    let joined = args.join(" ");
+    assert!(joined.contains("[0:V]yadif[deint]"), "复杂链首垫必须插 yadif: {joined}");
+    // 端到端真实转换
+    assert!(run_ffmpeg(&spec), "隔行全链转换失败");
+    let opr = probe::probe(&bins().ffprobe, &out).expect("输出 probe");
+    assert!(!opr.interlaced, "输出必须为渐进（yadif 未生效则仍隔行/未知）");
+    assert_eq!((opr.width, opr.height), (800, 240));
+}
+
+/// 模板路径的大写 V 回归锁——v1.0.1 实证轮抓获漏网：build_fc 合成链已大写
+/// 但 3ds-sbs 预设模板（主转换路径）仍小写——封面流排除在主路径从未生效
+#[test]
+fn template_path_uses_capital_v() {
+    let input = assets_dir().join("2d.mkv");
+    if !input.exists() { ensure_assets(); }
+    let out = out_dir("capv").join("out.mkv");
+    let spec = make_spec("3ds-sbs", &input, &out, Input3DFormat::Flat2D);
+    let args = build_args(&spec);
+    let pos = args.iter().position(|a| a == "-filter_complex").expect("模板路径应有 filter_complex");
+    let fc = &args[pos + 1];
+    assert!(!fc.contains("[0:v]"), "模板 fc 不得含小写 v 垫（封面流陷阱）: {fc}");
+    assert!(fc.contains("[0:V]"), "模板 fc 必须大写 V 起手: {fc}");
 }

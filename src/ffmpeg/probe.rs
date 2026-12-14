@@ -23,6 +23,11 @@ pub struct ProbeResult {
     /// 显示矩阵旋转角度（90/180/270，手机片常见）——ffmpeg autorotate 会
     /// 在滤镜链前插入 transpose，几何计算必须按旋转后尺寸（zimg 链实证需要）
     pub rotation: i32,
+    /// 隔行扫描标记（v1.0.1 实证轮）——field_order ∈ {tt,bb,tb,bt} 时置位。
+    /// DVD/mpeg2 广播源的硬隔行若不反交错直接缩放编码=梳齿纹烧进成品。
+    /// progressive/unknown 均置 false（yadif 白插入渐进源是画质净损失，
+    /// 保守默认不反交错）
+    pub interlaced: bool,
     pub audio_streams: Vec<AudioStreamInfo>,
     pub subtitle_streams: Vec<SubtitleStreamInfo>,
 }
@@ -99,6 +104,8 @@ struct StreamJson {
     #[serde(default)]
     r_frame_rate: Option<String>,
     #[serde(default)]
+    field_order: Option<String>,
+    #[serde(default)]
     channels: Option<u32>,
     #[serde(default)]
     tags: Option<serde_json::Value>,
@@ -142,9 +149,11 @@ pub fn parse_probe_json(json: &str) -> anyhow::Result<ProbeResult> {
 
     let mut audio_idx = 0u32;
     let mut sub_idx = 0u32;
+    let mut saw_video = false;
     for stream in &parsed.streams {
         match stream.codec_type.as_deref() {
             Some("video") => {
+                saw_video = true;
                 // 跳过封面图等 attached_pic（mjpeg 单帧流）
                 let is_attached = tag_string(&stream.tags, "comment")
                     .is_some_and(|c| c.contains("cover"))
@@ -157,6 +166,10 @@ pub fn parse_probe_json(json: &str) -> anyhow::Result<ProbeResult> {
                     result.video_pix_fmt = stream.pix_fmt.clone().unwrap_or_default();
                     result.video_profile = stream.profile.clone().unwrap_or_default();
                     result.fps = stream.r_frame_rate.as_deref().map(parse_fps).unwrap_or(0.0);
+                    result.interlaced = matches!(
+                        stream.field_order.as_deref(),
+                        Some("tt") | Some("bb") | Some("tb") | Some("bt")
+                    );
                     // stereo_mode + display matrix rotation side data
                     if let Some(sides) = &stream.side_data_list {
                         for sd in sides {
@@ -204,6 +217,12 @@ pub fn parse_probe_json(json: &str) -> anyhow::Result<ProbeResult> {
             }
             _ => {}
         }
+    }
+        // 无视频流=无效视频输入（v1.0.1 fuzz 实证修复）——ffprobe 对全零/随机
+    // 垃圾输出空 json 且 exit 0：缺失本检查则 ProbeResult 全零"成功"，
+    // 垃圾文件合法入队到转换期才谜之失败——拒绝必须在 probe 边界
+    if !saw_video {
+        anyhow::bail!("无视频流——不是有效视频文件");
     }
     Ok(result)
 }
@@ -290,9 +309,14 @@ mod tests {
 
     #[test]
     fn parse_minimal_json() {
-        let r = parse_probe_json(r#"{"streams":[],"format":{"duration":"1.5"}}"#).unwrap();
-        assert!((r.duration_secs - 1.5).abs() < 0.01);
-        assert_eq!(r.width, 0);
+        // v1.0.1 fuzz 实证根修后语义翻转：无视频流=无效视频=Err。
+        // 此前空流 json 静默产出全零 ProbeResult——垃圾/纯音频文件合法
+        // 入队直到转换期才谜之失败（拒绝必须在 probe 边界，本测试即门）
+        let r = parse_probe_json(r#"{"streams":[],"format":{"duration":"1.5"}}"#);
+        assert!(r.is_err(), "无视频流必须拒绝而非全零假成功");
+        // 有视频流但尺寸缺失的奇异文件仍容忍（codec_type=video 即有效输入）
+        let r2 = parse_probe_json(r#"{"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"duration":"1.5"}}"#).unwrap();
+        assert!((r2.duration_secs - 1.5).abs() < 0.01);
     }
 
     #[test]

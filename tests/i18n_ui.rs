@@ -21,6 +21,7 @@ video_profile: "High".into(),
         format_name: "matroska".into(),
         stereo_mode: None,
         rotation: 0,
+        interlaced: false,
     });
     app.selected = Some(id);
     app

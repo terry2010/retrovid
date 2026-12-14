@@ -247,13 +247,17 @@ fn anaglyph_warning_display() {
 fn probe_parse_json_edge_cases() {
     // ffprobe JSON 解析的边界：缺字段/怪异值
     use retrovid::ffmpeg::probe::parse_probe_json;
+    // v1.0.1 语义翻转：无视频流=Err（垃圾/纯音频文件 probe 边界拒绝）
     let minimal = r#"{"format":{"duration":"1.5","size":"1000","format_name":"matroska"},"streams":[]}"#;
-    let pr = parse_probe_json(minimal).unwrap();
-    assert_eq!(pr.width, 0);
+    assert!(parse_probe_json(minimal).is_err(), "空流=无效视频必须拒绝");
+    // 带视频流的最小合法形状仍解析
+    let with_video = r#"{"format":{"duration":"1.5"},"streams":[{"codec_type":"video","codec_name":"h264","width":640,"height":480}]}"#;
+    let pr = parse_probe_json(with_video).unwrap();
+    assert_eq!(pr.width, 640);
     assert!(pr.audio_streams.is_empty());
     // 完全无效
     assert!(parse_probe_json("not json").is_err());
-    assert!(parse_probe_json("{}").is_err() || parse_probe_json("{}").is_ok());
+    assert!(parse_probe_json("{}").is_err());
 }
 
 #[test]

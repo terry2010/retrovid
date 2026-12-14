@@ -273,7 +273,7 @@ fn completion_collision_shifts_not_overwrites() {
         mux_ass_file: None,
         final_style: Default::default(),
         overwrite_ok: false,
-        input_width: 640, input_height: 360, input_rotation: 0,
+        input_width: 640, input_height: 360, input_rotation: 0, input_interlaced: false,
     };
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // 第一次——目标空闲落原名

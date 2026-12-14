@@ -368,7 +368,7 @@ fn convert_cancelled_cleans_part_file() {
         subtitles: retrovid::subtitles::SubtitleOptions::default(),
         burn_ass_file: None,
         mux_ass_file: None,
-        input_width: 640, input_height: 360, input_rotation: 0,
+        input_width: 640, input_height: 360, input_rotation: 0, input_interlaced: false,
         final_style: retrovid::subtitles::sbs_ass::AssStyleSpec::default(),
         overwrite_ok: true,
     };

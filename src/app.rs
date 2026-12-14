@@ -412,12 +412,7 @@ impl AppState {
                 if preset.video.width == 0 { preset.video.width = pr.width.max(2); }
                 if preset.video.height == 0 { preset.video.height = pr.height.max(2); }
             }
-        // demo 产物跳过 dedupe 直接覆盖——试转是一次性预览而非资产，
-        // 同片重复试转增殖 _1/_2/_3 编号副本是纯浪费（v1.0.1 实证：
-        // 用户 Avatar 试转已增殖 3 份 3.4MB 副本）。完整转换保留 dedupe
-        // 防误覆盖——那是真正的用户资产
-        let raw_output = output_path_for(&job, &preset, &self.settings.output_dir);
-        let output = if job.is_demo() { raw_output } else { dedupe_output_path(&raw_output) };
+        let output = resolve_output_path(&job, &preset, &self.settings.output_dir);
         // v0.5.0 审计修复：pid 隔离——两个 RetroVid 实例 job id 都从 1 起，
         // 共享目录会互相覆盖 burn_1.ass（字幕串台/烧录损坏）
         let work_dir = std::env::temp_dir().join(format!("retrovid-subs-{}", std::process::id()));
@@ -762,6 +757,15 @@ pub fn human_duration(secs: f64) -> String {
     } else {
         format!("{m:02}:{s:02}")
     }
+}
+
+/// 输出路径决策（纯函数可测）——demo 产物跳过 dedupe 直接覆盖：试转是
+/// 一次性预览而非资产，同片重复试转增殖 _1/_2/_3 编号副本是纯浪费
+/// （v1.0.1 实证：用户 Avatar 试转已增殖 3 份 3.4MB 副本）。
+/// 完整转换保留 dedupe 防误覆盖——那是真正的用户资产
+pub fn resolve_output_path(job: &crate::queue::Job, preset: &crate::presets::Preset, output_dir: &std::path::Path) -> std::path::PathBuf {
+    let raw = output_path_for(job, preset, output_dir);
+    if job.is_demo() { raw } else { dedupe_output_path(&raw) }
 }
 
 #[cfg(test)]

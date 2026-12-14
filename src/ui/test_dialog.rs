@@ -962,6 +962,7 @@ impl TestDialogState {
             input_height: 0,
             input_rotation: 0,
             final_style: final_style(&job, &preset),
+            overwrite_ok: true, // 试转覆盖语义——重复试转不增殖
         };
 
         let (tx, rx) = mpsc::channel::<TestEvent>();

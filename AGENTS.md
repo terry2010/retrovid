@@ -66,6 +66,12 @@ open target/release/RetroVid.app # 实机验证打包品
 `bash scripts/package_macos.sh` 生成 `target/release/RetroVid.app`——用户只测这个路径的包。
 提醒用户 ⌘Q 完全退出旧实例再重开（egui 进程不退出会跑到旧二进制）。
 
+## ffmpeg 流选择实证（v1.0.1）
+
+1. **小写 `v` 枚举含封面图**——`-map 0:v` 对带 attached_pic 的 mkv 计数 2 流（正片+mjpeg 封面），`-map 0:V` 只数正片（covtest2.mkv 合成实证）。封面前置的 mkv 用 `0:v:0` 会把 JPEG 封面当正片转码=全程幻灯片。一切视频流选择必须大写 V——`-map 0:V:0`、filter_complex 标签 `[0:V]`（两种语境均实证可解析）
+2. **ffmpeg 9 写旋转元数据的唯一正确姿势**：`-display_rotation 90 -i in -c copy out`——输入侧注入的 displaymatrix 会随 copy 带进输出。`-metadata:s:v rotate=90` 已彻底移除（静默忽略零报错）
+3. **mkv 封面合成**：`-attach cover.jpg -metadata:s:t mimetype=image/jpeg`（缺 mimetype 报"cannot be deduced"）；但 disposition 在重排序 remux 中保不住——封面前置样本无法端到端合成，map 修复只能靠 args 级回归锁+选择计数实证
+
 ## 转换生命周期纪律（v1.0.1 审计实证）
 
 1. **shutdown 杀 ffmpeg 不得依赖 worker 读循环观察 cancel**——`-progress` 输出间隔可达秒级，固定宽限 sleep 必然存在观察不到的窗口=ffmpeg 孤儿化烧 CPU 到完成。正解=pid 注册表直杀：convert spawn 即登记 `worker_pid`、wait 后清零，on_exit `libc::kill(SIGKILL)` 直读直杀零延迟。windows 无 libc::kill 退化保留宽限（平台退化清单一致）

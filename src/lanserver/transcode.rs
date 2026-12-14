@@ -97,7 +97,7 @@ fn xcode_args(
     }
     args.push("-i".into());
     args.push(input.into());
-    for a in ["-map", "0:v:0", "-map", "0:a:0?"] {
+    for a in ["-map", "0:V:0", "-map", "0:a:0?"] {
         args.push(a.into());
     }
     if prof.use_vt {
@@ -811,7 +811,7 @@ impl TranscodeManager {
         }
         args.push(input.into());
         for a in [
-            "-map", "0:v:0", "-map", "0:a:0?",
+            "-map", "0:V:0", "-map", "0:a:0?",
             "-c:v", "copy",
             // 音频统一 aac+loudnorm——vorbis/mp3/ac3 源全拉齐（便宜且音量红利照拿）
             "-c:a", "aac", "-b:a", "128k", "-ac", "2",
@@ -2035,6 +2035,22 @@ mod tests {
         // 清理——kill 防泄漏
         if let Some(mut c) = sg.child.take() { let _ = c.kill(); let _ = c.wait(); }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 串流 map specifier 回归锁——大写 V 排除封面（转换链同款 v1.0.1 修复）
+    #[test]
+    fn xcode_video_map_excludes_attached_pic() {
+        let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        let args = xcode_args(
+            &prof, std::path::Path::new("/tmp/in.mkv"), std::path::Path::new("/tmp/x"),
+            None, None, crate::lanserver::StereoKind::None,
+        );
+        let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
+        for w in flat.windows(2) {
+            if w[0] == "-map" && w[1].starts_with('0') {
+                assert!(!w[1].starts_with("0:v"), "串流视频 map 必须大写 V: {}", w[1]);
+            }
+        }
     }
 
     /// 回填命令参数级验证——-ss 起点/-t 限时/start_number 三件套必须命中洞几何

@@ -27,6 +27,11 @@ pub struct ConvertSpec {
     pub mux_ass_file: Option<PathBuf>,
     /// 最终样式（预设+Job合并）——force_style 注入用
     pub final_style: AssStyleSpec,
+    /// 完成时允许覆盖已存在输出（demo 试转=true：重复试转覆盖同路径不增殖）。
+    /// 完整转换=false——派发时 dedupe 抢不到批量同胞（start_all 在所有
+    /// .part 产生前完成 build），完成时目标已存在=姊妹变体，必须移位
+    /// 保护而非静默覆盖（v1.0.1 审计实证的批量碰撞数据丢失）
+    pub overwrite_ok: bool,
     /// 输入视频像素尺寸+显示矩阵旋转（probe 回填）——zimg 缩放链几何预计算用；
     /// 0/0/0 = 未知，回退 legacy swscale 链（几何等价，重采样内核降级）
     pub input_width: u32,
@@ -121,12 +126,12 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
         };
         if in_flat {
             // 平面输入：任何输出都按普通 2D 处理（无眼可拆）——整帧缩放 pad
-            return format!("[0:v]{}{}[v]", post(fw, fh, (rfw, rfh)), subs_suffix);
+            return format!("[0:V]{}{}[v]", post(fw, fh, (rfw, rfh)), subs_suffix);
         }
         if out3d.is_mono() {
             // Mono2D：左眼提取 → 整帧缩放——链输入为眼尺寸
             let eye_dims = spec.input3d.eye_frame_dims(rfw, rfh);
-            return format!("[0:v]{},{}{}[v]", spec.input3d.mono_eye_filter(), post(fw, fh, eye_dims), subs_suffix);
+            return format!("[0:V]{},{}{}[v]", spec.input3d.mono_eye_filter(), post(fw, fh, eye_dims), subs_suffix);
         }
         // 立体输出：双眼拆分（眼尺寸参数化）→ 堆叠
         // 红蓝/行交错是单帧几何——眼需要全帧尺寸；SBS/OU 家族眼占半宽
@@ -134,7 +139,7 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
         let eye_in = spec.input3d.eye_frame_dims(rfw, rfh);
         let eye_geom = if rfw > 0 { Some(eye_in) } else { None };
         let split = spec.input3d.split_filter_chain_sized(ew, eh, eye_geom);
-        format!("[0:v]{};{},format=yuv420p,setsar=1{}[v]", split, out3d.stack_filter(), subs_suffix)
+        format!("[0:V]{};{},format=yuv420p,setsar=1{}[v]", split, out3d.stack_filter(), subs_suffix)
     };
 
     let use_complex = v.filter_complex.is_some() || !in_flat;
@@ -169,9 +174,12 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
         args.push("-map".into());
         args.push("[v]".into());
     } else {
-        // 简单链：-map 0:v:0 + -vf（平面输入进 2D 预设——现状路径）
+        // 简单链：-map 0:V:0 + vf（平面输入进 2D 预设——现状路径）。
+        // 大写 V=排除 attached_pic（v1.0.1 审计实证：小写 v 枚举含封面图
+        // mjpeg 流——封面前置的 mkv 会把 JPEG 当正片转码=全程幻灯片。
+        // ffmpeg 流说明符语义：v=全部视频流，V=剔除 attached 的正片）
         args.push("-map".into());
-        args.push("0:v:0".into());
+        args.push("0:V:0".into());
         let mut vf = v.vf.clone().unwrap_or_default();
         // zimg 内核升级：preset vf 中的标准 scale 步骤替换为 zimg 链——
         // 几何经 decrease_fit_dims 预计算严格一致，只换重采样内核+中间精度。
@@ -441,6 +449,7 @@ mod tests {
             input_height: 0,
             input_rotation: 0,
             final_style: AssStyleSpec::default(),
+            overwrite_ok: true,
         }
     }
 
@@ -485,13 +494,33 @@ mod tests {
         assert!(build_args(&spec0).join(" ").contains("zscale=w=426:h=240"));
     }
 
+    /// attached_pic 排除回归锁（v1.0.1 审计实证）——map 必须用大写 V。
+    /// 实证链：ffmpeg 流枚举中小写 v 含封面 mjpeg 流（-map 0:v 计数 2 vs
+    /// 0:V 计数 1，covtest2.mkv 合成实证）——封面前置 mkv 小写即选封面
+    #[test]
+    fn video_map_excludes_attached_pic() {
+        let spec = spec_for("3ds-2d");
+        let args = build_args(&spec);
+        // 任何 -map 的视频引用不得是小写 v（简单链与复杂链两路）
+        for w in args.windows(2) {
+            if w[0] == "-map" && w[1].starts_with('0') {
+                assert!(!w[1].starts_with("0:v"), "视频 map 必须大写 V 排除封面: {}", w[1]);
+            }
+        }
+        // filter_complex 输入标签同理
+        if let Some(pos) = args.iter().position(|a| a == "-filter_complex") {
+            let fc = &args[pos + 1];
+            assert!(!fc.contains("[0:v]"), "fc 输入标签必须大写 V: {fc}");
+        }
+    }
+
     #[test]
     fn basic_2d_command_structure() {
         let spec = spec_for("3ds-2d");
         let args = build_args(&spec);
         let joined = args.join(" ");
         // -map 成对出现
-        assert!(joined.contains("-map 0:v:0"), "视频必须显式映射: {joined}");
+        assert!(joined.contains("-map 0:V:0"), "视频必须显式映射（大写V排除封面）: {joined}");
         assert!(joined.contains("-map 0:a?"), "音频默认首轨可缺省");
         // 无字幕 → -map -0:s 排除
         assert!(joined.contains("-map -0:s"), "必须排除字幕轨防双字幕");

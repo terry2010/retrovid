@@ -329,15 +329,26 @@ impl Converter {
             }
             return Err(anyhow!("ffmpeg 失败 (exit {:?}):\n{}", status.code(), tail));
         }
+        // 完成时目标终审（v1.0.1 批量碰撞根修）：派发时 dedupe 看不见
+        // 未产出的姊妹任务（start_all 批量 build 时无任何 .part），串行
+        // 完成至此目标可能已被姊妹占用——静默 rename 覆盖=变体丢失。
+        // 完成是串行点——此刻重跑 dedupe=filesystem 终态真理；demo 覆盖语义豁免
+        let final_output = if !spec.overwrite_ok && spec.output.exists() {
+            let shifted = dedupe_output_path(&spec.output);
+            sink.on_log(&format!("输出目标已被占用，移位保护: {}", shifted.display()));
+            shifted
+        } else {
+            spec.output.clone()
+        };
         // 完成：rename .part → 正式名
-        if let Err(e) = std::fs::rename(&part_output, &spec.output) {
+        if let Err(e) = std::fs::rename(&part_output, &final_output) {
             // 跨设备等情况退回复制
-            std::fs::copy(&part_output, &spec.output)
+            std::fs::copy(&part_output, &final_output)
                 .and_then(|_| std::fs::remove_file(&part_output))
                 .with_context(|| format!("输出重命名失败: {e}"))?;
         }
         sink.on_progress(1.0, effective_duration_us, Some(0));
-        Ok(spec.output.clone())
+        Ok(final_output)
     }
 }
 

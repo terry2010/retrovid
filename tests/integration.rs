@@ -62,6 +62,7 @@ fn spec_for(input: &Path, output: &Path) -> ConvertSpec {
         input_height: 0,
         input_rotation: 0,
         final_style: final_style(&job, &preset),
+        overwrite_ok: true,
     }
 }
 

@@ -370,6 +370,7 @@ fn convert_cancelled_cleans_part_file() {
         mux_ass_file: None,
         input_width: 640, input_height: 360, input_rotation: 0,
         final_style: retrovid::subtitles::sbs_ass::AssStyleSpec::default(),
+        overwrite_ok: true,
     };
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)); // 预置位——第一圈即杀
     let mut sink = retrovid::worker::FnSink { progress: |_, _, _| {}, log: |_| {} };

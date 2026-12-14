@@ -371,6 +371,16 @@ impl AppState {
                 self.log(crate::i18n::trf(self.lang(), "Skipped non-video: {}", &[&path.display().to_string()]));
                 continue;
             }
+            // 活跃态重复入队防御（v1.0.1 审计）：同路径已在排队/转换中=
+            // 几乎必是重复误拖——同 preset 批量碰撞即使移位保护也是纯浪费
+            // （双倍 CPU+双倍磁盘）。完成/失败/取消态不拦——重转是合法操作
+            let dup_active = self.queue.jobs.iter().any(|j| {
+                j.input == path && matches!(j.status, crate::queue::JobStatus::Queued | crate::queue::JobStatus::Running)
+            });
+            if dup_active {
+                self.log(crate::i18n::trf(self.lang(), "Already in queue, skipped: {}", &[&path.display().to_string()]));
+                continue;
+            }
             let id = self.queue.add(path.clone(), &default_preset);
             added += 1;
             // v0.5.0：probe+3D 识别异步化——ffprobe+抽帧识别每文件 100-400ms，
@@ -448,6 +458,7 @@ impl AppState {
             input_height: probe_ref.map(|p| p.height).unwrap_or(0),
             input_rotation: probe_ref.map(|p| p.rotation).unwrap_or(0),
             final_style: final_style(&job, &preset),
+            overwrite_ok: job.is_demo(),
         };
         Some(ConversionTask { job_id, job, preset, spec, work_dir })
     }

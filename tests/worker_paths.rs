@@ -192,12 +192,18 @@ fn shutdown_direct_kill_lifecycle() {
 #[test]
 fn cancel_survives_immediate_redispatch() {
     let Some(asset) = long_asset() else { return };
-    let asset2 = asset.clone(); // 同源异任务——worker 串行不冲突
+    // 第二资产必须 distinct 路径——v1.0.1 重复入队防御会跳过同路径活跃任务
+    // （此测试曾用同源双任务——防御生效后 jobs[1] 不存在，恰是防御有效的实证）
+    let asset2 = std::env::temp_dir().join(format!("rv-race-src2-{}.mkv", std::process::id()));
+    if !asset2.exists() {
+        std::fs::copy(&asset, &asset2).unwrap();
+    }
     let out_dir = std::env::temp_dir().join(format!("rv-race-{}", std::process::id()));
     std::fs::create_dir_all(&out_dir).unwrap();
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.output_dir = out_dir.clone();
-    app.add_files(vec![asset, asset2]);
+    app.add_files(vec![asset, asset2.clone()]);
+    assert_eq!(app.queue.jobs.len(), 2, "双 distinct 资产必须都入队");
     let id_a = app.queue.jobs[0].id;
     let id_b = app.queue.jobs[1].id;
     app.start_job(id_a, None);
@@ -235,5 +241,50 @@ fn cancel_survives_immediate_redispatch() {
     // 收尾——杀掉 B 防测试后孤儿
     app.cancel_running();
     std::thread::sleep(std::time::Duration::from_millis(600));
+    let _ = std::fs::remove_dir_all(&out_dir);
+    let _ = std::fs::remove_file(&asset2);
+}
+
+/// 完成时移位保护回归锁（v1.0.1 批量碰撞根修）——overwrite_ok=false 的
+/// 转换完成时目标已存在，必须移位而非覆盖。模拟 start_all 批量同胞：
+/// 同一 spec 连转两次，第二次必须落 _1——两变体全存活零丢失
+#[test]
+fn completion_collision_shifts_not_overwrites() {
+    let Some(asset) = long_asset() else { return };
+    let out_dir = std::env::temp_dir().join(format!("rv-collide-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let bins = match retrovid::ffmpeg::locate(None) { Ok(b) => b, Err(_) => return };
+    let conv = retrovid::worker::Converter::new(bins);
+    let reg = retrovid::presets::PresetRegistry::load_with_user_dir(std::path::PathBuf::from("/nonexistent")).unwrap();
+    let preset = reg.get("psp").unwrap().clone();
+    let target = out_dir.join("movie.mp4");
+    let mk_spec = || retrovid::ffmpeg::command::ConvertSpec {
+        input: asset.clone(),
+        output: target.clone(),
+        preset: preset.clone(),
+        audio_track: None,
+        input3d: retrovid::input3d::Input3DFormat::Flat2D,
+        output3d: retrovid::input3d::Output3DFormat::Mono2D,
+        seek_secs: None,
+        duration_secs: Some(1.0), // 1 秒加速
+        subtitles: Default::default(),
+        burn_ass_file: None,
+        mux_ass_file: None,
+        final_style: Default::default(),
+        overwrite_ok: false,
+        input_width: 640, input_height: 360, input_rotation: 0,
+    };
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // 第一次——目标空闲落原名
+    let mut sink1 = retrovid::worker::FnSink { progress: |_,_,_| {}, log: |_| {} };
+    let r1 = conv.convert(&mk_spec(), &cancel, &mut sink1).expect("首转成功");
+    assert_eq!(r1, target, "首次必须落原名");
+    // 第二次——目标已存在必须移位（模拟批量同胞先后完成）
+    let mut sink2 = retrovid::worker::FnSink { progress: |_,_,_| {}, log: |_| {} };
+    let r2 = conv.convert(&mk_spec(), &cancel, &mut sink2).expect("次转成功");
+    assert_ne!(r2, target, "二次必须移位");
+    assert!(r2.to_string_lossy().contains("_1"), "移位命名 _1: {}", r2.display());
+    assert!(target.exists() && r2.exists(), "两变体全存活零丢失");
     let _ = std::fs::remove_dir_all(&out_dir);
 }

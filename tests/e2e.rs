@@ -168,6 +168,7 @@ fn make_spec(preset_id: &str, input: &Path, output: &Path, input3d: Input3DForma
         input_height: probe::probe(&bins().ffprobe, input).map(|p| p.height).unwrap_or(0),
         input_rotation: probe::probe(&bins().ffprobe, input).map(|p| p.rotation).unwrap_or(0),
         final_style: AssStyleSpec::default(),
+        overwrite_ok: true,
     }
 }
 

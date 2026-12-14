@@ -536,7 +536,7 @@ impl AppState {
 
     /// 构建任务的完整转换参数
     pub fn build_task(&self, job_id: u64) -> Option<ConversionTask> {
-        let job = self.queue.get(job_id)?.clone();
+        let mut job = self.queue.get(job_id)?.clone();
         let mut preset = self.registry.get(&job.preset_id)?.clone();
         // v0.5.0：异步 probe 竞态兜底——用户可能在 probe 完成前点转换
         // （probe 通常 <400ms，但慢盘/大文件不保证）。缺失时同步补探一次，
@@ -547,6 +547,17 @@ impl AppState {
             None => {
                 fallback_probe = self.bins.as_ref()
                     .and_then(|b| Converter::new(b.clone()).probe(&job.input).ok());
+                // v1.0.1 竞态根修——兜底必须镜像 probe worker 全链（probe+detect）：
+                // 异步回填把检测与 probe 打包同一事件——probes 表缺席=检测也未完成。
+                // 此前兜底只 probe 不 detect：快手用户秒点转换时 detected3d=None，
+                // Auto 解析落 Flat2D——真 3D 片按平面转换=SBS 内容错几何静默产出。
+                // 结果只注入本地克隆（&self 不可写队列）——异步回填终会覆盖真值，
+                // 此处只为本次转换的 input3d 解析正确性
+                if matches!(job.input3d, crate::input3d::Input3DFormat::Auto)
+                    && job.detected3d.is_none()
+                    && let (Some(b), Some(pr)) = (self.bins.as_ref(), fallback_probe.as_ref()) {
+                        job.detected3d = Converter::new(b.clone()).detect_input3d(&job.input, pr);
+                    }
                 fallback_probe.as_ref()
             }
         };

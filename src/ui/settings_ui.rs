@@ -75,6 +75,10 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
             }
             if let Some(bins) = &state.bins {
                 dim_text(ui, trf(lang, "Current: {} ({})", &[&bins.ffmpeg.display().to_string(), &crate::i18n::tr_binsource(lang, bins.source)]));
+                // 重启语义诚实标注（v1.0.1 交互链审计修复）——bins 在启动时
+                // 定型且 worker/probe 线程持有克隆，改 mode 无法热换（部分热换
+                // =半新半旧更不连贯）——不标=设置说谎，用户以为已切换实际没有
+                dim_text(ui, t!(lang, "ffmpeg changes take effect after restart"));
             }
             if let Some(err) = &state.bins_error {
                 ui.label(egui::RichText::new(err).size(metrics::FONT_SMALL).color(colors::danger()));

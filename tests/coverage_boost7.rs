@@ -579,3 +579,37 @@ fn folder_drop_expands_recursively_sorted() {
     assert_eq!(out2, vec![single]);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// v1.0.1 交互链竞态根修回归锁——build_task 兜底路径必须补 3D 检测。
+/// 修复前：probe 未完成秒点转换→兜底只 probe 不 detect→detected3d=None
+/// →Auto 落 Flat2D→真 3D 片按平面转换（错几何静默产出）
+#[test]
+fn build_task_fallback_detects_3d() {
+    retrovid::test_support::isolate_config();
+    let mut app = retrovid::app::AppState::new();
+    app.settings.language = "en".into();
+    // 无 bins 时兜底不跑——本测试依赖开发机 bundled ffmpeg 存在
+    if app.bins.is_none() {
+        eprintln!("skip: no ffmpeg");
+        return;
+    }
+    // 文件名含 sbs 触发 cheap 检测路径（免抽帧）——资产需真实存在供 probe
+    let dir = std::env::temp_dir().join("retrovid-e2e-assets");
+    let asset = dir.join("race.sbs.mkv");
+    if !asset.exists() {
+        // 合成最小有效 mkv——probe 只需可解析容器
+        let src = dir.join("2d.mkv");
+        if !src.exists() {
+            eprintln!("skip: no base asset");
+            return;
+        }
+        std::fs::copy(&src, &asset).unwrap();
+    }
+    let id = app.queue.add(asset.clone(), "3ds-sbs");
+    // 关键竞态构造：probes 表为空（异步未回填）+detected3d=None
+    assert!(!app.probes.contains_key(&id));
+    let task = app.build_task(id).expect("task");
+    // 修复后：兜底检测必须命中文件名线索——input3d 解析为 Sbs 而非盲 Flat2D
+    assert_eq!(task.spec.input3d, retrovid::input3d::Input3DFormat::Sbs,
+        "兜底必须镜像 probe+detect 全链——否则快手竞态错几何");
+}

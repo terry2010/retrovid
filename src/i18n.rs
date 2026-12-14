@@ -328,6 +328,7 @@ fn zh(key: &'static str) -> &'static str {
         "Done: {}" => "✅ 完成: {}",
         "Failed: {error}" => "❌ 失败: {error}",
         "Error details" => "错误详情",
+        "ffmpeg changes take effect after restart" => "ffmpeg 设置重启后生效",
         "Cancelled" => "已取消",
         "Invalid burn-in subtitle source — converting without subtitles" => "⚠ 字幕烧录源无效，按无字幕转换",
 
@@ -533,6 +534,7 @@ fn ja(key: &'static str) -> &'static str {
         "Done: {}" => "✅ 完了: {}",
         "Failed: {error}" => "❌ 失敗: {error}",
         "Error details" => "エラー詳細",
+        "ffmpeg changes take effect after restart" => "ffmpeg 設定は再起動後に有効",
         "Cancelled" => "キャンセル済み",
         "Invalid burn-in subtitle source — converting without subtitles" => "⚠ 字幕焼き付けソース無効——字幕なしで変換",
 

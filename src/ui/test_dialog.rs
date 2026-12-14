@@ -347,17 +347,22 @@ impl TestDialogState {
                 if out.exists() {
                     return Some(out);
                 }
-                let status = std::process::Command::new(&bins.ffmpeg)
-                    .args([
-                        "-hide_banner", "-loglevel", "error", "-y",
-                        "-i", &job.input.to_string_lossy(),
-                        "-map", &format!("0:s:{track}"),
-                        "-f", "srt",
-                        &out.to_string_lossy(),
-                    ])
-                    .output()
-                    .ok()?;
-                if status.status.success() && out.exists() { Some(out) } else { None }
+                // 父目录防御（v1.0.1 审计抓获）——ffmpeg 不建父目录：
+                // 本抽取可能先于转换准备的 mkdir 运行，缺则静默失败=内嵌字幕
+                // 预览永久无字幕；超时装甲同款补齐——裸 .output() 遇病理输入
+                // 挂死=UI 线程冻结（e929837 装甲轮的漏网面）
+                if let Some(parent) = out.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let args: Vec<String> = [
+                    "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", &job.input.to_string_lossy(),
+                    "-map", &format!("0:s:{track}"),
+                    "-f", "srt",
+                    &out.to_string_lossy(),
+                ].iter().map(|s| s.to_string()).collect();
+                let result = crate::ffmpeg::run_capture_timeout(&bins.ffmpeg, &args, std::time::Duration::from_secs(120)).ok()?;
+                if result.2 && out.exists() { Some(out) } else { None }
             }
         }
     }
@@ -1012,6 +1017,24 @@ impl TestDialogState {
             }
         });
     }
+
+    // ——— 无头测试面（doc-hidden——直测覆盖率用，非 UI 交互路径）———
+    #[doc(hidden)]
+    pub fn test_toggle_source(&mut self) { self.toggle_source_play(); }
+    #[doc(hidden)]
+    pub fn test_toggle_output(&mut self) { self.toggle_output_play(); }
+    #[doc(hidden)]
+    pub fn test_src_intent(&self) -> bool { self.src_intent_playing }
+    #[doc(hidden)]
+    pub fn test_out_intent(&self) -> bool { self.out_intent_playing }
+    #[doc(hidden)]
+    pub fn test_out_pos(&self) -> f64 { self.out_play_pos() }
+    #[doc(hidden)]
+    pub fn test_ensure_subtitle(&mut self, state: &AppState, job: &crate::queue::Job) -> Option<PathBuf> {
+        self.ensure_subtitle_source_file(state, job)
+    }
+    #[doc(hidden)]
+    pub fn test_close_output(&mut self) { self.close_output(); }
 
     pub fn shutdown(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);

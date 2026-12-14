@@ -415,19 +415,21 @@ impl Session {
 /// 边转边播只是桥——vod.mp4 才是 seek 友好的终态（v0.8.2 真机教训：
 /// 移动端播放器对 event/live HLS 基本不可拖进度）
 fn remux_vod(ffmpeg: &Path, playlist: &Path, vod_tmp: &Path, vod: &Path) -> Result<(), String> {
-    let st = Command::new(ffmpeg)
-        .args([
-            "-y", "-hide_banner", "-loglevel", "error",
-            "-allowed_extensions", "ALL",
-            "-i", playlist.to_str().ok_or("playlist 路径非 utf8")?,
-            "-c", "copy",
-            "-movflags", "+faststart",
-            vod_tmp.to_str().ok_or("tmp 路径非 utf8")?,
-        ])
-        .output()
+    // 超时装甲（v1.0.1 审计补漏）——输入虽自产分片，但崩溃截断的 ts 尾片
+    // 可挂死 demuxer：裸 .output() 会钉死监控线程。remux 是 I/O 限速任务，
+    // 正常秒级——300s 超时容纳长片慢盘 copy（2h 低码率≈1.3GB/USB2 盘≈65s），仅捕真挂死
+    let args: Vec<String> = [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-allowed_extensions", "ALL",
+        "-i", playlist.to_str().ok_or("playlist 路径非 utf8")?,
+        "-c", "copy",
+        "-movflags", "+faststart",
+        vod_tmp.to_str().ok_or("tmp 路径非 utf8")?,
+    ].iter().map(|s| s.to_string()).collect();
+    let (_stdout, stderr, success) = crate::ffmpeg::run_capture_timeout(&ffmpeg.to_path_buf(), &args, std::time::Duration::from_secs(300))
         .map_err(|e| format!("remux spawn: {e}"))?;
-    if !st.status.success() {
-        return Err(format!("remux 失败: {}", String::from_utf8_lossy(&st.stderr).chars().take(200).collect::<String>()));
+    if !success {
+        return Err(format!("remux 失败: {}", String::from_utf8_lossy(&stderr).chars().take(200).collect::<String>()));
     }
     std::fs::rename(vod_tmp, vod).map_err(|e| format!("rename: {e}"))?;
     Ok(())

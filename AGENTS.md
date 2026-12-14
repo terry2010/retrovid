@@ -39,7 +39,10 @@ open target/release/RetroVid.app # 实机验证打包品
 - **egui_kittest**：`Harness::builder().allow_missing_glyphs().with_accessibility_check(false)`；ComboBox 选中文字不作为节点 label 暴露；`get_all_by_label_contains` 无匹配会 panic，断言不存在用 `query_all_*`；点击要点 role=Button 的节点（文本节点点击无效）；弹窗状态必须在闭包外持久（每帧重建会丢）。**静态文本在 accesskit 走 value() 通道而非 label()**（label 全空实证——v1.0.1 DEMO 徽章回归锁）；几何断言用节点 bounds 的 x/y 区间不相交，比文本匹配更抗脆
 - **e2e 资产**：`/tmp/retrovid-e2e-assets/` 一次性合成（gen_once 见文件存在即跳过——坏资产要手动删）。
 - **预览管线**：视频管道 sync_channel 背压保同步，send 必须 stop-aware 否则 shutdown 死锁。
-- **settings 测试**：用 `load_from/save_to` 路径参数化版本——不要改 HOME env（并行测试竞争）。
+- **settings 测试**：用 `load_from/save_to` 路径参数化版本——不要改 HOME env（并行测试竞争）
+- **egui accesskit 树实证真相（v1.0.1 覆盖率攻坚破获）**：harness 节点树**只暴露 Button 类交互节点**——`Label::new().sense(click)` 类可点标签不进树（expand/collapse 摘要行、文件名编辑行全部不可达）；ComboBox 进树但**选中文字不作为 label 暴露**（按 role 查不按文本查）。**展开态/编辑态可播种绕过**——状态存于 egui temp data（`Id::unique` 是确定性哈希不是随机盐）：`harness.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("detail_expand", id, "input")), true))` 注入后 UI 每帧读取保活，展开详情全部渲染。这是覆盖 click-不可达交互块的唯一 harness 路径
+- **覆盖率攻坚方法论**：`cargo llvm-cov --all-targets --lcov`+python 按 SF/DA 解析聚类未覆盖区段——先列区段内容再定补测策略（状态变体渲染确定性最高＞播种＞按钮点击＞直测方法）；容错点击（query_all+存在即点）必须用覆盖率实证仲裁——**测试绿≠覆盖着陆**
+- **超时装甲面复扫纪律**：`.output()` 裸调用会随新代码回潮（v1.0.1 在 test_dialog 内嵌字幕抽取+remux_vod 各捕获一起漏网）——审计时全库扫 `\.output()` 逐点核对。
 
 ## 三语规则（硬性要求）
 

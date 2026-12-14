@@ -767,10 +767,8 @@ pub fn chrono_lite_now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
-    let h = (secs / 3600) % 24;
-    let m = (secs / 60) % 60;
-    let s = secs % 60;
+        .as_secs() as i64;
+    let (h, m, s) = crate::local_hms(secs);
     format!("{h:02}:{m:02}:{s:02}")
 }
 

@@ -1270,17 +1270,7 @@ pub fn slog(msg: &str) {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         let s = now.as_secs() as i64;
-        // 真本地时区（v1.0.1 审计修复）——旧实现是 UTC 时分秒却注释"本地"，
-        // UTC+8/+9 用户对照壁钟排查错位 8-9 小时。libc::localtime_r 已在
-        // 依赖树（非 unix 退化回 UTC 近似——windows 调试 ergonomics 次要）
-        #[cfg(unix)]
-        let (hh, mm, ss) = unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&s as *const i64, &mut tm);
-            (tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32)
-        };
-        #[cfg(not(unix))]
-        let (hh, mm, ss) = ((s / 3600) % 24, (s / 60) % 60, s % 60);
+        let (hh, mm, ss) = crate::local_hms(s);
         format!("{hh:02}:{mm:02}:{ss:02}.{:03}", now.subsec_millis())
     };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {

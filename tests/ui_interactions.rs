@@ -170,6 +170,32 @@ fn detail_panel_full_render() {
     assert!(harness.query_all_by_label_contains("Test 30s").count() == 0, "试转30s 应移除");
 }
 
+/// v1.0.1 审计修复回归锁——失败任务的完整错误必须在详情面板可见。
+/// 修复前 job.error 只在队列行内联 truncate(90) 展示：exit 前缀吃掉 30 字符，
+/// ffmpeg 真实错误在 stderr 尾部=必然全截——用户点击失败任务排查零信息
+#[test]
+fn detail_panel_failed_job_shows_full_error() {
+    let mut app = app_with_job();
+    let id = app.selected.unwrap();
+    let long_err = format!("ffmpeg 失败 (exit Some(1)):\n{}\nError muxing output file: disk full", "x".repeat(200));
+    if let Some(j) = app.queue.get_mut(id) {
+        j.status = JobStatus::Failed;
+        j.error = Some(long_err.clone());
+    }
+    let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            let mut td = None;
+            ui::detail::show(ui, app, &mut td);
+        },
+        app,
+    );
+    fonts(&mut harness);
+    harness.run_steps(3);
+    assert_exists!(harness, "Error details");
+    // 完整错误的尾部内容必须可达——截断展示则尾部 stderr 不存在
+    assert_exists!(harness, "disk full");
+}
+
 #[test]
 fn detail_panel_audio_track_combo() {
     let app = app_with_job();

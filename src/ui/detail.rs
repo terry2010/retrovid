@@ -84,6 +84,28 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
             egui::ScrollArea::vertical()
                 .max_height((avail - btn_h).max(120.0))
                 .show(ui, |ui| {
+                    // 失败错误卡（v1.0.1 审计修复）——此前 job.error 只在队列行
+                    // 内联展示且 truncate 90 字符：exit 前缀吃掉 30，ffmpeg 真实
+                    // 错误在 stderr 尾部=几乎必然全截。用户点击失败任务排查=
+                    // 零诊断信息。详情面板是排查的自然落点——完整错误必须在此
+                    if job.status == JobStatus::Failed
+                        && let Some(err) = &job.error {
+                        egui::Frame::NONE
+                            .fill(colors::danger().gamma_multiply(0.08))
+                            .corner_radius(metrics::ROUNDING_CARD)
+                            .inner_margin(egui::Margin::symmetric(metrics::SPACE_MD as i8, metrics::SPACE_SM as i8))
+                            .stroke(egui::Stroke::new(1.0, colors::danger().gamma_multiply(0.4)))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(egui::RichText::new(t!(lang, "Error details")).size(metrics::FONT_SMALL).color(colors::danger()).strong());
+                                ui.add_space(2.0);
+                                // 等宽+可选中——用户要复制去搜索/报告
+                                ui.add(egui::Label::new(
+                                    egui::RichText::new(err).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text()),
+                                ).selectable(true).wrap());
+                            });
+                        ui.add_space(metrics::SPACE_SM);
+                    }
                     show_input_section(ui, id, &job, probe.as_ref(), lang);
                     ui.add_space(metrics::SPACE_SM);
                     show_output_section(ui, state, id, &job, probe.as_ref(), lang);

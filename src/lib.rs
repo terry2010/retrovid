@@ -12,6 +12,20 @@ pub mod tempclean;
 pub mod ui;
 pub mod worker;
 
+/// 本地时区时分秒（v1.0.1 审计统一）——libc::localtime_r 真时区解析。
+/// 此前 app 日志与 server.log 各自手写 `(s/3600)%24` 是 **UTC** 时分秒——
+/// UTC+8/+9 用户对照壁钟排查错位 8-9 小时。非 unix 退化 UTC 近似
+pub fn local_hms(epoch_secs: i64) -> (u32, u32, u32) {
+    #[cfg(unix)]
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&epoch_secs as *const i64, &mut tm);
+        (tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32)
+    }
+    #[cfg(not(unix))]
+    ((epoch_secs / 3600 % 24) as u32, (epoch_secs / 60 % 60) as u32, (epoch_secs % 60) as u32)
+}
+
 /// 测试隔离支持（v0.5.0 审计）——harness 测试进程启动时调用一次，
 /// 将配置目录重定向到进程专属临时目录，防读写真实用户配置
 pub mod test_support {

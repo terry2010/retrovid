@@ -327,6 +327,7 @@ fn zh(key: &'static str) -> &'static str {
         "Cancel requested" => "已请求取消",
         "Done: {}" => "✅ 完成: {}",
         "Failed: {error}" => "❌ 失败: {error}",
+        "Error details" => "错误详情",
         "Cancelled" => "已取消",
         "Invalid burn-in subtitle source — converting without subtitles" => "⚠ 字幕烧录源无效，按无字幕转换",
 
@@ -531,6 +532,7 @@ fn ja(key: &'static str) -> &'static str {
         "Cancel requested" => "キャンセル要求済み",
         "Done: {}" => "✅ 完了: {}",
         "Failed: {error}" => "❌ 失敗: {error}",
+        "Error details" => "エラー詳細",
         "Cancelled" => "キャンセル済み",
         "Invalid burn-in subtitle source — converting without subtitles" => "⚠ 字幕焼き付けソース無効——字幕なしで変換",
 

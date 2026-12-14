@@ -1028,6 +1028,8 @@ impl TestDialogState {
     #[doc(hidden)]
     pub fn test_out_intent(&self) -> bool { self.out_intent_playing }
     #[doc(hidden)]
+    pub fn test_out_player_open(&self) -> bool { self.out_player.is_open() }
+    #[doc(hidden)]
     pub fn test_out_pos(&self) -> f64 { self.out_play_pos() }
     #[doc(hidden)]
     pub fn test_ensure_subtitle(&mut self, state: &AppState, job: &crate::queue::Job) -> Option<PathBuf> {

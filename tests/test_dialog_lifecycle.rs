@@ -77,12 +77,33 @@ fn conversion_full_lifecycle() {
     if !done {
         eprintln!("试转 90s 未完成——环境退化跳过");
     }
+    // Done 事件落地等待——输出文件可见≠TestEvent::Done 已投递（worker convert
+    // 返回后还有收尾，CI 慢机上固定 run_steps 追不上=成品预览从未打开，
+    // toggle 断言假败——v1.0.1 macOS CI 两连实证）。output_file 置位是
+    // open_output_preview 的硬前置。
+    if done {
+        let settle = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let landed = {
+                let (_, td) = harness.state_mut();
+                td.as_ref().map(|d| d.output_file.is_some()).unwrap_or(false)
+            };
+            if landed || std::time::Instant::now() >= settle {
+                break;
+            }
+            harness.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     // 完成后帧驱动——成品预览渲染分支
     harness.run_steps(6);
-    // 成品预览交互——开合/播放切换
+    // 成品预览交互——开合/播放切换。open_output_at 有 output_file/bins/probe
+    // 三重静默早退，断言前必须实证 video pipe 真的 spawn 了（is_open 同步置位）
     {
         let (app, td) = harness.state_mut();
-        if let Some(dlg) = td.as_mut() {
+        if let Some(dlg) = td.as_mut()
+            && dlg.output_file.is_some()
+        {
             dlg.test_open_output(app);
         }
     }
@@ -90,12 +111,16 @@ fn conversion_full_lifecycle() {
     {
         let (_, td) = harness.state_mut();
         if let Some(dlg) = td.as_mut() {
-            // 语义中立翻转验证——播放器初始 is_playing 态依赖媒体加载，不断言方向
-            let before = dlg.test_out_intent();
-            dlg.test_toggle_output();
-            assert_ne!(before, dlg.test_out_intent());
-            dlg.test_toggle_output();
-            assert_eq!(before, dlg.test_out_intent());
+            if dlg.test_out_player_open() {
+                // 语义中立翻转验证——播放器初始 is_playing 态依赖媒体加载，不断言方向
+                let before = dlg.test_out_intent();
+                dlg.test_toggle_output();
+                assert_ne!(before, dlg.test_out_intent());
+                dlg.test_toggle_output();
+                assert_eq!(before, dlg.test_out_intent());
+            } else {
+                eprintln!("成品预览管道未就绪——环境退化跳过 toggle 断言");
+            }
             dlg.test_close_output();
         }
     }

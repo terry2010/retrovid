@@ -196,6 +196,25 @@ fn detail_panel_failed_job_shows_full_error() {
     assert_exists!(harness, "disk full");
 }
 
+/// v1.0.1 审计修复回归锁——CJK 输出路径不再 panic。
+/// 原实现 &out[len-32..] 字节切片：多字节字符边界内切开=每帧 panic
+#[test]
+fn topbar_cjk_output_path_no_panic() {
+    retrovid::test_support::isolate_config();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
+    // 长 CJK 路径——32 字符回切点必然落在多字节字符内部（字节切片必 panic 的构造）
+    app.settings.output_dir = std::path::PathBuf::from("/Users/用户/视频转换输出目录/非常长的中文路径名称/再加长一点");
+    let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::topbar::show(ui, app);
+        },
+        app,
+    );
+    fonts(&mut harness);
+    harness.run_steps(3); // panic 即测试失败——render 存活即验证
+}
+
 #[test]
 fn detail_panel_audio_track_combo() {
     let app = app_with_job();

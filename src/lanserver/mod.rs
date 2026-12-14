@@ -255,7 +255,8 @@ pub fn infer_playback(shared: &Shared) -> Vec<PlaybackInfo> {
         }
         let (item, position_desc) = match &acc.kind {
             AccessKind::HlsSegment { item, seq } => {
-                let secs = seq * 4;
+                // 网格锚定常量——分片秒数改动时同步（keyframe 字面量同类教训）
+                let secs = seq * transcode::SEG_SECS;
                 (*item, format!("{}:{:02}", secs / 60, secs % 60))
             }
             AccessKind::Progressive { item, offset, total } => {

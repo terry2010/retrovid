@@ -40,7 +40,18 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     // 输出目录
                     ui.label(egui::RichText::new(t!(lang, "Output:")).color(colors::text_dim()).size(metrics::FONT_SMALL));
                     let out = state.settings.output_dir.to_string_lossy().to_string();
-                    let short = if out.len() > 32 { format!("…{}", &out[out.len() - 32..]) } else { out };
+                    // 尾部 32 字符省略——必须 char 边界安全（v1.0.1 审计修复）：
+                    // 原实现 &out[len-32..] 是字节切片，CJK 输出路径（用户真实
+                    // 场景）字节边界落在多字节字符内部=每帧 panic 全 app 崩溃
+                    let short = {
+                        let n = out.chars().count();
+                        if n > 32 {
+                            let tail: String = out.chars().skip(n - 32).collect();
+                            format!("…{tail}")
+                        } else {
+                            out
+                        }
+                    };
                     ui.monospace(egui::RichText::new(short).size(metrics::FONT_SMALL))
                         .on_hover_text(state.settings.output_dir.to_string_lossy().to_string());
                     if ui.button(icon_text(icons::FOLDER_OPEN, "")).on_hover_text(t!(lang, "Choose output directory")).clicked()

@@ -108,27 +108,30 @@ impl Converter {
     fn detect_by_content(&self, input: &Path, probe: &ProbeResult) -> Option<Input3DFormat> {
         // 抽取中间时刻一帧缩小图
         let mid = probe.duration_secs / 2.0;
-        let out = Command::new(&self.bins.ffmpeg)
-            .args([
-                "-hide_banner", "-loglevel", "error",
-                "-ss", &format!("{:.1}", mid),
-                "-i", &input.to_string_lossy(),
-                "-frames:v", "1",
-                "-vf", "scale=160:-2,format=gray",
-                "-f", "rawvideo", "-pix_fmt", "gray", "-",
-            ])
-            .output()
-            .ok()?;
-        if !out.status.success() || out.stdout.len() < 1000 {
+        // run_capture_timeout（v1.0.1 挂死根修）——抽帧在 probe 线程跑，
+        // 病理输入无限阻塞会钉死串行 probe 队列（后续文件 3D/位深全灭）
+        let args: Vec<String> = [
+            "-hide_banner", "-loglevel", "error",
+            "-ss", &format!("{:.1}", mid),
+            "-i", &input.to_string_lossy(),
+            "-frames:v", "1",
+            "-vf", "scale=160:-2,format=gray",
+            "-f", "rawvideo", "-pix_fmt", "gray", "-",
+        ].iter().map(|s| s.to_string()).collect();
+        let (out_bytes, _, success) = crate::ffmpeg::run_capture_timeout(
+            &self.bins.ffmpeg, &args, std::time::Duration::from_secs(30),
+        ).ok()?;
+        if !success || out_bytes.len() < 1000 {
             return None;
         }
+        let out_stdout = out_bytes;
         // 实际宽度 160，行高 = len/160
         let w = 160usize;
-        let h = out.stdout.len() / w;
+        let h = out_stdout.len() / w;
         if h < 10 {
             return None;
         }
-        let pixels = &out.stdout[..w * h];
+        let pixels = &out_stdout[..w * h];
         let half_corr = horizontal_half_correlation(pixels, w, h);
         let vert_corr = vertical_half_correlation(pixels, w, h);
         let energy = texture_energy(pixels, w, h);
@@ -171,21 +174,25 @@ impl Converter {
                             return Ok(prep);
                         }
                 let out = work_dir.join(format!("extracted_{}.srt", job.id));
-                let status = Command::new(&self.bins.ffmpeg)
-                    .args([
-                        "-hide_banner", "-loglevel", "error", "-y",
-                        "-i", &input.to_string_lossy(),
-                        "-map", &format!("0:s:{track}"),
-                        "-f", "srt",
-                        &out.to_string_lossy(),
-                    ])
-                    .output()
-                    .context("抽取内嵌字幕轨失败")?;
-                if !status.status.success() {
+                // run_capture_timeout（v1.0.1 挂死根修）——抽取发生在 cancel 检查
+                // 之前的准备阶段且不受取消影响：病理输入无限阻塞=转换永卡
+                // Running 零进度+取消无响应+退出后 ffmpeg 孤儿三连。180s 上限
+                // 覆盖最慢介质上的真实大文件抽取，超时降级为该任务失败
+                let xargs: Vec<String> = [
+                    "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", &input.to_string_lossy(),
+                    "-map", &format!("0:s:{track}"),
+                    "-f", "srt",
+                    &out.to_string_lossy(),
+                ].iter().map(|s| s.to_string()).collect();
+                let (_, xerr, xsuccess) = crate::ffmpeg::run_capture_timeout(
+                    &self.bins.ffmpeg, &xargs, std::time::Duration::from_secs(180),
+                ).context("抽取内嵌字幕轨失败")?;
+                if !xsuccess {
                     return Err(anyhow!(
                         "内嵌字幕轨 {} 抽取失败: {}",
                         track,
-                        String::from_utf8_lossy(&status.stderr).chars().take(300).collect::<String>()
+                        String::from_utf8_lossy(&xerr).chars().take(300).collect::<String>()
                     ));
                 }
                 prep.temp_files.push(out.clone());

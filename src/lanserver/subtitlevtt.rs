@@ -6,7 +6,6 @@
 //!   内嵌字幕轨 —— ffmpeg 提取转 vtt
 //! 缓存键 = 源路径+轨道+mtime——内容变了重转，避免陈旧字幕
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::{ServeItem, SubtitleProjection};
 
@@ -78,8 +77,14 @@ pub fn ensure_vtt(item: &ServeItem, ffmpeg: &Path) -> Option<PathBuf> {
             args.push("webvtt".into());
         }
         args.push(out.clone().into());
-        Command::new(ffmpeg).args(&args).output().ok().and_then(|o| {
-            if o.status.success() { Some(()) } else { None }
+        // run_capture_timeout（v1.0.1 挂死根修）——本函数在 tokio HTTP handler
+        // 内同步执行：病理输入无限阻塞会钉死 worker 线程。内嵌抽取读全文件
+        // 远非注释旧称的"100ms 级"——健康大文件也需秒级~分钟级，120s 上限
+        // 覆盖真实最慢情形同时钉死病理挂死
+        crate::ffmpeg::run_capture_timeout(
+            &ffmpeg.to_path_buf(), &args, std::time::Duration::from_secs(120),
+        ).ok().and_then(|(_, _, success)| {
+            if success { Some(()) } else { None }
         })
     };
     result.and_then(|_| if out.exists() { Some(out) } else { None })

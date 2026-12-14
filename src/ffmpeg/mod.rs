@@ -162,22 +162,109 @@ pub fn locate(custom_path: Option<&str>) -> anyhow::Result<FFmpegBins> {
 
 /// 执行 ffprobe 并返回 stdout
 pub fn run_ffprobe(ffprobe: &PathBuf, args: &[String]) -> anyhow::Result<String> {
-    let output = Command::new(ffprobe)
+    run_ffprobe_timeout(ffprobe, args, std::time::Duration::from_secs(15))
+}
+
+/// 带超时的 ffprobe 执行（v1.0.1 审计根修）——`.output()` 无限阻塞的
+/// 病理输入（畸形文件挂死 demuxer）会永久钉死串行 probe 线程：后续所有
+/// 文件的位深门/3D 识别/内嵌字幕枚举静默全灭。15s 上限远超正常 probe
+/// （本地大文件也在秒级），超时 kill 降级为该文件 probe 失败——单文件
+/// 坏死不传染队列
+pub fn run_ffprobe_timeout(ffprobe: &PathBuf, args: &[String], timeout: std::time::Duration) -> anyhow::Result<String> {
+    run_capture_timeout(ffprobe, args, timeout)
+        .and_then(|(out, err, success)| {
+            if success {
+                Ok(String::from_utf8_lossy(&out).to_string())
+            } else {
+                Err(anyhow!("ffprobe 失败: {}", String::from_utf8_lossy(&err).chars().take(500).collect::<String>()))
+            }
+        })
+}
+
+/// 通用子进程捕获执行器（超时+pipe 排空+kill）——stdout/stderr 全捕获返回。
+/// 一切"短任务型"ffmpeg/ffprobe 调用（probe/抽帧/字幕抽取）必经此径：
+/// 无限阻塞的病理输入不得钉死任何线程（v1.0.1 审计根修链）。
+/// 注意：kill 语义对单进程目标精确（ffmpeg/ffprobe 均不 fork 孙进程——
+/// 目标死亡内核即收 fd，pipe 关闭 reader 退出）。若目标自身 fork 孙进程，
+/// 孙进程继承 pipe 写端可拖延 reader join——本执行器不为该场景设计
+pub fn run_capture_timeout<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &[S], timeout: std::time::Duration) -> anyhow::Result<(Vec<u8>, Vec<u8>, bool)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = Command::new(bin)
         .args(args)
-        .output()
-        .with_context(|| format!("无法执行 ffprobe: {}", ffprobe.display()))?;
-    if !output.status.success() {
-        return Err(anyhow!(
-            "ffprobe 失败: {}",
-            String::from_utf8_lossy(&output.stderr).chars().take(500).collect::<String>()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("无法执行: {}", bin.display()))?;
+    // pipe 排空线程——不排则缓冲满即子进程阻塞，轮询永不见退出=假超时
+    let mut out_pipe = child.stdout.take().unwrap();
+    let mut err_pipe = child.stderr.take().unwrap();
+    let out_thread = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = out_pipe.read_to_end(&mut v);
+        v
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = err_pipe.read_to_end(&mut v);
+        v
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => break None,
+        }
+    };
+    let out_bytes = out_thread.join().unwrap_or_default();
+    let err_bytes = err_thread.join().unwrap_or_default();
+    let Some(status) = status else {
+        return Err(anyhow!("进程超时（{}s）——输入可能畸形或介质无响应", timeout.as_secs()));
+    };
+    Ok((out_bytes, err_bytes, status.success()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// probe 超时回归锁（v1.0.1 审计根修）——沉睡的假 ffprobe 必须在
+    /// 超时窗内被 kill 报错而非永久阻塞。病理输入挂死 demuxer 的模拟
+    #[test]
+    fn ffprobe_timeout_kills_hung_process() {
+        // /bin/sleep 直驱——无 shell 无孙进程（ffmpeg/ffprobe 的真实形态：
+        // 单进程目标，kill 即全死）。shell 脚本会 fork 孙进程继承 pipe——
+        // 那是执行器注释明示不为设计的情形，不是本测试的考察点
+        let fake = PathBuf::from("/bin/sleep");
+        if !fake.exists() {
+            return; // 极端环境无 sleep——跳过
+        }
+        let dir = std::env::temp_dir().join(format!("ffprobe-hang-{}", std::process::id()));
+        let t0 = std::time::Instant::now();
+        let r = run_ffprobe_timeout(&fake, &["30".into()], std::time::Duration::from_millis(400));
+        let el = t0.elapsed();
+        assert!(r.is_err(), "沉睡进程必须报错");
+        assert!(r.unwrap_err().to_string().contains("超时"), "错误必须标记超时");
+        assert!(el < std::time::Duration::from_secs(3), "kill 必须敏捷非 30s 沉睡: {el:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 正常路径不回归——真 ffprobe -version 快速通过
+    #[test]
+    fn ffprobe_timeout_fast_path_unaffected() {
+        if let Ok(bins) = locate(None) {
+            let r = run_ffprobe_timeout(&bins.ffprobe, &["-version".into()], std::time::Duration::from_secs(5));
+            assert!(r.is_ok(), "正常 probe 不得误杀: {:?}", r.err());
+        }
+    }
 
     #[test]
     fn locate_finds_something_on_dev_machine() {

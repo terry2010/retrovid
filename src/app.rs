@@ -25,6 +25,10 @@ pub struct ConversionTask {
 /// 支持的视频扩展名
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "avi", "mov", "wmv", "flv", "ts", "m2ts", "webm", "mpg", "mpeg", "m4v", "3gp",
+    // v1.0.1 审计补全——bundled ffmpeg 解码链实证支持的实体格式：
+    // vob=DVD 原盘（mpegps/mpeg2video）；rmvb/rm=老动漫 RealMedia（rv30/rv40）；
+    // mts=AVCHD 摄像机（mpegts 变体）；ogv/ogm=Ogg 视频（theora）
+    "vob", "rmvb", "rm", "mts", "ogv", "ogm",
 ];
 
 /// 支持的字幕扩展名
@@ -889,6 +893,10 @@ mod tests {
         assert!(!is_video_file(std::path::Path::new("/a/b.srt")));
         assert!(!is_video_file(std::path::Path::new("/a/b.txt")));
         assert!(!is_video_file(std::path::Path::new("/a/noext")));
+        // v1.0.1 补全格式回归——DVD/老动漫/摄像机实体格式不得静默跳过
+        for ext in ["vob", "rmvb", "rm", "mts", "ogv", "ogm"] {
+            assert!(is_video_file(std::path::Path::new(&format!("/a/b.{ext}"))), "{ext} 必须识别");
+        }
     }
 
     #[test]

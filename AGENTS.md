@@ -66,6 +66,13 @@ open target/release/RetroVid.app # 实机验证打包品
 `bash scripts/package_macos.sh` 生成 `target/release/RetroVid.app`——用户只测这个路径的包。
 提醒用户 ⌘Q 完全退出旧实例再重开（egui 进程不退出会跑到旧二进制）。
 
+## 子进程执行纪律（v1.0.1 审计实证）
+
+1. **一切"短任务型"ffmpeg/ffprobe 调用必须走 `run_capture_timeout`**——`.output()` 无限阻塞的病理输入（畸形文件挂死 demuxer）会钉死所在线程：probe 线程是串行队列，一挂=后续所有文件位深门/3D 识别/字幕枚举静默全灭；字幕抽取在 cancel 检查之前，挂死=转换永卡+取消无响应+退出孤儿三连
+2. **pipe 必须配排空线程**——子进程写满 pipe 缓冲即阻塞，轮询 try_wait 永不见退出=假超时。read_to_end 排空线程是正确性的命根不是优化
+3. **kill 语义只对单进程目标精确**——ffmpeg/ffprobe 不 fork 孙进程，目标死亡内核收 fd、pipe 关闭、reader 退出。测试夹具不得用 shell 脚本模拟挂死（sh 的 sleep 是孙进程继承 pipe，read_to_end 阻塞全程——测试曾因此误判实现缺陷，实证 30.06s 全程阻塞）。直驱 `/bin/sleep` 才是 ffmpeg 真实形态
+4. 合成输入/一次性启动路径（diag 资产/detect_libass）无用户输入挂死面——直调 `.output()` 合法
+
 ## ffmpeg 流选择实证（v1.0.1）
 
 1. **小写 `v` 枚举含封面图**——`-map 0:v` 对带 attached_pic 的 mkv 计数 2 流（正片+mjpeg 封面），`-map 0:V` 只数正片（covtest2.mkv 合成实证）。封面前置的 mkv 用 `0:v:0` 会把 JPEG 封面当正片转码=全程幻灯片。一切视频流选择必须大写 V——`-map 0:V:0`、filter_complex 标签 `[0:V]`（两种语境均实证可解析）

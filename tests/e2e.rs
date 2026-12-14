@@ -875,3 +875,74 @@ fn e2e_o3ds_sbs_conversion() {
         pr.stereo_mode
     );
 }
+
+/// 旋转输入端到端（v1.0.1 审计补漏）——手机片真实形态：横向编码+rotation
+/// 元数据。autorotate transpose 先于一切滤镜，zimg 几何必须按旋转修正
+/// 后的尺寸预算（AGENTS 铁律 9③）——竖内容进横盒必须 pillarbox 居中
+/// 而非拉伸/压缩/崩溃
+#[test]
+fn e2e_rotated_input_pillarboxed() {
+    ensure_assets();
+    let dir = assets_dir();
+    // 合成旋转片——display_rotation 输入侧注入+copy 带出 displaymatrix
+    // （ffmpeg 9 已移除 -metadata rotate 写法，此链是版本正确的合成姿势）
+    let base = dir.join("rotbase.mp4");
+    if !base.exists() {
+        assert!(ff(&["-y","-f","lavfi","-i","testsrc2=size=640x360:rate=24:duration=4",
+                     "-c:v","libx264","-preset","ultrafast", base.to_str().unwrap()]), "rotbase 合成");
+    }
+    let rot = dir.join("rot90.mp4");
+    if !rot.exists() {
+        assert!(ff(&["-y","-display_rotation","90","-i",base.to_str().unwrap(),
+                     "-c","copy", rot.to_str().unwrap()]), "rot90 注入");
+    }
+    // 前提断言——probe 必须捕获 rotation=90（合成链有效性自检）
+    let pr_in = probe::probe(&bins().ffprobe, &rot).expect("probe rot90");
+    assert_eq!(pr_in.rotation, 90, "合成资产必须带 rotation=90: got {}", pr_in.rotation);
+    assert_eq!((pr_in.width, pr_in.height), (640, 360), "编码尺寸是横向原始");
+
+    let out = out_dir("rot90").join("out.mkv");
+    let spec = make_spec("3ds-2d", &rot, &out, Input3DFormat::Flat2D);
+    assert!(run_ffmpeg(&spec), "旋转输入转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (800, 240), "输出必须是设备目标帧: {}x{}", pr.width, pr.height);
+    // 像素验证 pillarbox：竖内容（显示 360x640, AR 0.5625）在 800x240 盒内
+    // 高度撑满 → 内容宽 135px 居中 → x∈[332,467) 有画面，两翼纯黑
+    let frame = extract_frame_gray(&out, 0.5, 800, 240).expect("抽帧");
+    let center_max = (0..240).map(|y| frame[y * 800 + 400]).max().unwrap_or(0);
+    let left_max = (0..240).map(|y| frame[y * 800 + 50]).max().unwrap_or(0);
+    let right_max = (0..240).map(|y| frame[y * 800 + 750]).max().unwrap_or(0);
+    assert!(center_max > 40, "中心必须有画面内容: {center_max}");
+    assert!(left_max <= 24 && right_max <= 24, "两翼必须是 pillarbox 黑边: L{left_max} R{right_max}");
+    // 内容横向宽度断言——135±20（几何错算会显著偏离：未旋转预算≈400+ 全宽）
+    let mut min_x = 800usize; let mut max_x = 0usize;
+    for x in 0..800usize {
+        let col_max = (0..240).map(|y| frame[y * 800 + x]).max().unwrap_or(0);
+        if col_max > 24 { min_x = min_x.min(x); max_x = max_x.max(x); }
+    }
+    let span = if max_x > min_x { max_x + 1 - min_x } else { 0 };
+    assert!((115..=160).contains(&span), "竖内容宽度应 ~135px（旋转修正几何）: span={span}");
+}
+
+/// 原生竖屏输入（无元数据——屏幕录制/部分手机直出）端到端——
+/// 维度链另一半边缘：无旋转 mediated，竖尺寸直接进入几何预算
+#[test]
+fn e2e_native_vertical_input_pillarboxed() {
+    ensure_assets();
+    let dir = assets_dir();
+    let vert = dir.join("vert.mp4");
+    if !vert.exists() {
+        assert!(ff(&["-y","-f","lavfi","-i","testsrc2=size=360x640:rate=24:duration=4",
+                     "-c:v","libx264","-preset","ultrafast", vert.to_str().unwrap()]), "vert 合成");
+    }
+    let out = out_dir("vert").join("out.mkv");
+    let spec = make_spec("3ds-2d", &vert, &out, Input3DFormat::Flat2D);
+    assert!(run_ffmpeg(&spec), "竖屏转换必须成功");
+    let pr = probe_out(&out);
+    assert_eq!((pr.width, pr.height), (800, 240));
+    let frame = extract_frame_gray(&out, 0.5, 800, 240).expect("抽帧");
+    let center_max = (0..240).map(|y| frame[y * 800 + 400]).max().unwrap_or(0);
+    let left_max = (0..240).map(|y| frame[y * 800 + 50]).max().unwrap_or(0);
+    assert!(center_max > 40, "中心内容: {center_max}");
+    assert!(left_max <= 24, "左翼黑边: {left_max}");
+}

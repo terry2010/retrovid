@@ -602,11 +602,11 @@ async fn hls_playlist(
         let s = sess.lock().unwrap();
         (s.done, s.input_secs)
     };
-    let windowed = |text: &str| -> String {
+    let windowed = |text: &str, min_seq: u32| -> String {
         if sess_done {
             text.to_string()
         } else if let Some(t) = sess_total {
-            fullwindow(text, t)
+            fullwindow(text, t, min_seq)
         } else {
             text.to_string()
         }
@@ -616,7 +616,7 @@ async fn hls_playlist(
         && let Some(mt) = merged.as_deref()
         && let Some(rewritten) = rewrite_playlist_text(mt, n)
     {
-        let rewritten = windowed(&rewritten);
+        let rewritten = windowed(&rewritten, n);
         let body = if fake_vod { vodify(&rewritten) } else { rewritten };
         return (
             StatusCode::OK,
@@ -631,7 +631,7 @@ async fn hls_playlist(
         return (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "application/vnd.apple.mpegurl"), (header::CACHE_CONTROL, "no-cache, no-store")],
-            vodify(&windowed(&text)),
+            vodify(&windowed(&text, 0)),
         ).into_response();
     }
     serve_hls_file(&pl, true).await
@@ -827,41 +827,82 @@ pub(crate) fn sub_label(path: &std::path::Path) -> (String, &'static str) {
 /// 播放器开局即见全片时长——进度条不再是"生长中的窗口"，出生即终点。
 /// 未产出分片的请求由 hls_segment 挂起服务兜底（等转码追上）。
 /// 仅在转码进行中调用——完成后 ffmpeg 清单即真理，预写反而引入 probe 误差。
-pub(crate) fn fullwindow(text: &str, total_secs: f64) -> String {
+pub(crate) fn fullwindow(text: &str, total_secs: f64, min_seq: u32) -> String {
     if total_secs <= 0.0 {
         return text.to_string();
     }
     let seg_secs = super::transcode::SEG_SECS as f64;
     let n_total = (total_secs / seg_secs).ceil() as u32;
-    // 现有清单最后一片的序号——续写锚点（分片命名 seg%05d.ts 全局连续）
-    let mut last_seq: Option<u32> = None;
+    // 条目解析——seq → (EXTINF 行, seg 行)；头部=首个 EXTINF 之前的所有行
+    let mut entries: std::collections::BTreeMap<u32, (String, String)> = std::collections::BTreeMap::new();
+    let mut head: Vec<&str> = Vec::new();
+    let mut pending_extinf: Option<&str> = None;
+    let mut in_head = true;
     for line in text.lines() {
-        if line.starts_with("seg")
-            && let Ok(n) = line
-                .trim_start_matches("seg")
-                .trim_end_matches(".ts")
-                .parse::<u32>()
+        if in_head {
+            if line.starts_with("#EXTINF") {
+                pending_extinf = Some(line);
+                in_head = false;
+                continue;
+            }
+            head.push(line);
+            continue;
+        }
+        // 非 seg 行不消费 pending——下方 EXTINF 检查照常生效
+        // （畸形清单里相邻 EXTINF 不互吞——v1.0.1 审计补强）
+        if let Some(e) = pending_extinf
+            && line.starts_with("seg")
+            && let Ok(seq) = line.trim_start_matches("seg").trim_end_matches(".ts").parse::<u32>()
         {
-            last_seq = Some(n);
+            entries.insert(seq, (e.to_string(), line.to_string()));
+            pending_extinf = None;
+            continue;
+        }
+        if line.starts_with("#EXTINF") {
+            pending_extinf = Some(line);
+        } else if !line.starts_with('#') {
+            pending_extinf = None;
         }
     }
-    let Some(last) = last_seq else {
+    let Some(&last) = entries.keys().next_back() else {
         return text.to_string(); // 空清单无可续——降级原样
     };
-    if last + 1 >= n_total {
-        return text.to_string(); // 已齐/超产——无需预写
+    // 完整性判定——min_seq..=last 连续且尾部已到 n_total 才原样返回。
+    // 尾齐+中洞是回填窗口的真实状态（主转码先到尾、洞区后补）——
+    // 只看尾部会漏修中洞（v1.0.1 审计补强）
+    let contiguous = (min_seq..=last).all(|s| entries.contains_key(&s));
+    if contiguous && last + 1 >= n_total {
+        return text.to_string(); // 已齐/超产且无洞——无需手术
     }
-    // 摘除 ENDLIST（vodify 随后统一加回）——预写条目必须插在它之前
-    let mut out = String::with_capacity(text.len() + (n_total - last) as usize * 40);
-    for line in text.lines() {
+    // 全时间轴补齐（v1.0.1 洞区 seek 事故根修）：HLS 播放器按 EXTINF 累计
+    // 推时间轴——清单中部缺片（跳转空洞未回填）会让其后一切位置整体漂移，
+    // 用户点 1:05:00 落在错误分片=“跳转无效”。洞区+尾部统一补占位条目，
+    // 时间轴恒线性；占位分片请求走既有挂起/seek_restart 回填链自愈。
+    // 占位时长=网格 4s（真值仅回填后可知，期间 ≤分钟级漂移，回填即消失）
+    let mut out = String::with_capacity(text.len() + (n_total - min_seq.min(last)) as usize * 40);
+    for line in &head {
         if line.starts_with("#EXT-X-ENDLIST") {
+            continue;
+        }
+        if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") {
+            out.push_str(&format!("#EXT-X-MEDIA-SEQUENCE:{min_seq}\n"));
             continue;
         }
         out.push_str(line);
         out.push('\n');
     }
-    for seq in (last + 1)..n_total {
-        // 末片时长=余数（grid 精确对齐下 probe 时长即真理）
+    let emit_end = last.max(n_total - 1);
+    for seq in min_seq..=emit_end {
+        if let Some((extinf, segline)) = entries.get(&seq) {
+            out.push_str(extinf);
+            out.push('\n');
+            out.push_str(segline);
+            out.push('\n');
+            continue;
+        }
+        if seq >= n_total {
+            continue; // 超产区不补占位——probe 低估的真实分片只有存在才发
+        }
         let dur = if seq == n_total - 1 {
             total_secs - seg_secs * (n_total - 1) as f64
         } else {
@@ -1081,7 +1122,7 @@ mod tests {
     fn fullwindow_prewrites_future_segments() {
         // 转码到一半：3 片已产（12s），全片 26.5s——应补到 7 片（ceil(26.5/4)=7）
         let partial = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.000000,\nseg00000.ts\n#EXTINF:4.000000,\nseg00001.ts\n#EXTINF:4.000000,\nseg00002.ts\n";
-        let out = super::fullwindow(partial, 26.5);
+        let out = super::fullwindow(partial, 26.5, 0);
         for seq in 3..7 {
             assert!(out.contains(&format!("seg{seq:05}.ts")), "预写 seg{seq}: {out}");
         }
@@ -1097,20 +1138,78 @@ mod tests {
     fn fullwindow_strips_endlist_before_padding() {
         // event 清单带 ENDLIST（续转代际合并产物可能如此）——预写必须插在它前面
         let with_end = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.000000,\nseg00000.ts\n#EXT-X-ENDLIST\n";
-        let out = super::fullwindow(with_end, 12.0);
+        let out = super::fullwindow(with_end, 12.0, 0);
         assert!(!out.contains("ENDLIST"), "ENDLIST 摘除: {out}");
         assert!(out.contains("seg00001.ts") && out.contains("seg00002.ts"), "补足: {out}");
+    }
+
+    #[test]
+    fn fullwindow_fills_middle_holes_keeps_timeline_linear() {
+        // v1.0.1 Lion King 事故回归锁：跳转洞区 [2,5) 未回填时，
+        // 清单中部缺片让 EXTINF 累计时间轴整体漂移——用户点 1:05:00
+        // 落在错误分片=跳转无效。补齐后时间轴恒线性
+        let holed = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:4.000000,\nseg00000.ts\n#EXTINF:4.000000,\nseg00001.ts\n\
+                     #EXTINF:4.000000,\nseg00005.ts\n#EXTINF:4.000000,\nseg00006.ts\n";
+        let out = super::fullwindow(holed, 28.0, 0); // 28s→7 片
+        // 洞区 [2,5) 全部补占位
+        for seq in 0..7 {
+            assert!(out.contains(&format!("seg{seq:05}.ts")), "seg{seq} 应在清单: {out}");
+        }
+        // 顺序严格递增——时间轴线性不变量
+        let mut seqs: Vec<u32> = out.lines()
+            .filter(|l| l.starts_with("seg"))
+            .filter_map(|l| l.trim_start_matches("seg").trim_end_matches(".ts").parse::<u32>().ok())
+            .collect();
+        seqs.dedup();
+        assert_eq!(seqs, (0..7).collect::<Vec<_>>(), "序号必须 0..7 连续: {seqs:?}");
+        // 现有条目 EXTINF 原样保留（真值优先于占位）
+        assert!(out.contains("#EXTINF:4.000000,\nseg00001.ts"), "现有条目不被改写");
+        // MEDIA-SEQUENCE 对齐 min_seq=0
+        assert!(out.contains("#EXT-X-MEDIA-SEQUENCE:0"));
+    }
+
+    #[test]
+    fn fullwindow_tail_complete_middle_hole_still_filled() {
+        // 回填窗口真实状态：主转码已到尾（last=n_total-1）但中洞未补——
+        // 旧逻辑 last+1>=n_total 早退漏修中洞，时间轴照样断
+        let tail_done_holed = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n\
+                     #EXTINF:4.000000,\nseg00000.ts\n\
+                     #EXTINF:4.000000,\nseg00003.ts\n#EXTINF:4.000000,\nseg00004.ts\n#EXTINF:2.000000,\nseg00005.ts\n";
+        let out = super::fullwindow(tail_done_holed, 22.0, 0); // 22s→6 片，洞 [1,3)
+        let mut seqs: Vec<u32> = out.lines()
+            .filter(|l| l.starts_with("seg"))
+            .filter_map(|l| l.trim_start_matches("seg").trim_end_matches(".ts").parse::<u32>().ok())
+            .collect();
+        seqs.dedup();
+        assert_eq!(seqs, (0..6).collect::<Vec<_>>(), "尾齐中洞也必须补齐: {seqs:?}");
+        // 末片余数真值保留
+        assert!(out.contains("#EXTINF:2.000000,\nseg00005.ts"));
+    }
+
+    #[test]
+    fn fullwindow_min_seq_respected_for_seg_rewrite() {
+        // ?seg=N 伪流起播路径——min_seq=N 时 N 以下不补（起播语义=从 N 看起）
+        let holed = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:3\n\
+                     #EXTINF:4.000000,\nseg00003.ts\n#EXTINF:4.000000,\nseg00004.ts\n";
+        let out = super::fullwindow(holed, 28.0, 3); // 7 片全长，起播 3
+        assert!(!out.contains("seg00000.ts") && !out.contains("seg00001.ts") && !out.contains("seg00002.ts"),
+                "min_seq 以下不得出现: {out}");
+        assert!(out.contains("#EXT-X-MEDIA-SEQUENCE:3"), "SEQUENCE 对齐起播点");
+        for seq in 3..7 {
+            assert!(out.contains(&format!("seg{seq:05}.ts")), "seg{seq} 应补齐: {out}");
+        }
     }
 
     #[test]
     fn fullwindow_noop_when_complete_or_unknown() {
         let full = "#EXTM3U\n#EXTINF:4.000000,\nseg00000.ts\n#EXTINF:4.000000,\nseg00001.ts\n";
         // 8s 片已齐（2 片×4s）——原样
-        assert_eq!(super::fullwindow(full, 8.0), full);
+        assert_eq!(super::fullwindow(full, 8.0, 0), full);
         // 0/负时长——原样降级
-        assert_eq!(super::fullwindow(full, 0.0), full);
+        assert_eq!(super::fullwindow(full, 0.0, 0), full);
         // 超产（probe 低估）——原样不裁
-        assert_eq!(super::fullwindow(full, 4.0), full);
+        assert_eq!(super::fullwindow(full, 4.0, 0), full);
     }
 }
 

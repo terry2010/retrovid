@@ -137,9 +137,9 @@ open target/release/RetroVid.app # 实机验证打包品
 ## 发布检查单
 
 - [ ] release notes 含三语启动说明（mac/win 无证书启动方法）——按 v0.9.19 格式
+- [ ] **发版前必须本地 `bash scripts/package_macos.sh` 编译 macOS 最新版一次**（用户硬性规则 v1.0.1 起——CI 接管后本地验证不能省，tag 推送前跑通才算过闸）
 - [ ] `cargo test --all-targets` 全绿
 - [ ] 覆盖率整体+关键模块达标
-- [ ] `bash scripts/package_macos.sh` 成功
 - [ ] `open` 实机启动 + `--version` 报告捆绑 ffmpeg
 
 ## LAN 串流缓存架构事实（v0.9.2 起）
@@ -152,6 +152,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **跨世代拼接清单无 PTS 不连续问题——copyts 已根治**（v1.0.1 审计实证复核）：裸 `-ss` 的确重置 PTS 到 133500 原点（无 copyts 探针实测），但生产链 `-copyts` 保留输入时间戳——`-ss 12` 世代首片 PTS=1206000≈13.4s 与时间轴连续。审计教训：**验证转码行为必须用生产同款参数**——简化探针测量的是生产从不使用的配置。无需也不应加 EXT-X-DISCONTINUITY
 - **HLS 分片必须 `independent_segments+temp_file` 原子写**——v1.0.1 审计实证：无 temp_file 时写入中半成品对客户端可见，挂起等待循环的完成判据是 existence=文件创建即"就绪"，seek 前沿交汇处必发截断 TS（ffmpeg 官方文档为此发明 temp_file）。实证细节：ffmpeg 内存缓冲+毫秒 flush 下 `.tmp` 可全程不可见而保护依然有效——回归锁断言尺寸稳定+188 对齐不变量而非 .tmp 存在性。另：**`in-progress.flag` 心跳由 monitor 线程 30s 节流刷新**（v1.0.1 前注释声称存在实际从未实现——长转码>120s 无心跳=他实例误判孤儿双 ffmpeg 互踩；测试设计教训：Apple Silicon 转码 testsrc ~46x 实时，"片长不可能转完"的假设必须用 SIGSTOP 冻结转码才能确定性成立）
 - **merged_playlist 的 MEDIA-SEQUENCE 必须重写为首条目序号**——照抄当前世代头=续转场景序号声明与实际错位（RFC8216 违规，v1.0.1 审计实证修复，回归锁 `merged_playlist_sequence_matches_first_segment`）
+- **HLS 清单中部缺片=时间轴整体漂移，seek 必错位**（v1.0.1 Lion King 事故实证：跳转空洞 [972,1125) 未回填时清单只剩 ~17min 条目，1:05:00 点击落在错误分片）——`fullwindow` 必须补**全时间轴**（中洞+尾部统一占位），只补尾巴是旧 bug 根源；占位分片请求走既有挂起/seek_restart 回填链自愈，回填后真实 EXTINF 替换占位、漂移消失
 - **绝对不要"按规则重建"会话目录路径**——hash 不可重建，只能 `transcoder.dir_of()` 查询（分片 404 事故的教训）。
 - **VideoToolbox 的 level 全集是 1.3/3.0/3.1/3.2/4.x/5.x——没有 1.x/2.x**（Invalid argument）。PSP 必须留在 libx264。
 - ~~vt 编码尊重 force_key_frames~~ **v0.9.11 起 vt 编码器全平台退役，统一 libx264**：实测 CPU 真凶是 1080p 软解+缩放而非编码（换 vt 编码 CPU 仍 700%）；`-hwaccel videotoolbox` 解码卸载后 x264≈130% CPU 与 vt 全硬管线打平，而 **frame-packing SEI 只有 x264 能写**（h264_metadata bsf 不支持，vt 无此能力）——该 SEI 是 3DS 浏览器自动切换 3D 的唯一码流级开关（任天堂官方文档+社区实证+本地比特级扫描 payload type 45 三链互证）。vt 代码保留作死开关（use_vt 全 false）防未来翻转。use_vt 翻转历史教训：每次翻转都必须重测 CPU/速度/分片精度三指标

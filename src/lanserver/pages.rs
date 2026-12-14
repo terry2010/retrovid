@@ -158,21 +158,13 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
     } else {
         ""
     };
-    // 3DS 浏览器视口实测 320×240（viddim 信标实证）：width:100% 把 800×240 SBS
-    // 帧压到 320 宽→高仅 96px=上下大黑边（v1.0.2 串流立体半高事故）。立体帧改
-    // 高度优先——撑满屏高、宽度随宽高比自然溢出（SBS 双眼帧本就 2× 宽，视口装不下
-    // 全宽是必然）。240px 先行声明给不支持 vh 的老 WebKit 回退。
-    let vstyle = if stereo && dev == DeviceKind::N3ds {
-        "width:auto;max-width:none;height:240px;height:100vh;display:block;margin:0 auto;background:#000"
-    } else {
-        "width:100%;background:#000"
-    };
-    // 视频撑满屏高后 PLAY 按钮被挤出视口——立体页改固定浮层保证仍可点
-    let btnstyle = if stereo && dev == DeviceKind::N3ds {
-        "position:fixed;bottom:0;left:0;right:0;z-index:9;font-size:22px;padding:14px 28px;width:100%;background:#000c"
-    } else {
-        "font-size:22px;padding:14px 28px;width:100%"
-    };
+    // 3DS 浏览器视口实测 320×240 CSS px（viddim 信标实证），且**浏览器在
+    // 320px 视口宽处硬裁切**——800px 宽溢出方案实证失败（cw=800 但 bsw=800
+    // 横向溢出布局崩、PLAY 按钮消失、只见左眼局部）。水平溢出是死路：
+    // SBS 帧无法在元素盒内撑满屏高。暂回退 width:100% 保可用性，立体正确
+    // 呈现路径待研究（3DS 原生 3D 视频嵌入语义）。
+    let vstyle = "width:100%;background:#000";
+    let btnstyle = "font-size:22px;padding:14px 28px;width:100%";
     // 播放错误信标——MediaError.code 回传服务器（2=network 3=decode 4=src_not_supported），
     // 一比特信息区分解码失败/拉流失败/格式拒绝（032-2902 类谜案的判决性证据）。
     // 3DS 播放器接管后 JS 存活已实证（diag 心跳）——信标通道可靠

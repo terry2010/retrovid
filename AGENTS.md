@@ -137,7 +137,7 @@ open target/release/RetroVid.app # 实机验证打包品
 ## 发布检查单
 
 - [ ] release notes 含三语启动说明（mac/win 无证书启动方法）——按 v0.9.19 格式
-- [ ] **发版前必须本地 `bash scripts/package_macos.sh` 编译 macOS 最新版一次**（用户硬性规则 v1.0.1 起——CI 接管后本地验证不能省，tag 推送前跑通才算过闸）
+- [ ] **发版前必须本地 `bash scripts/package_macos.sh` 编译 macOS 最新版一次**（用户硬性规则 v1.0.1 起——CI 接管后本地验证不能省，tag 推送前跑通才算过闸）。**必须在主仓工作树跑**——产物落在 `target/release/`（用户实机验证的唯一入口），worktree/旁路构建不算数（v1.0.2 实证：worktree 构建后主仓 release 目录仍是旧版被用户抓包）
 - [ ] `cargo test --all-targets` 全绿
 - [ ] 覆盖率整体+关键模块达标
 - [ ] `open` 实机启动 + `--version` 报告捆绑 ffmpeg

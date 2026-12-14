@@ -539,3 +539,36 @@ fn vod_and_diag_asset_endpoints() {
     assert!(st == 404 || st == 400, "不存在 item 的 live 必须 4xx: {st}");
     srv.stop();
 }
+
+/// v1.0.1 审计修复回归锁——文件夹拖入递归展开。
+/// 修复前整季番剧文件夹拖入全部"Skipped non-video"静默死亡
+#[test]
+fn folder_drop_expands_recursively_sorted() {
+    let base = std::env::temp_dir().join(format!("retrovid-foldtest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let season = base.join("Season01");
+    let nested = season.join("Extra");
+    std::fs::create_dir_all(&nested).unwrap();
+    // 乱序创建——排序必须独立于文件系统序
+    std::fs::write(season.join("E03.mkv"), b"x").unwrap();
+    std::fs::write(season.join("E01.mkv"), b"x").unwrap();
+    std::fs::write(season.join("E02.mkv"), b"x").unwrap();
+    std::fs::write(season.join("E01.srt"), b"x").unwrap();
+    std::fs::write(nested.join("SP01.mkv"), b"x").unwrap();
+    std::fs::write(season.join("notes.txt"), b"x").unwrap(); // 非媒体也应带出（下游过滤）
+    let out = retrovid::app::expand_drop_paths(vec![season.clone()]);
+    let names: Vec<String> = out.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+    // 递归命中嵌套+排序正确（E01.srt<E01.mkv 字典序细节不关键——相对序稳定即可）
+    assert!(names.iter().any(|n| n == "SP01.mkv"), "嵌套层必须展开: {names:?}");
+    assert_eq!(names.iter().filter(|n| n.ends_with(".mkv")).count(), 4, "全部 mkv 命中: {names:?}");
+    let e1 = names.iter().position(|n| n == "E01.mkv").unwrap();
+    let e2 = names.iter().position(|n| n == "E02.mkv").unwrap();
+    let e3 = names.iter().position(|n| n == "E03.mkv").unwrap();
+    assert!(e1 < e2 && e2 < e3, "集序必须排序: {names:?}");
+    // 散文件原样透传
+    let single = base.join("solo.mkv");
+    std::fs::write(&single, b"x").unwrap();
+    let out2 = retrovid::app::expand_drop_paths(vec![single.clone()]);
+    assert_eq!(out2, vec![single]);
+    let _ = std::fs::remove_dir_all(&base);
+}

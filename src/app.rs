@@ -48,6 +48,41 @@ pub fn is_video_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// 拖入路径递归展开（v1.0.1）——文件夹拖入是批量场景 core workflow。
+/// 设计裁决：
+/// - 深度限 8——防 symlink 循环的同时覆盖任何真实媒体库嵌套
+///   （季/剧集/版本三层撑死）；is_dir 跟随 symlink 但深度限兜死循环
+/// - 每层条目排序——番剧集序=队列序=转换序（read_dir 原始序是文件系统
+///   任意序，E01-E12 乱序入队用户无法预测转换先后）
+/// - 隐藏点文件不特判——is_video_file/is_subtitle_file 扩展名过滤天然排除
+///   .DS_Store 等杂物，无需额外规则
+pub fn expand_drop_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<PathBuf>) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(&p, depth + 1, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for p in paths {
+        if p.is_dir() {
+            walk(&p, 0, &mut out);
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// probe 工作线程 → UI 事件（v0.5.0 审计修复——probe/3D识别原本在 UI 线程
 /// 同步执行：ffprobe 30-80ms+抽帧识别 100-300ms/文件，批量拖入冻结 UI 数秒）
 #[derive(Debug)]
@@ -203,6 +238,11 @@ impl AppState {
     /// 拖拽入站分流：字幕文件（.srt/.ass/.ssa）挂到选中（或最近）任务的外挂字幕源，
     /// 视频文件正常入队。返回是否产生了任何效果。
     pub fn add_files_with_subtitle_routing(&mut self, paths: Vec<PathBuf>) {
+        // 文件夹递归展开（v1.0.1 审计修复）——拖入整季番剧文件夹是批量
+        // 场景的 core workflow，此前文件夹本身无视频扩展名全部落入
+        // "Skipped non-video" 静默死亡。展开后走同一条 partition 分流——
+        // 文件夹内字幕自动参与匹配链，与散拖行为一致
+        let paths = expand_drop_paths(paths);
         let (subs, videos): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| is_subtitle_file(p));
         // 字幕全部先入池（#3——下拉框列出所有拖入过的字幕供选用）
         for s in &subs {

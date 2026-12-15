@@ -97,3 +97,57 @@ fn extractor_rejects_broken_contract() {
     assert!(!out.status.success(), "缺 zh/ja 标记的文件必须被拒");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// v1.0.10 彻底方案的机械执法：提取产物的**纯文本无残留**断言。
+/// 弹窗是纯文本渲染——markdown 语法（`**`/反引号/`](`）一旦漏进 API，
+/// 用户看到字面符号。规范化若有漏网，此门爆炸强制处理而非静默带病。
+#[test]
+fn extracted_segments_contain_no_markdown_residue() {
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/extract_announcement.py");
+    for f in governed_files() {
+        let out = Command::new("python3").arg(&script).arg("--json").arg(&f).output().unwrap();
+        assert!(out.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        for (lang, body) in v.as_object().unwrap() {
+            let b = body.as_str().unwrap();
+            assert!(!b.contains("**"), "{}[{lang}]: 残留粗体标记 **——规范化漏网: {b}", f.display());
+            assert!(!b.contains('`'), "{}[{lang}]: 残留反引号: {b}", f.display());
+            assert!(!b.contains("]("), "{}[{lang}]: 残留链接语法 ](: {b}", f.display());
+            assert!(!b.contains('\x00'), "{}[{lang}]: 残留占位控制符: {b}", f.display());
+            assert!(!b.contains("<!--"), "{}[{lang}]: 残留 HTML 注释: {b}", f.display());
+        }
+    }
+}
+
+/// 规范化转换的端到端对照实证——重型 markdown 输入进提取器，
+/// 逐条验证输出纯文本语义正确（不满足于"无残留"，要"转换正确"）。
+#[test]
+fn markdown_normalization_end_to_end() {
+    let dir = std::env::temp_dir().join(format!("retrovid-mdnorm-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = dir.join("v9.9.9.md");
+    // 重型输入：粗体/链接/反引号/snake_case 陷阱/HTML 注释全覆盖
+    let en = "- **Bold feature** — run `brew upgrade` now\n- see [the guide](https://example.com/g) for fit_window_size details\n";
+    let zh = "- **粗体功能**——运行 `brew upgrade`\n";
+    let ja = "- **太字機能**——`brew upgrade` を実行\n";
+    let mut text = String::new();
+    for (lang, body) in [("en", en), ("zh", zh), ("ja", ja)] {
+        text.push_str(&format!("<!-- announcement:{lang}:start -->\n{body}<!-- announcement:{lang}:end -->\n\n"));
+    }
+    std::fs::write(&fixture, &text).unwrap();
+
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/extract_announcement.py");
+    let out = Command::new("python3").arg(&script).arg("--json").arg(&fixture).output().unwrap();
+    assert!(out.status.success(), "提取失败: {}", String::from_utf8_lossy(&out.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let en_out = v["en"].as_str().unwrap();
+    assert!(en_out.contains("- Bold feature — run brew upgrade now"),
+            "粗体剥除+代码剥反引号应并存，实得: {en_out}");
+    assert!(en_out.contains("see the guide (https://example.com/g) for fit_window_size details"),
+            "链接应转为 text (url) 且 snake_case 完整保留，实得: {en_out}");
+    assert!(!en_out.contains("**"), "无粗体残留: {en_out}");
+    let zh_out = v["zh"].as_str().unwrap();
+    assert!(zh_out.contains("粗体功能"), "zh 粗体内容保留: {zh_out}");
+    assert!(!zh_out.contains("**"), "zh 无残留: {zh_out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

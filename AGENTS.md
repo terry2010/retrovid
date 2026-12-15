@@ -157,6 +157,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - [ ] **发版确认闸（硬性，v1.0.6 起用户裁决）**：一切准备就绪后（门禁全绿、版本号 bump、release notes 写好），必须先把发布内容呈给用户过目，**用户明确确认无误后才允许 commit release/打 tag/推送**。不得擅自发版
   - **一次性呈批纪律（v1.0.7 用户追加裁决）**：呈批必须**一条消息说全**，不得让用户挤牙膏式追问。固定清单：①发布版本号（含与线上最新版的对比）②三语公告全文（弹窗部分，三语并列）③GitHub 发布页内容构成说明 ④本版变更摘要（修了/加了什么+为什么）⑤门禁验证状态表 ⑥确认后将执行的动作序列 ⑦已知限制/风险/未覆盖验证面
 - [ ] release notes 固定两段式结构（v1.0.6 起用户裁决）：①升级公告（三语，包在 `<!-- announcement:xx:start/end -->` 标记内——publish 机械提取进接口 notes_i18n，弹窗按 UI 语言显示）②安装指南（三语启动方法，不进弹窗）。机械门禁 `tests/release_notes_structure.rs` 在 macOS CI 测试阶段执法，缺标记=发版失败
+- [ ] **公告 markdown→纯文本规范化（v1.0.10 彻底方案，用户裁决）**：公告按 markdown 撰写（GitHub 页面需要），弹窗是纯文本渲染——`extract_announcement.py::md_to_plain` 在提取时剥除全部语法（粗体/链接→text (url)/反引号/标题/引用/HTML注释，行内代码占位保护，underscore 词边界防 snake_case 误伤）。**不写 new 语法绕过纪律**——门禁含无残留断言+重型夹具端到端对照，漏网=测试爆炸
 - [ ] release notes 含三语启动说明（mac/win 无证书启动方法）——按 v0.9.19 格式
 - [ ] **发版前必须本地 `bash scripts/package_macos.sh` 编译 macOS 最新版一次**（用户硬性规则 v1.0.1 起——CI 接管后本地验证不能省，tag 推送前跑通才算过闸）。**必须在主仓工作树跑**——产物落在 `target/release/`（用户实机验证的唯一入口），worktree/旁路构建不算数（v1.0.2 实证：worktree 构建后主仓 release 目录仍是旧版被用户抓包）
 - [ ] `cargo test --all-targets` 全绿

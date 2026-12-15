@@ -111,55 +111,110 @@ fn bundled_dir() -> Option<PathBuf> {
     None
 }
 
-pub fn locate(custom_path: Option<&str>) -> anyhow::Result<FFmpegBins> {
-    // 0. 自定义路径
-    if let Some(cp) = custom_path
-        && !cp.is_empty() {
-            let ffmpeg = PathBuf::from(cp);
-            if is_executable(&ffmpeg) {
-                let ffprobe = ffmpeg.parent()
-                    .map(|d| d.join(exe_name("ffprobe")))
-                    .filter(|p| is_executable(p))
-                    .or_else(|| find_in_path("ffprobe"))
-                    .unwrap_or_else(|| PathBuf::from(exe_name("ffprobe")));
-                let has_libass = detect_libass(&ffmpeg);
-                return Ok(FFmpegBins { ffmpeg, ffprobe, source: BinSource::Custom, has_libass });
-            }
-            tracing::warn!("自定义 ffmpeg 路径无效: {}", cp);
-        }
-    // 1. 捆绑
-    if let Some(dir) = bundled_dir() {
-        let ffmpeg = dir.join(exe_name("ffmpeg"));
-        let ffprobe = dir.join(exe_name("ffprobe"));
-        if is_executable(&ffmpeg) && is_executable(&ffprobe) {
-            let has_libass = detect_libass(&ffmpeg);
-            return Ok(FFmpegBins { ffmpeg, ffprobe, source: BinSource::Bundled, has_libass });
-        }
+fn locate_custom(cp: &str) -> Option<FFmpegBins> {
+    if cp.is_empty() {
+        return None;
     }
-    // 2. 系统 PATH
+    let ffmpeg = PathBuf::from(cp);
+    if !is_executable(&ffmpeg) {
+        tracing::warn!("自定义 ffmpeg 路径无效: {}", cp);
+        return None;
+    }
+    let ffprobe = ffmpeg.parent()
+        .map(|d| d.join(exe_name("ffprobe")))
+        .filter(|p| is_executable(p))
+        .or_else(|| find_in_path("ffprobe"))
+        .unwrap_or_else(|| PathBuf::from(exe_name("ffprobe")));
+    let has_libass = detect_libass(&ffmpeg);
+    Some(FFmpegBins { ffmpeg, ffprobe, source: BinSource::Custom, has_libass })
+}
+
+fn locate_bundled() -> Option<FFmpegBins> {
+    let dir = bundled_dir()?;
+    let ffmpeg = dir.join(exe_name("ffmpeg"));
+    let ffprobe = dir.join(exe_name("ffprobe"));
+    if is_executable(&ffmpeg) && is_executable(&ffprobe) {
+        let has_libass = detect_libass(&ffmpeg);
+        return Some(FFmpegBins { ffmpeg, ffprobe, source: BinSource::Bundled, has_libass });
+    }
+    None
+}
+
+fn locate_system() -> Option<FFmpegBins> {
     if let (Some(ffmpeg), Some(ffprobe)) = (find_in_path("ffmpeg"), find_in_path("ffprobe")) {
         let has_libass = detect_libass(&ffmpeg);
         if !has_libass {
             tracing::warn!("系统 ffmpeg 无 libass——字幕烧录不可用，建议捆绑版");
         }
-        return Ok(FFmpegBins { ffmpeg, ffprobe, source: BinSource::SystemPath, has_libass });
+        return Some(FFmpegBins { ffmpeg, ffprobe, source: BinSource::SystemPath, has_libass });
     }
-    // 3. sidecar 缓存
-    let sidecar_dir = ffmpeg_sidecar::paths::sidecar_dir().map_err(|e| anyhow!(e))?;
+    None
+}
+
+fn locate_sidecar() -> Option<FFmpegBins> {
+    let sidecar_dir = ffmpeg_sidecar::paths::sidecar_dir().ok()?;
     let ffmpeg = ffmpeg_sidecar::paths::ffmpeg_path();
     let ffprobe = sidecar_dir.join(exe_name("ffprobe"));
     if is_executable(&ffmpeg) {
         let has_libass = detect_libass(&ffmpeg);
-        return Ok(FFmpegBins {
+        return Some(FFmpegBins {
             ffmpeg,
             ffprobe: if is_executable(&ffprobe) { ffprobe } else { ffmpeg_sidecar::ffprobe::ffprobe_path() },
             source: BinSource::Sidecar,
             has_libass,
         });
     }
-    Err(anyhow!(
-        "找不到 ffmpeg/ffprobe。请安装 ffmpeg（brew install ffmpeg）或在设置中指定路径"
-    ))
+    None
+}
+
+/// auto 级联解析（custom→bundled→system→sidecar）——兼容包装
+pub fn locate(custom_path: Option<&str>) -> anyhow::Result<FFmpegBins> {
+    locate_with_mode("auto", custom_path)
+}
+
+/// 模式感知解析（2026-12-15 审计根修——设置 UI 提供四模式选择但下游
+/// 只消费 custom，bundled/system 完全不被尊重=静默级联到用户未选的源，
+/// 违背选择即欺诈；显式选 bundled 却静默落到无 libass 的 system ffmpeg
+/// 正是 F1 红线的隐蔽入口）。
+/// auto=原级联；bundled/system/custom=严格单源，解析失败即 Err 浮出水面
+/// （UI 走 bins_error 通道展示），不再静默回退到用户未选择的源
+pub fn locate_with_mode(mode: &str, custom_path: Option<&str>) -> anyhow::Result<FFmpegBins> {
+    match mode {
+        "bundled" => locate_bundled().ok_or_else(|| anyhow!(
+            "已选择 bundled 模式但未找到捆绑 ffmpeg/ffprobe——安装包可能损坏，请重新安装或改用 auto 模式"
+        )),
+        "system" => locate_system().ok_or_else(|| anyhow!(
+            "已选择 system 模式但 PATH 中找不到 ffmpeg/ffprobe——请安装 ffmpeg 或改用 auto 模式"
+        )),
+        "custom" => {
+            let cp = custom_path.unwrap_or("");
+            if cp.is_empty() {
+                return Err(anyhow!("已选择 custom 模式但未填写 ffmpeg 路径"));
+            }
+            locate_custom(cp).ok_or_else(|| anyhow!(
+                "自定义 ffmpeg 路径无效或不可执行: {cp}——请修正路径或改用 auto 模式"
+            ))
+        }
+        // auto（及未知值——宽松退化）——原级联
+        _ => {
+            if let Some(cp) = custom_path
+                && let Some(b) = locate_custom(cp) {
+                    return Ok(b);
+                }
+            if let Some(b) = locate_bundled() {
+                return Ok(b);
+            }
+            if let Some(b) = locate_system() {
+                return Ok(b);
+            }
+            if let Some(b) = locate_sidecar() {
+                return Ok(b);
+            }
+            Err(anyhow!(
+                "找不到 ffmpeg/ffprobe。请安装 ffmpeg（brew install ffmpeg）或在设置中指定路径"
+            ))
+        }
+    }
 }
 
 /// 执行 ffprobe 并返回 stdout
@@ -279,7 +334,29 @@ mod tests {
 
     #[test]
     fn custom_invalid_path_falls_through() {
-        // 无效自定义路径不应 panic
+        // 无效自定义路径不应 panic（auto 级联语义——落 bundled/system）
         let _ = locate(Some("/nonexistent/ffmpeg"));
+    }
+
+    /// 模式严格性回归锁（2026-12-15 审计根修）——设置 UI 四模式曾被下游
+    /// 静默忽略只级联。custom/bundled/system 必须严格单源不回落
+    #[test]
+    fn mode_strictness_no_silent_fallback() {
+        // custom 无效路径——严格模式必须 Err（auto 则级联不保证 Err）
+        let r = crate::ffmpeg::locate_with_mode("custom", Some("/nonexistent/ffmpeg"));
+        assert!(r.is_err(), "custom 严格模式无效路径必须报错不得静默回落");
+        // custom 空路径——必须 Err 提示填写
+        let r2 = crate::ffmpeg::locate_with_mode("custom", None);
+        assert!(r2.is_err(), "custom 模式空路径必须报错");
+        // bundled 模式——开发机 bin/ 在位则 Ok 且源正确
+        if let Ok(b) = crate::ffmpeg::locate_with_mode("bundled", None) {
+            assert_eq!(b.source, BinSource::Bundled, "bundled 模式结果源必须是 Bundled");
+        }
+        // system 模式——若解析成功源必须是 SystemPath（语义核心：不得静默换源）
+        if let Ok(b) = crate::ffmpeg::locate_with_mode("system", None) {
+            assert_eq!(b.source, BinSource::SystemPath, "system 模式结果源必须是 SystemPath");
+        }
+        // auto 兼容包装不变——行为等价原级联
+        let _ = crate::ffmpeg::locate_with_mode("auto", None);
     }
 }

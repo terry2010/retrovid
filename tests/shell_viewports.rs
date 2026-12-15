@@ -1,4 +1,7 @@
 //! 主壳 viewport 宿主代码的执行覆盖——show_viewport_immediate 在 harness 中执行即计入
+//! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
+//! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::ui;

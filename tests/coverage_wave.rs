@@ -1,6 +1,9 @@
 //! 覆盖率攻坚波 v2——基于节点树实证精确制导
 //! 实证事实：accesskit 树只暴露 Button 类节点（sense-click Label 不可达）；
 //! 展开态=egui temp data（Id::unique 确定性哈希——测试可播种）
+//! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
+//! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
 
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -77,6 +80,9 @@ fn detail_expanded_sections_seeded() {
     h.run_steps(3);
     // 文本输入态渲染+Enter 提交链
     let inputs: Vec<_> = h.query_all_by_role(egui::accesskit::Role::TextInput).collect();
+    // 行为断言（2026-12-15 审计升级）：编辑态播种必须渲染出 TextInput——
+    // 编辑分支键位漂移/渲染断裂即红，不再是纯执行覆盖
+    assert!(!inputs.is_empty(), "文件名编辑态播种后必须渲染 TextInput——编辑分支断链");
     if let Some(edit) = inputs.first() {
         edit.focus();
     }
@@ -90,10 +96,15 @@ fn detail_expanded_sections_seeded() {
 fn detail_action_buttons_click_matrix() {
     // 待命态——Remove 点击（L148 remove_job 分支）
     let app = app_with_job();
+    let id = app.selected.unwrap();
     let mut h = detail_harness(app);
     h.run_steps(4);
-    click_if_exists(&h, "Remove");
+    let removed = click_if_exists(&h, "Remove");
     h.run_steps(3);
+    // 行为断言（2026-12-15 审计升级）：Remove 按钮存在且点击后队列必须真空——
+    // 按钮失踪或删除链断裂即红
+    assert!(removed, "待命态必须有 Remove 按钮");
+    assert!(h.state().queue.get(id).is_none(), "Remove 点击后作业必须消失——删除链断裂");
 
     // 完成态——Open Folder（L145 open::that_detached 分支）
     let mut app = app_with_job();

@@ -31,6 +31,7 @@ RetroVid bundles its own ffmpeg — nothing else needs to be installed. It runs 
 ## File Conversion Features
 
 - **3DS 3D video**: auto-detects 12 kinds of 3D sources (SBS / over-under / anaglyph / half-width variants) → 800×240 SBS MKV ready for homebrew 3DS video players (topos / Video player for 3DS)
+- **Old 3DS variants**: dedicated 400×240 MPEG-4 presets (`Old 3DS`) for the original 3DS/2DS models, whose software decoders can't keep up with the New-3DS H.264 output
 - **PSP / PS Vita**: 480×272 MP4 (AVC baseline), 960×544 MKV (High profile)
 - **Hardcoded subtitles**: external or embedded tracks burned into the picture — the only way to get readable Chinese subtitles on a 3DS, whose browser font lacks simplified Chinese glyphs. Dual-eye subtitles with 3D depth offset on SBS sources
 - **Audio track selection**: pick any track from multi-audio sources

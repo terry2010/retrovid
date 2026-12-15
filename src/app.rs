@@ -1,6 +1,6 @@
 use crate::ffmpeg::command::ConvertSpec;
 use crate::ffmpeg::probe::ProbeResult;
-use crate::ffmpeg::{locate, FFmpegBins};
+use crate::ffmpeg::FFmpegBins;
 use crate::presets::PresetRegistry;
 use crate::queue::{Job, JobEvent, JobQueue, JobStatus};
 use crate::settings::Settings;
@@ -283,13 +283,14 @@ impl AppState {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let worker_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
-        // ffmpeg 定位
+        // ffmpeg 定位——模式感知（2026-12-15 审计根修）：bundled/system/custom
+        // 严格单源不再静默级联；auto 维持原级联且 custom 路径栏仅在 custom 模式参与
         let custom = if settings.ffmpeg_mode == "custom" && !settings.ffmpeg_custom_path.is_empty() {
             Some(settings.ffmpeg_custom_path.as_str())
         } else {
             None
         };
-        let (bins, bins_error) = match locate(custom) {
+        let (bins, bins_error) = match crate::ffmpeg::locate_with_mode(&settings.ffmpeg_mode, custom) {
             Ok(b) => {
                 tracing::info!("ffmpeg 定位成功（{}）: {}", b.source, b.ffmpeg.display());
                 (Some(b), None)

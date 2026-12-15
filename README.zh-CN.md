@@ -31,6 +31,7 @@ RetroVid 自带 ffmpeg——无需安装任何其他软件。支持 macOS、Wind
 ## 文件转换功能
 
 - **3DS 3D 视频**：自动检测 12 种 3D 片源（左右/上下/红蓝/半宽变体）→ 800×240 SBS MKV，适配 homebrew 3DS 播放器（topos / Video player for 3DS）
+- **老 3DS 专用预设**：400×240 MPEG-4 规格（`Old 3DS` 档）——老 3DS/2DS 只有软解，带不动 New 3DS 的 H.264 输出
 - **PSP / PS Vita**：480×272 MP4（AVC baseline），960×544 MKV（High profile）
 - **字幕硬烧录**：外挂或内嵌字幕轨直接烧进画面——这是在 3DS 上获得可读的中文字幕的唯一方式（3DS 浏览器字体缺简体字形）。SBS 片源支持带 3D 景深的双眼字幕
 - **音轨选择**：多音轨片源任选其一

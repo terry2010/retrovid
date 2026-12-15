@@ -158,6 +158,11 @@ jobs:
       # homebrew-tap 单仓库写权限即可）。未配置时跳过不阻塞发布
       - name: sync homebrew tap
         if: ${{ vars.HOMEBREW_TAP_SYNC == '1' }}
+        # 审计修复（v1.0.10 后台账 §9.3）：tap 同步失败此前会让 macos job 红→
+        # release job（needs 全部）被跳过=整个发布被一次 tap 故障株连——与脚本注释
+        # 明示的设计意图（失败不阻塞发布）相反。continue-on-error 保失败可见
+        # （UI 步骤级红叉）而不株连发布主干。
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ github.ref_name }}

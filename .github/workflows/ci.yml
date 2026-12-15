@@ -32,12 +32,12 @@ jobs:
         run: cargo test --workspace -- --test-threads=2
         env:
           RETROVID_SKIP_HW_TESTS: "1"
-      - name: 覆盖率门禁 ≥90%（关键模块）
+      - name: 覆盖率门禁（总体 ≥85% 行 + 关键模块 ≥88%——阈值依据见 scripts/check_coverage.py）
         run: |
           cargo llvm-cov --all-features --workspace --summary-only | tee cov.txt
-          # 整体覆盖率门槛（随 UI 覆盖提升逐步收紧）
-          TOTAL=$(grep '^TOTAL' cov.txt | awk '{print $4}' | tr -d '%')
-          echo "整体覆盖率: ${TOTAL}%"
+          # v1.0.10 后审计修复：此前本步骤名为门禁实则只 echo 总数无 enforcement
+          # （且"90%"从未成立——实测总体行覆盖 88.69%）。真实阈值见脚本 docstring。
+          python3 scripts/check_coverage.py cov.txt
 
   build:
     name: 三平台构建

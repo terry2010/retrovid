@@ -161,7 +161,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - [ ] release notes 含三语启动说明（mac/win 无证书启动方法）——按 v0.9.19 格式
 - [ ] **发版前必须本地 `bash scripts/package_macos.sh` 编译 macOS 最新版一次**（用户硬性规则 v1.0.1 起——CI 接管后本地验证不能省，tag 推送前跑通才算过闸）。**必须在主仓工作树跑**——产物落在 `target/release/`（用户实机验证的唯一入口），worktree/旁路构建不算数（v1.0.2 实证：worktree 构建后主仓 release 目录仍是旧版被用户抓包）
 - [ ] `cargo test --all-targets` 全绿
-- [ ] 覆盖率整体+关键模块达标
+- [ ] 覆盖率：**已机械化**（2026-12-15 审计修复）——`scripts/check_coverage.py` 在 ci.yml 执行：总体行覆盖 ≥85%+关键模块白名单 ≥88%（阈值依据/实测基线见 docs/AUDIT_LEDGER.md §5.1b）。此前 CI 步骤名为"≥90% 门禁"实则只 echo 无 enforcement 且 90% 从未成立
 - [ ] `open` 实机启动 + `--version` 报告捆绑 ffmpeg
 
 ## LAN 串流缓存架构事实（v0.9.2 起）

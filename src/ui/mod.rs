@@ -1,6 +1,7 @@
 pub mod detail;
 pub mod theme;
 pub mod queue_panel;
+pub mod selfupdate_dialog;
 pub mod settings_ui;
 pub mod stream_window;
 pub mod test_dialog;
@@ -201,6 +202,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
+    // 2.8 dev 钩子：RETROVID_DEV_AUTO_UPGRADE=1 升级问询弹窗出现即自动裁决
+    // "立即升级"——自升级 e2e 实证通道（GUI 点击不可自动化；begin 内部
+    // rx 幂等门防重复触发，逐帧调用安全）
+    if std::env::var("RETROVID_DEV_AUTO_UPGRADE").as_deref() == Ok("1")
+        && state.selfupdate_open
+        && matches!(state.selfupdate_stage, Some(crate::app::SelfUpdateStage::Prompt))
+    {
+        state.begin_selfupdate();
+    }
+
     // 3. 顶栏
     topbar::show(ui, state);
 
@@ -295,6 +306,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         }
         // 播放状态/转码进度需要持续刷新
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    // 8.6 自升级弹窗（v1.0.4）——主窗内居中模态态窗口
+    if state.selfupdate_open {
+        selfupdate_dialog::ui(ui, state);
+    }
+
+    // 8.7 自升级就绪重启——脚本已 spawn，走正常关 app 链（on_exit ffmpeg
+    // 清扫）；脚本等 pid 死透后替换 bundle 并重启新实例
+    if state.pending_relaunch_quit {
+        state.pending_relaunch_quit = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    // 8.8 自升级在途节拍——下载进度事件需持续泵（egui 按需重绘，静止即冻结）
+    if state.selfupdate_inflight() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     // 8.9 视口保活——任一独立窗开着时父窗口周期重绘（immediate 子视口渲染

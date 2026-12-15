@@ -186,6 +186,20 @@ pub enum UpdateState {
     Done(Option<crate::updatecheck::UpdateInfo>),
 }
 
+/// 自升级流程状态机（v1.0.4）——用户裁决语义：发现新版→弹窗问→是→
+/// 下载/核验/替换/重启全自动走完；任何失败=错误展示+手动下载兜底链接
+#[derive(Debug, Clone, PartialEq)]
+pub enum SelfUpdateStage {
+    /// 问询中——"发现新版本 X，是否升级"等待裁决
+    Prompt,
+    /// 下载中——进度驱动进度条
+    Downloading { downloaded: u64, total: u64 },
+    /// 核验/挂载/预检中——worker 内联阶段，UI 转圈（通常 <1s）
+    Preparing,
+    /// 失败——错误+手动下载兜底
+    Failed(crate::selfupdate::SelfUpdateError),
+}
+
 /// 应用状态机——全部逻辑在此，UI 仅渲染+转发（§13.0 架构约束）
 pub struct AppState {
     /// 启动时刻——dev 实验钩子用（延迟触发模拟真实点击时序）
@@ -227,7 +241,21 @@ pub struct AppState {
     probe_rx: Receiver<ProbeEvent>,
     /// 更新检查一次性结果通道——线程回报后清空
     update_rx: Option<Receiver<Option<crate::updatecheck::UpdateInfo>>>,
+    /// 在途检查是否为手动触发——手动=显式意图，完成时绕过一次性门闩直弹窗
+    update_check_manual: bool,
     pub update_state: UpdateState,
+    /// 自升级弹窗可见性（v1.0.4）——与 stage 分离：Later/关窗只关窗不扰流程语义
+    pub selfupdate_open: bool,
+    /// None=无升级流程（未问询/已 dismissed）；Some 驱动弹窗内容
+    pub selfupdate_stage: Option<SelfUpdateStage>,
+    /// 自升级 worker 事件通道——下载进度/就绪/失败
+    selfupdate_rx: Option<Receiver<crate::selfupdate::SelfUpdateEvent>>,
+    /// 下载取消旗——Cancel 按钮/关窗共用逃生门
+    selfupdate_cancel: Option<Arc<AtomicBool>>,
+    /// 本次启动已自动弹过——Later 后不再自动打扰（徽标仍可手动点开）
+    selfupdate_autoshown: bool,
+    /// 安装脚本已 spawn——UI 层下一帧关 app 走正常退出链（ffmpeg 清扫）
+    pub pending_relaunch_quit: bool,
 }
 
 impl Default for AppState {
@@ -323,7 +351,14 @@ impl AppState {
             probe_tx,
             probe_rx,
             update_rx: None,
+            update_check_manual: false,
             update_state: UpdateState::Idle,
+            selfupdate_open: false,
+            selfupdate_stage: None,
+            selfupdate_rx: None,
+            selfupdate_cancel: None,
+            selfupdate_autoshown: false,
+            pending_relaunch_quit: false,
         }
     }
 
@@ -748,6 +783,7 @@ impl AppState {
             let _ = tx.send(info); // 接收端销毁=app 退出，静默丢弃
         });
         self.update_rx = Some(rx);
+        self.update_check_manual = manual;
         self.update_state = UpdateState::Checking;
     }
 
@@ -757,11 +793,8 @@ impl AppState {
         match rx.try_recv() {
             Ok(info) => {
                 self.update_rx = None;
-                let current = env!("CARGO_PKG_VERSION");
-                let newer = info.as_ref().and_then(|i| {
-                    crate::updatecheck::compare_semver(&i.latest, current)
-                }).is_some_and(|ord| ord == std::cmp::Ordering::Greater);
-                self.update_state = UpdateState::Done(if newer { info } else { None });
+                let manual = self.update_check_manual;
+                self.finish_update_check(info, manual);
                 true
             }
             Err(mpsc::TryRecvError::Empty) => false,
@@ -774,9 +807,171 @@ impl AppState {
         }
     }
 
+    /// 检查完成收官——manual=显式意图：有新版绕过一次性门闩直弹升级窗
+    /// 并关上设置浮窗让出视线（弹窗在主窗居中，浮窗可能遮挡）；
+    /// 自动检查走 maybe_autoprompt 门闩路径（每次启动至多自动打扰一次）
+    pub fn finish_update_check(&mut self, info: Option<crate::updatecheck::UpdateInfo>, manual: bool) {
+        let current = env!("CARGO_PKG_VERSION");
+        let newer = info.as_ref().and_then(|i| {
+            crate::updatecheck::compare_semver(&i.latest, current)
+        }).is_some_and(|ord| ord == std::cmp::Ordering::Greater);
+        self.update_state = UpdateState::Done(if newer { info } else { None });
+        if newer && manual {
+            self.open_selfupdate_dialog();
+            self.show_settings = false;
+        } else {
+            self.maybe_autoprompt_selfupdate();
+        }
+    }
+
+    // —— 自升级（v1.0.4）：发现新版→问询→是→全自动走完 ——
+
+    /// 当前可升级的新版信息——skip 版本视为不存在（徽标/弹窗同源抑制）
+    pub fn update_available(&self) -> Option<&crate::updatecheck::UpdateInfo> {
+        match &self.update_state {
+            UpdateState::Done(Some(info)) if self.settings.update_skip_version != info.latest => Some(info),
+            _ => None,
+        }
+    }
+
+    /// 发现新版且未跳过→自动弹窗一次/启动（Later 后不自动复扰；徽标仍可手动开）
+    fn maybe_autoprompt_selfupdate(&mut self) {
+        if self.selfupdate_autoshown || self.selfupdate_open {
+            return;
+        }
+        if self.update_available().is_some() {
+            self.selfupdate_autoshown = true;
+            self.selfupdate_stage = Some(SelfUpdateStage::Prompt);
+            self.selfupdate_open = true;
+        }
+    }
+
+    /// 徽标点击手动开弹窗——无 active 流程时回到问询态
+    pub fn open_selfupdate_dialog(&mut self) {
+        if self.update_available().is_none() {
+            return;
+        }
+        if self.selfupdate_stage.is_none() {
+            self.selfupdate_stage = Some(SelfUpdateStage::Prompt);
+        }
+        self.selfupdate_open = true;
+    }
+
+    /// 用户裁决"立即升级"——spawn worker：下载→核验→挂载→预检→写脚本。
+    /// macOS 独享（用户裁决平台范围）；其他平台 UI 层只给浏览器下载兜底不进此
+    pub fn begin_selfupdate(&mut self) {
+        let Some(info) = self.update_available().cloned() else { return };
+        if self.selfupdate_rx.is_some() {
+            return; // 已在流程中
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_worker = cancel.clone();
+        std::thread::spawn(move || {
+            crate::selfupdate::run(&info, None, cancel_worker, tx);
+        });
+        self.selfupdate_rx = Some(rx);
+        self.selfupdate_cancel = Some(cancel);
+        self.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded: 0, total: 0 });
+    }
+
+    /// 取消下载——worker 每 chunk 检查旗，staging 自清（半成品无续传价值）
+    pub fn cancel_selfupdate(&mut self) {
+        if let Some(flag) = &self.selfupdate_cancel {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// 用户裁决"跳过此版本"——持久化抑制（徽标+弹窗同源消失），新版发布自然解锁
+    pub fn skip_selfupdate_version(&mut self) {
+        if let Some(info) = self.update_available() {
+            self.settings.update_skip_version = info.latest.clone();
+            let _ = self.settings.save();
+        }
+        self.selfupdate_open = false;
+        self.selfupdate_stage = None;
+    }
+
+    /// Later/关窗——下载在途则取消（关窗=中止裁决语义）；流程状态复位
+    pub fn dismiss_selfupdate(&mut self) {
+        if matches!(self.selfupdate_stage, Some(SelfUpdateStage::Downloading { .. }) | Some(SelfUpdateStage::Preparing)) {
+            self.cancel_selfupdate();
+        }
+        self.selfupdate_open = false;
+        // Failed/Prompt 态关闭即弃置——重开走 open_selfupdate_dialog 回 Prompt
+        if !matches!(self.selfupdate_stage, Some(SelfUpdateStage::Downloading { .. }) | Some(SelfUpdateStage::Preparing)) {
+            self.selfupdate_stage = None;
+        }
+    }
+
+    /// 轮询自升级 worker 事件。返回是否有变更。
+    /// ReadyToRelaunch=安装脚本 spawn+置 pending_relaunch_quit——UI 层下一帧
+    /// 走正常关 app 链（on_exit ffmpeg 清扫），脚本等 pid 死透后替换重启
+    fn poll_selfupdate(&mut self) -> bool {
+        let Some(rx) = &self.selfupdate_rx else { return false };
+        match rx.try_recv() {
+            Ok(crate::selfupdate::SelfUpdateEvent::Progress { downloaded, total }) => {
+                self.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded, total });
+                true
+            }
+            Ok(crate::selfupdate::SelfUpdateEvent::Preparing) => {
+                self.selfupdate_stage = Some(SelfUpdateStage::Preparing);
+                true
+            }
+            Ok(crate::selfupdate::SelfUpdateEvent::ReadyToRelaunch { script }) => {
+                self.selfupdate_rx = None;
+                // 取消语义归属 worker——挂载/清场生命周期只有那里有完整知识；
+                // 此处到手即装（worker 已终审 cancel 旗，见 run_inner 尾部检查）
+                match crate::selfupdate::spawn_installer(&script) {
+                    Ok(()) => {
+                        self.pending_relaunch_quit = true;
+                        let _ = self.settings.save();
+                        self.log(crate::i18n::tr(self.lang(), "Update ready — restarting to install"));
+                    }
+                    Err(e) => {
+                        self.selfupdate_stage = Some(SelfUpdateStage::Failed(crate::selfupdate::SelfUpdateError::SpawnFailed(e.to_string())));
+                        self.selfupdate_open = true;
+                    }
+                }
+                true
+            }
+            Ok(crate::selfupdate::SelfUpdateEvent::Failed(e)) => {
+                self.selfupdate_rx = None;
+                self.selfupdate_cancel = None;
+                if e == crate::selfupdate::SelfUpdateError::Cancelled {
+                    // 取消非错误——静默回 Prompt（用户主动裁决不产生报错噪音）
+                    self.selfupdate_stage = Some(SelfUpdateStage::Prompt);
+                } else {
+                    self.selfupdate_stage = Some(SelfUpdateStage::Failed(e));
+                    self.selfupdate_open = true; // 失败必见——哪怕用户关了窗也重新拉开
+                }
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                // 下载已起动而 stage 还在初始=进 Preparing 前的下载展示由 Progress 驱动；
+                // 无事件无变更
+                false
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                // worker panic/异常死亡——按失败收官给出兜底（绝不静默挂起进度条）
+                self.selfupdate_rx = None;
+                self.selfupdate_cancel = None;
+                self.selfupdate_stage = Some(SelfUpdateStage::Failed(crate::selfupdate::SelfUpdateError::Download("worker thread died".into())));
+                self.selfupdate_open = true;
+                true
+            }
+        }
+    }
+
+    /// 流程活跃判定——供 UI 维持重绘节拍（egui 按需重绘，进度事件需 100ms 泵）
+    pub fn selfupdate_inflight(&self) -> bool {
+        self.selfupdate_rx.is_some()
+    }
+
     /// 处理 worker 事件，更新队列状态。返回是否有变更
     pub fn handle_events(&mut self) -> bool {
         let mut changed = self.poll_update_check();
+        changed |= self.poll_selfupdate();
         changed |= self.handle_probe_events();
         while let Ok(ev) = self.event_rx.try_recv() {
             changed = true;

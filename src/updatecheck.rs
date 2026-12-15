@@ -26,6 +26,9 @@ pub struct UpdateInfo {
     pub latest: String,
     pub url: Option<String>,
     pub notes: Option<String>,
+    /// 发布资产 sha256 校验表（文件名→hex）——自升级下载完整性核验用。
+    /// 服务端 hijack 防线同 url：HTTPS+验签端点供给，哈希不符即拒装
+    pub assets: Vec<(String, String)>,
 }
 
 /// 宽松 semver 比较：x[.y[.z]][-prerelease]——预发版 < 同号正式版。
@@ -117,7 +120,13 @@ pub fn arch_tag() -> &'static str {
 /// 响应消毒——shape 不对即 None（服务端被劫持也只能拿到"无更新"，插件管道同款防线）
 fn sanitize(v: &serde_json::Value) -> Option<UpdateInfo> {
     let latest = v.get("latest")?.as_str()?;
-    if !latest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+    // 严格字符集：数字开头+仅 [0-9a-zA-Z.-]——semver 形状全集。
+    // 这串会进 staging 路径拼接（selfupdate staging_dir），`/`,`..` 穿越
+    // 变体=任意目录删除面（服务器 hijack 场景正是本函数的存在意义）
+    if !latest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        || latest.len() > 32
+        || !latest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
         return None;
     }
     let url = v.get("url").and_then(|u| u.as_str())
@@ -125,7 +134,21 @@ fn sanitize(v: &serde_json::Value) -> Option<UpdateInfo> {
         .map(|s| s.to_string());
     let notes = v.get("notes").and_then(|n| n.as_str())
         .map(|s| s.chars().take(200).collect());
-    Some(UpdateInfo { latest: latest.to_string(), url, notes })
+    // 资产表逐条消毒：文件名禁路径分隔符/穿越（拼进下载 URL 用），
+    // 哈希必须 64 位小写 hex；非法条目单条丢弃不毒化整体（无 assets=空表=无自升级）
+    let mut assets = Vec::new();
+    if let Some(obj) = v.get("assets").and_then(|a| a.as_object()) {
+        for (name, hash) in obj.iter().take(16) {
+            let Some(hash) = hash.as_str() else { continue };
+            let name_ok = !name.is_empty() && name.len() <= 128
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+            let hash_ok = hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+            if name_ok && hash_ok {
+                assets.push((name.clone(), hash.to_string()));
+            }
+        }
+    }
+    Some(UpdateInfo { latest: latest.to_string(), url, notes, assets })
 }
 
 /// 打一次端点——任何失败/异常 → None（调用方按无新版处理，用户裁决语义）
@@ -224,6 +247,12 @@ mod tests {
     fn sanitize_rejects_malformed() {
         assert!(sanitize(&serde_json::json!({"latest": "1.0.1"})).is_some());
         assert!(sanitize(&serde_json::json!({"latest": "v1.0.1"})).is_none()); // 必须数字开头
+        // 路径穿越防线——latest 进 staging 路径拼接，`/`/`..`/空白绝不可过
+        assert!(sanitize(&serde_json::json!({"latest": "1/../etc"})).is_none());
+        assert!(sanitize(&serde_json::json!({"latest": "1.0/../../x"})).is_none());
+        assert!(sanitize(&serde_json::json!({"latest": "1\\x"})).is_none());
+        assert!(sanitize(&serde_json::json!({"latest": "1.0-rc1"})).is_some()); // 合法预发版号
+        assert!(sanitize(&serde_json::json!({"latest": "1 "})).is_none());
         assert!(sanitize(&serde_json::json!({"latest": 101})).is_none());
         assert!(sanitize(&serde_json::json!({"other": "x"})).is_none());
         assert!(sanitize(&serde_json::json!("string")).is_none());
@@ -232,6 +261,29 @@ mod tests {
         })).unwrap();
         assert_eq!(good.latest, "1.0.1");
         assert_eq!(good.url.as_deref(), Some("https://github.com/x"));
+        assert!(good.assets.is_empty());
+    }
+
+    #[test]
+    fn sanitize_assets_entrywise() {
+        let h64 = "a".repeat(64);
+        let info = sanitize(&serde_json::json!({
+            "latest": "1.0.3",
+            "assets": {
+                "RetroVid-1.0.3-macos.dmg": h64,
+                "../evil.dmg": "b".repeat(64),           // 路径穿越→丢
+                "abs/path.dmg": "c".repeat(64),          // 分隔符→丢
+                "upper.dmg": "A".repeat(64),             // 大写 hex→丢
+                "short.dmg": "abc",                      // 长度错→丢
+                "num.dmg": 42,                           // 非字符串→丢
+                "RetroVid-1.0.3-windows-x64.zip": "d".repeat(64),
+            }
+        })).unwrap();
+        assert_eq!(info.assets.len(), 2);
+        assert!(info.assets.iter().any(|(n, h)| n == "RetroVid-1.0.3-macos.dmg" && h == &"a".repeat(64)));
+        assert!(info.assets.iter().any(|(n, _)| n == "RetroVid-1.0.3-windows-x64.zip"));
+        // 无 assets 键=空表不报错（旧服务端兼容）
+        assert!(sanitize(&serde_json::json!({"latest": "1.0.3"})).unwrap().assets.is_empty());
     }
 
     #[test]

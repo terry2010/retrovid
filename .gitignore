@@ -21,3 +21,4 @@ Avatar*/
 *.png
 !.github/**/*.png
 !assets/*.png
+.sentry-native/

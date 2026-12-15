@@ -151,7 +151,5 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                 }
             }
-            ui.add_space(metrics::SPACE_SM);
-            dim_text(ui, t!(lang, "Settings are saved automatically"));
         });
 }

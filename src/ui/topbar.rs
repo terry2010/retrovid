@@ -68,16 +68,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                         if ui.button(icon_text(icons::SETTINGS, t!(lang, "Settings"))).clicked() {
                             state.show_settings = !state.show_settings;
                         }
-                        // 更新可用徽标（v1.0.1）——罕见才打扰：仅检查到有新版时出现，
-                        // 点击直达设置页（下载链接在 Updates 区块）
-                        if let crate::app::UpdateState::Done(Some(info)) = &state.update_state {
-                            let badge = format!("{} {}", icons::UPDATE, info.latest);
-                            let btn = egui::Button::new(egui::RichText::new(badge).color(colors::accent()));
-                            let hover = crate::i18n::trf(lang, "New version available: {}", &[&info.latest]);
-                            if ui.add(btn).on_hover_text(hover).clicked() {
-                                state.show_settings = true;
-                            }
-                        }
+                        // 主界面不放升级入口（用户裁决 v1.0.4）——发现新版由弹窗
+                        // 自动询问承载，手动通道在设置内；顶栏保持安静
                         // 串流（v0.8——right_to_left 中后加=在设置左）——运行中态 accent 高亮
                         let streaming = state.lan_server.as_ref().is_some_and(|s| s.is_running());
                         let lbl = icon_text(icons::BROADCAST, t!(lang, "Stream"));

@@ -33,6 +33,10 @@ pub struct Settings {
     /// 上次自动检查更新的 UTC 日——每日至多一次（成败都计，插件管道同纪律）
     #[serde(default)]
     pub update_last_attempt_day: String,
+    /// 用户选择"跳过此版本"的版本号——该版本不再弹升级窗/显示徽标
+    /// （sparkle 同款语义；空串=无跳过）。新版本发布自然解锁（字符串不等）
+    #[serde(default)]
+    pub update_skip_version: String,
 }
 
 impl Default for Settings {
@@ -48,6 +52,7 @@ impl Default for Settings {
             custom_subtitle_styles: Vec::new(),
             install_id: None,
             update_last_attempt_day: String::new(),
+            update_skip_version: String::new(),
         }
     }
 }

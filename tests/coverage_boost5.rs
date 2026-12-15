@@ -111,10 +111,11 @@ fn topbar_settings_button_opens() {
 }
 
 #[test]
-fn topbar_update_badge_appears_only_when_newer() {
+fn topbar_never_shows_update_entry() {
     use retrovid::app::UpdateState;
     use retrovid::updatecheck::UpdateInfo;
-    // 无更新态——徽标不出现（常态安静纪律）
+    // 主界面不放升级入口（用户裁决 v1.0.4）——任何更新态下顶栏都无徽标；
+    // 发现新版由弹窗自动询问承载，手动通道在设置内
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     let mut harness = new_harness!(
@@ -127,20 +128,18 @@ fn topbar_update_badge_appears_only_when_newer() {
     let arrow = retrovid::ui::theme::icons::UPDATE.to_string();
     assert!(harness.query_all_by_label_contains(&arrow).next().is_none(),
             "Idle 态不应有更新徽标");
-    // 有新版——徽标出现且点击直达设置页
+    // 有新版——同样不得出现（v1.0.4 行为变更：顶栏永久安静）
     harness.state_mut().update_state = UpdateState::Done(Some(UpdateInfo {
         latest: "9.9.9".into(),
         url: Some("https://github.com/x".into()),
         notes: None,
+        assets: Vec::new(),
     }));
     harness.run_steps(2);
-    let clicked = {
-        let mut nodes = harness.query_all_by_label_contains("9.9.9");
-        nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
-    };
-    assert!(clicked, "更新徽标应可见可点");
-    harness.run_steps(2);
-    assert!(harness.state().show_settings, "徽标点击应直达设置页");
+    assert!(harness.query_all_by_label_contains(&arrow).next().is_none(),
+            "有新版顶栏也不得出现升级入口");
+    assert!(harness.query_all_by_label_contains("9.9.9").next().is_none(),
+            "版本号不得泄漏进顶栏");
 }
 
 // ——— settings_ui 交互 ———

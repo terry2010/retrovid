@@ -6,6 +6,7 @@ pub mod input3d;
 pub mod presets;
 pub mod preview;
 pub mod queue;
+pub mod selfupdate;
 pub mod settings;
 pub mod subtitles;
 pub mod tempclean;

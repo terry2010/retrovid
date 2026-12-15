@@ -106,14 +106,19 @@ pub fn ui_content(ui: &mut egui::Ui, state: &mut AppState) {
             let dir = crate::presets::user_preset_dir();
             ui.horizontal(|ui| {
                 ui.monospace(egui::RichText::new(dir.to_string_lossy().to_string()).size(metrics::FONT_SMALL));
-                if ui.button(t!(lang, "Open")).clicked() {
+                // 打开器缺失时灰显+说明而非假动作（2026-12-15 xdg-open 静默死根修）
+                let opener_ok = state.file_opener_available;
+                let resp = ui.add_enabled(opener_ok, egui::Button::new(t!(lang, "Open")));
+                let resp = if !opener_ok {
+                    resp.on_disabled_hover_text(t!(lang, "No file manager opener found — install xdg-utils (restart app after installing)"))
+                } else {
+                    resp
+                };
+                if resp.clicked() {
                     let _ = std::fs::create_dir_all(&dir);
-                    #[cfg(target_os = "macos")]
-                    let _ = std::process::Command::new("open").arg(&dir).spawn();
-                    #[cfg(target_os = "windows")]
-                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                    #[cfg(target_os = "linux")]
-                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                    if let Err(e) = crate::procx::open_in_file_manager(&dir) {
+                        tracing::warn!("打开预设目录失败: {e}");
+                    }
                 }
             });
             // —— 更新检查（v1.0.1）——用户裁决：API 不可达=按无新版，失败不打扰

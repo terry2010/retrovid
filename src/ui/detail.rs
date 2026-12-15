@@ -140,9 +140,21 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                 // 启用条件（用户裁决）：输出目录里有文件即可打开——不管是不是
                 // 本应用转换的。read_dir().next() 只取首项，大目录也是 O(1)
                 let dir = output_dir_of(state, &job);
-                let openable = dir_nonempty(&dir);
-                if ui.add_enabled(openable, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open Folder"))).small()).clicked() {
-                    let _ = open::that_detached(&dir);
+                // 双重可开条件：目录非空 + 系统打开器存在（linux 无 xdg-open/gio
+                // 时灰显而非假动作——2026-12-15 审计根修）。两因分别给 tooltip
+                let opener_ok = state.file_opener_available;
+                let openable = dir_nonempty(&dir) && opener_ok;
+                let btn = egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open Folder"))).small();
+                let resp = ui.add_enabled(openable, btn);
+                let resp = if !opener_ok {
+                    resp.on_disabled_hover_text(t!(lang, "No file manager opener found — install xdg-utils (restart app after installing)"))
+                } else {
+                    resp
+                };
+                if resp.clicked()
+                    && let Err(e) = crate::procx::open_in_file_manager(&dir)
+                {
+                    tracing::warn!("打开文件夹失败: {e}");
                 }
                 if ui.add_enabled(!is_running, egui::Button::new(icon_text(icons::CLOSE, t!(lang, "Remove"))).small()).clicked() {
                     state.remove_job(id);
@@ -896,20 +908,6 @@ pub fn builtin_subtitle_styles() -> Vec<crate::settings::SubtitleStylePreset> {
             outline_color: "&H00141414".into(),   // 近黑边
         },
     ]
-}
-
-// open crate 用 std::process 简单实现，避免加依赖
-mod open {
-    use std::path::Path;
-    pub fn that_detached(path: &Path) -> std::io::Result<()> {
-        #[cfg(target_os = "macos")]
-        std::process::Command::new("open").arg(path).spawn()?;
-        #[cfg(target_os = "windows")]
-        std::process::Command::new("explorer").arg(path).spawn()?;
-        #[cfg(target_os = "linux")]
-        std::process::Command::new("xdg-open").arg(path).spawn()?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

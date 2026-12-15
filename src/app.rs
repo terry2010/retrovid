@@ -263,6 +263,11 @@ pub struct AppState {
     pub update_archive_warning: bool,
     /// 自升级下载起始时刻——速率/ETA 的时间基准（v1.0.9）
     selfupdate_started_at: Option<std::time::Instant>,
+    /// 文件管理器打开器可用性（2026-12-15 xdg-open 静默死根修）——
+    /// 启动时一次性环境解析：macOS/Windows 恒真；linux 无 xdg-open/gio
+    /// 时 false→打开文件夹按钮灰显+tooltip 说明（不再假动作）。
+    /// harness 可播种 false 验证灰显链
+    pub file_opener_available: bool,
 }
 
 impl Default for AppState {
@@ -369,6 +374,7 @@ impl AppState {
             pending_relaunch_quit: false,
             update_archive_warning: crate::selfupdate::running_from_temp_archive(),
             selfupdate_started_at: None,
+            file_opener_available: crate::procx::file_opener_available(),
         }
     }
 

@@ -48,6 +48,57 @@ fn pid_alive(_pid: u32) -> bool {
     true
 }
 
+/// 观看门控的冻结原语——平台分裂（2026-12-15 审计根修）：
+/// unix=SIGSTOP 冻结（零成本瞬时恢复）；Windows 无 SIGSTOP 等价物，
+/// 旧实现 proc_suspend 是 no-op=门控空转，闲置转码持续跑到完成——
+/// 直接违反 v0.9.15 用户裁决"观看才转不看就停"。
+/// Windows 改用 kill+resume 语义：杀掉 ffmpeg（已产分片是磁盘资产不丢），
+/// 唤醒时从 frontier 续转——seek_restart 同套代际基建，收敛性经回填链保证
+/// 返回是否真实执行了挂起（remux 在 Windows 被豁免时不挂——调用方不得立 suspended 旗）
+#[cfg(unix)]
+fn freeze_or_kill_child(sg: &mut Session) -> bool {
+    if let Some(c) = &sg.child {
+        proc_suspend(c.id());
+    }
+    true
+}
+
+#[cfg(windows)]
+fn freeze_or_kill_child(sg: &mut Session) -> bool {
+    // remux 豁免（2026-12-15 审计裁决）：copy 路径 CPU 轻载非门控讨伐对象
+    // （裁决针对 200%+ CPU 的重编码），且分钟级自收敛——杀掉换 wake-respawn
+    // 复杂度不值（respawn 走 xcode_args 重编码命令会污染 copy 会话性质，
+    // seek_restart 同款回避逻辑）。放任其分钟级跑完是诚实有界代价
+    if sg.remux {
+        return false;
+    }
+    if let Some(mut c) = sg.child.take() {
+        let pid = c.id();
+        let _ = c.kill();
+        let _ = c.wait();
+        slog(&format!("watch-priority: windows kill-suspend pid={pid} frontier 待续"));
+    }
+    true
+}
+
+/// 门控唤醒——统一处理两种挂起形态：
+/// child 在位（unix 冻结进程）→SIGCONT 即醒（对运行中进程无害=no-op）；
+/// child 缺失（Windows kill-suspend）→从磁盘 frontier respawn 续转。
+/// 安全性构造证明：suspended 标志只会由门控赋给有 child 的生产者会话
+/// （reprioritize 的 suspend 分支以 child.is_some() 为前提）——消费端会话
+/// 永不进 wake-respawn 路径，不会争抢他方生产者的产物目录
+fn wake_session(sg: &mut Session) {
+    if let Some(c) = &sg.child {
+        proc_resume(c.id());
+    } else if !sg.done && !sg.failed {
+        let frontier = seg_frontier(&sg.dir);
+        let t = frontier as f64 * SEG_SECS as f64;
+        slog(&format!("watch-wake respawn: frontier=seg{frontier} t={t:.1}"));
+        respawn_locked(sg, frontier, t, None);
+    }
+    sg.suspended.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn xcode_args(
     prof: &device::DeviceProfile,
     input: &Path,
@@ -807,6 +858,13 @@ impl TranscodeManager {
                             break;
                         }
                     }
+                } else if sg.suspended.load(std::sync::atomic::Ordering::Relaxed) {
+                    // Windows kill-suspend 态（2026-12-15 门控根修）：child=None 但
+                    // 会话未终结——monitor 必须存活等 wake-respawn 的新代，否则唤醒后
+                    // 无人探测完成/失败、心跳停摆=他实例误判孤儿抢目录。
+                    // unix 挂起进程仍在 child 里不会到此；done/failed 态进不来
+                    // （上分支已 break）故无需再判
+                    continue;
                 } else {
                     break;
                 }
@@ -969,11 +1027,11 @@ impl TranscodeManager {
         if let Some(s) = self.sessions.lock().unwrap().get(&(item, dev)) {
             let mut sg = s.lock().unwrap();
             sg.last_touch = Instant::now();
-            // 挂起会话一碰即醒——不等 3s 调度周期（3DS 暂停恢复场景消灭感知延迟）
-            if sg.suspended.swap(false, std::sync::atomic::Ordering::Relaxed)
-                && let Some(c) = &sg.child
-            {
-                proc_resume(c.id());
+            // 挂起会话一碰即醒——不等 3s 调度周期（3DS 暂停恢复场景消灭感知延迟）。
+            // wake_session 统一两形态：unix 冻结进程 SIGCONT / Windows kill-suspend
+            // 从 frontier respawn（2026-12-15 Windows 门控根修）
+            if sg.suspended.load(std::sync::atomic::Ordering::Relaxed) {
+                wake_session(&mut sg);
                 slog(&format!("watch-priority: item={item} 触摸即醒"));
             }
             // LRU 活跃度落盘——内存 Instant 重启即失，mtime 才是持久证据。
@@ -1085,7 +1143,9 @@ impl TranscodeManager {
     /// 用户明确反对后台资产建设："硬盘空间宝贵，不要偷偷占用，实时转码就够用了"。
     /// 规则：**观看才转，不看就停**——
     ///   活跃观看（90s 内有 touch）→ 全速；
-    ///   无观看 → SIGSTOP 挂起——零 CPU 零写盘、进度一寸不丢；
+    ///   无观看 → unix SIGSTOP 冻结 / Windows kill 杀进程（2026-12-15 审计根修——
+    ///     旧 Windows proc_suspend 是 no-op 门控空转违背裁决；kill+resume 用
+    ///     已产分片磁盘资产+frontier 续转逼近同等语义，代价=唤醒 1-3s 重启）；
     ///   挂起永不自动恢复——唯一唤醒通道是被再次观看（touch 即醒）。
     ///   想完整转换的用户去主界面转换队列——串流链不做资产建设。
     /// in-progress 抢占协议不受影响：pid 存活判据 kill(pid,0) 对 STOP 进程仍成功
@@ -1095,8 +1155,7 @@ impl TranscodeManager {
         let mut stopped = 0u32;
         let mut conted = 0u32;
         for s in map.values() {
-            let sg = s.lock().unwrap();
-            let Some(c) = &sg.child else { continue };
+            let mut sg = s.lock().unwrap();
             if sg.done || sg.failed {
                 continue;
             }
@@ -1106,16 +1165,21 @@ impl TranscodeManager {
             // 挂起后永不自动恢复——唯一唤醒通道是被再次观看（touch 即醒）。
             // 睡前挂机转完整部片这种事不再有——想完整转换请用主界面转换队列
             let should_run = active;
-            let pid = c.id();
             let cur = sg.suspended.load(std::sync::atomic::Ordering::Relaxed);
             if should_run && cur {
-                proc_resume(pid);
-                sg.suspended.store(false, std::sync::atomic::Ordering::Relaxed);
+                // 安全网路径（正常唤醒走 touch 即醒）——unix 冻结进程 SIGCONT；
+                // Windows kill-suspend 会话无 child 可续，wake_session 内部从
+                // frontier respawn（2026-12-15 Windows 门控根修后此路径真实可达）
+                wake_session(&mut sg);
                 conted += 1;
-            } else if !should_run && !cur {
-                proc_suspend(pid);
-                sg.suspended.store(true, std::sync::atomic::Ordering::Relaxed);
-                stopped += 1;
+            } else if !should_run && !cur && sg.child.is_some() {
+                // child.is_some() 前提的双重作用：无可挂对象早退 +
+                // 保证 suspended 标志只落在生产者会话上（消费端永无 child
+                // 永不进挂起态——wake-respawn 不会误抢他方目录的关键构造）
+                if freeze_or_kill_child(&mut sg) {
+                    sg.suspended.store(true, std::sync::atomic::Ordering::Relaxed);
+                    stopped += 1;
+                }
             }
         }
         if stopped > 0 || conted > 0 {
@@ -1673,6 +1737,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&uniq);
         assert!(refreshed, "monitor 必须刷新心跳——否则 120s 后他实例误判孤儿（双ffmpeg互踩链）");
+    }
+
+    /// Windows kill-suspend 形态合成测试（2026-12-15 门控根修回归锁）——
+    /// unix 生产路径不到达"child=None+suspended"态，但 wake_session 的
+    /// respawn 分支是平台无关逻辑：合成 Windows 形态验证唤醒复活链
+    /// （kill 模拟 freeze_or_kill 的 Windows 效果→touch→frontier 续转+代数递增）
+    #[test]
+    fn wake_respawns_childless_suspended_session() {
+        let Some(bins) = crate::ffmpeg::locate(None).ok() else { return };
+        use std::sync::atomic::{AtomicU32, Ordering as AO};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let uniq = std::env::temp_dir().join(format!("wake-test-{}-{}", std::process::id(), CNT.fetch_add(1, AO::SeqCst)));
+        std::fs::create_dir_all(&uniq).unwrap();
+        let input = uniq.join("h.mkv");
+        if !input.exists() {
+            let st = std::process::Command::new(&bins.ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=24:duration=600",
+                       "-c:v", "libx264", "-crf", "30", "-preset", "veryfast", input.to_str().unwrap()])
+                .output().expect("gen");
+            assert!(st.status.success());
+        }
+        let dev = crate::lanserver::device::DeviceKind::N3ds;
+        let tm = TranscodeManager::new();
+        let sess = tm.ensure(92, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(600.0), false).expect("ensure");
+        // 等首批分片落地（frontier>0——续转位置证据）
+        let dir = sess.lock().unwrap().dir.clone();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while seg_frontier(&dir) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let frontier_before = seg_frontier(&dir);
+        assert!(frontier_before > 0, "首批分片必须已产出——否则 respawn 位置无从验证");
+        // 合成 Windows kill-suspend 形态：take+kill child 但保留 suspended=true
+        // （正是 freeze_or_kill_child 的 Windows 效果——unix 测试进程内手工重演）
+        {
+            let mut sg = sess.lock().unwrap();
+            if let Some(mut c) = sg.child.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            sg.suspended.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let gen_before = sess.lock().unwrap().generation;
+        // touch 唤醒——wake_session 必须从 frontier respawn 而非束手无策
+        tm.touch(92, dev);
+        {
+            let sg = sess.lock().unwrap();
+            assert!(sg.child.is_some(), "唤醒必须 respawn 新 ffmpeg——childless 挂起态不得持续");
+            assert!(!sg.suspended.load(std::sync::atomic::Ordering::Relaxed), "唤醒后 suspended 必须清除");
+            assert!(sg.generation > gen_before, "respawn 必须换代际（{}→{}）", gen_before, sg.generation);
+        }
+        // monitor 存活证据：新代分片继续产出（monitor 若已在 child=None 时退出，
+        // 新代完成/失败无人探测——此断言同时锁 monitor 存活补丁）
+        let deadline2 = Instant::now() + Duration::from_secs(20);
+        let mut grew = false;
+        while Instant::now() < deadline2 {
+            if seg_frontier(&dir) > frontier_before {
+                grew = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        tm.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&uniq);
+        assert!(grew, "唤醒续转必须产出新分片（frontier {frontier_before} 之后）——respawn 空转或 monitor 死亡");
     }
 
     /// temp_file 原子写参数锁定（v1.0.1 审计修复——半成品分片服务根因）

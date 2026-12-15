@@ -145,3 +145,46 @@ fn demo_badge_on_separate_row_from_combo() {
     }
     eprintln!("DEMO 徽章 x1={:.1} vs 下拉 x0={:.1}——净隙 {:.1}px", dr.x1, cr.x0, cr.x0 - dr.x1);
 }
+
+/// xdg-open 静默死根修回归锁（2026-12-15）——linux 无 xdg-open/gio 时
+/// Open Folder 必须灰显而非假动作按钮。阴阳双对照：
+/// opener 可用+目录非空=可点（阳性对照防"永远 disabled"假修复）；
+/// opener 缺失=disabled（灰显链本体）。is_disabled 经 accesskit 树实证
+/// （egui 正确设置 Disabled flag——probe 验证）
+#[test]
+fn open_folder_grays_out_when_opener_missing() {
+    // 确定性输出目录——非空（dir_nonempty 前提满足，隔离 opener 单变量）
+    let outdir = std::env::temp_dir().join(format!("retrovid-opener-test-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&outdir).unwrap();
+    std::fs::write(outdir.join("placeholder"), b"x").unwrap();
+
+    let render = |app: AppState| {
+        let mut harness = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+            |ui: &mut egui::Ui, app: &mut AppState| {
+                let mut td = None;
+                ui::detail::show(ui, app, &mut td);
+            },
+            app,
+        );
+        harness.run_steps(3);
+        let btns: Vec<_> = harness.query_all_by_role(egui::accesskit::Role::Button).collect();
+        let open = btns.iter().find(|n| {
+            n.accesskit_node().data().label().map(|l| l.contains("Open Folder")).unwrap_or(false)
+        }).expect("Open Folder 按钮必须存在");
+        open.accesskit_node().data().is_disabled()
+    };
+
+    let case = |opener_ok: bool| {
+        let mut app = mk_app();
+        app.settings.output_dir = outdir.clone();
+        app.file_opener_available = opener_ok;
+        render(app)
+    };
+    // 阳性对照：opener 可用+目录非空——必须可点
+    assert!(!case(true), "opener 可用+目录非空时按钮必须可点——阳性对照失败=测试测的是空气");
+    // 阴性本体：opener 缺失——必须灰显
+    assert!(case(false), "opener 缺失时按钮必须 disabled——否则 linux 无 xdg-open 用户点假动作按钮");
+
+    let _ = std::fs::remove_dir_all(&outdir);
+}

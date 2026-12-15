@@ -913,11 +913,22 @@ impl TestDialogState {
                         }
                     }
                 }
-            if ui.add_enabled(done, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(self.lang, "Show output")))).clicked()
+            // 打开器缺失时灰显而非假动作（2026-12-15 xdg-open 静默死根修）；
+            // spawn 残存失败借 error 通道浮出（与 Save failed 同基建）
+            let opener_ok = done && state.file_opener_available;
+            let resp = ui.add_enabled(opener_ok, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(self.lang, "Show output"))));
+            let resp = if done && !state.file_opener_available {
+                resp.on_disabled_hover_text(t!(self.lang, "No file manager opener found — install xdg-utils (restart app after installing)"))
+            } else {
+                resp
+            };
+            if resp.clicked()
                 && let Some(src) = &self.output_file
                     && let Some(parent) = src.parent() {
                         // 跨平台文件管理器（v1.0.7 根修：直写 mac 的 open 在 windows 静默失效）
-                        crate::procx::open_in_file_manager(parent);
+                        if let Err(e) = crate::procx::open_in_file_manager(parent) {
+                            self.error = Some(trf(self.lang, "Open folder failed: {e}", &[&e.to_string()]));
+                        }
                     }
             if ui.add_enabled(done, egui::Button::new(icon_text(icons::RETEST, t!(self.lang, "Re-test")))).clicked() {
                 self.phase = TestPhase::Idle;

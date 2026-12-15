@@ -209,15 +209,32 @@ pub fn check_once(version: &str, lang: &str, iid: &str, day: &str) -> Option<Upd
 }
 
 fn urlencoded(s: &str) -> String {
-    s.chars().map(|c| match c {
-        'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
-        _ => format!("%{:02X}", c as u32),
-    }).collect()
+    // UTF-8 逐字节 percent-encoding（RFC 3986）——按 char 编码会把非 ASCII
+    // 压成 %4E2D 类非法单段（2026-12-16 审计实证）；逐字节才是正确语义
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// urlencoded 非 ASCII 修正回归锁（2026-12-16 审计）——旧实现
+    /// `%{:02X}`(c as u32) 对非 ASCII 产出 %4E2D 类非法单段编码（百分比
+    /// 编码的正确语义是 UTF-8 逐字节）。现行消费面全 ASCII 故无活 bug——
+    /// 地雷排除级修复：原语本身必须正确，防未来消费方踩中
+    #[test]
+    fn urlencoded_utf8_byte_wise() {
+        assert_eq!(urlencoded("abc-DEF_123.~"), "abc-DEF_123.~");
+        assert_eq!(urlencoded("中"), "%E4%B8%AD", "U+4E2D 必须三字节段");
+        assert_eq!(urlencoded("a b"), "a%20b");
+    }
 
     #[test]
     fn semver_lenient_compare() {

@@ -422,7 +422,7 @@ fn transcode_vt_produces_valid_hls_for_3ds() {
     }
     let (ff, _) = match bins() { Some(b) => b, None => return };
     let tm = retrovid::lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::input3d::Input3DFormat::Sbs, Some(5.0), false).expect("会话创建");
+    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::input3d::Input3DFormat::Sbs, Some(5.0), false, 0.0).expect("会话创建");
     // 等完成——5s 片 vt 秒级
     for _ in 0..150 {
         if sess.lock().unwrap().done { break; }
@@ -448,7 +448,7 @@ fn transcode_no_sei_when_flat() {
     }
     let (ff, _) = match bins() { Some(b) => b, None => return };
     let tm = retrovid::lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::input3d::Input3DFormat::Flat2D, Some(5.0), false).expect("会话创建");
+    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::input3d::Input3DFormat::Flat2D, Some(5.0), false, 0.0).expect("会话创建");
     let dir = sess.lock().unwrap().dir.clone();
     let mut seg = None;
     for _ in 0..100 {

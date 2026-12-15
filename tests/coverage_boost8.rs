@@ -42,8 +42,8 @@ fn hi10p_real_probe_to_gate_chain() {
     assert_eq!(pr.video_pix_fmt, "yuv420p10le", "真实 ffprobe 的 10-bit pix_fmt 必须捕获");
     assert!(pr.video_profile.contains("10"), "High 10 profile 必须捕获: {}", pr.video_profile);
     // 接缝断言 3——双门拒（尺寸/容器全合规也要拒——位深独立判据）
-    assert!(!device::remux_ok(DeviceKind::N3ds, &pr.video_codec, pr.width, pr.height, &pr.video_pix_fmt));
-    assert!(!device::direct_play_ok(DeviceKind::Pc, "mov,mp4,m4a", &pr.video_codec, pr.width, pr.height, "aac", &pr.video_pix_fmt));
+    assert!(!device::remux_ok(DeviceKind::N3ds, &pr.video_codec, pr.width, pr.height, &pr.video_pix_fmt, pr.fps));
+    assert!(!device::direct_play_ok(DeviceKind::Pc, "mov,mp4,m4a", &pr.video_codec, pr.width, pr.height, "aac", &pr.video_pix_fmt, pr.fps));
     // 对照——8-bit 正常片同链放行
     let src8 = dir.join("normal.mkv");
     let st8 = Command::new(&bins.ffmpeg)
@@ -58,7 +58,7 @@ fn hi10p_real_probe_to_gate_chain() {
     assert!(st8.status.success());
     let pr8 = retrovid::ffmpeg::probe::probe(&bins.ffprobe, &src8).expect("probe 8bit");
     assert_eq!(pr8.video_pix_fmt, "yuv420p");
-    assert!(device::remux_ok(DeviceKind::N3ds, &pr8.video_codec, pr8.width, pr8.height, &pr8.video_pix_fmt), "8-bit 对照必须放行");
+    assert!(device::remux_ok(DeviceKind::N3ds, &pr8.video_codec, pr8.width, pr8.height, &pr8.video_pix_fmt, pr8.fps), "8-bit 对照必须放行");
 }
 
 /// demo/资产输出路径决策分支——v1.0.1 修复（demo 覆盖写）的行为锁：

@@ -17,6 +17,9 @@ impl SubtitleEvent {
 
 /// 解析 SRT 文本（UTF-8）
 pub fn parse_srt(input: &str) -> Result<Vec<SubtitleEvent>> {
+    // UTF-8 BOM 剥除（2026-12-16 审计实证）——U+FEFF 非 unicode 空白，
+    // trim 不剥；无序号形态首行时间戳因此 parse 失败=首事件蒸发
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
     let mut events = Vec::new();
     let blocks = normalized.split("\n\n");
@@ -130,6 +133,21 @@ mod tests {
         assert_eq!(ass_timestamp(83_456), "0:01:23.45");
         assert_eq!(ass_timestamp(3_600_000), "1:00:00.00");
         assert_eq!(ass_timestamp(500), "0:00:00.50");
+    }
+
+    /// BOM 首事件丢失回归锁（2026-12-16 审计实证）——Windows Notepad 系
+    /// 编辑器产物普遍带 UTF-8 BOM；U+FEFF 非 unicode 空白故 trim 不剥——
+    /// 无序号形态文件首行 "\u{feff}00:00:01" 小时字段 parse 失败=首事件
+    /// 静默蒸发（用户看到的症状：第一条字幕永不出现）
+    #[test]
+    fn bom_first_event_not_dropped() {
+        let noseq = "\u{feff}00:00:01,000 --> 00:00:02,000\nhello\n\n00:00:03,000 --> 00:00:04,000\nworld\n";
+        let ev = parse_srt(noseq).unwrap();
+        assert_eq!(ev.len(), 2, "BOM 不得吞掉首事件——实得 {} 条", ev.len());
+        assert_eq!(ev[0].start_ms, 1000);
+        // 带序号形态阴性对照——本就无损不得退化
+        let withseq = "\u{feff}1\n00:00:01,000 --> 00:00:02,000\nhello\n";
+        assert_eq!(parse_srt(withseq).unwrap().len(), 1);
     }
 
     #[test]

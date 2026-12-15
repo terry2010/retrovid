@@ -4,7 +4,7 @@
 
 ```bash
 cargo build --all-targets        # 编译（应零警告）
-cargo test --all-targets         # 全套测试（当前 355+）
+cargo test --all-targets         # 全套测试（当前 520+）
 cargo test --test e2e            # 真实ffmpeg端到端（合成片源→转换→像素反验）
 cargo llvm-cov --all-features --workspace --summary-only   # 覆盖率
 bash scripts/package_macos.sh    # macOS .app+.dmg 打包
@@ -173,6 +173,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **观看门控（v0.9.15 用户裁决，推翻 v0.9.2"转码一旦开始不杀"铁律）**：用户原话"硬盘空间宝贵，不要偷偷占用，实时转码就够用了。用户想转换的话，让他去主界面转换"。规则：**观看才转，不看就停**——无观看活动的转码 SIGSTOP 挂起（零 CPU 零写盘进度不丢），挂起永不自动恢复，唯一唤醒通道是被再次观看（touch 即醒）；app 退出 kill_all 兜底。**严禁恢复任何形式的"空闲资产建设/睡前挂机转完"设计**——完整转换是主界面转换队列的职责，串流链不做
 - **demo/试转产物跳过 dedupe 直接覆盖**——试转是一次性预览非资产，同片重试增殖 _1/_2/_3 编号副本是纯磁盘浪费（实证 Avatar 试转 3 份 3.4MB 副本）；完整转换保留 dedupe 防误覆盖用户资产。字体名等用户可编辑样式字段必须 sanitize（逗号/换行破坏 ASS Style 行与 force_style 串的逗号分隔结构）
 - **remux/直发门必须判 pix_fmt 而非 codec 名**——hi10p（10-bit，动漫圈常见）codec_name 同样报 "h264" 但 3DS 硬解/浏览器软解全灭；实证链：yuv420p10le 合成片 ffprobe 报 codec=h264+profile="High 10"。门规：仅放行 yuv420p/yuvj420p，空值保守拒（转码链解码重编码 8-bit 是正确兜底）
+- **fps 封顶是设备解码生死线不是画质调优（2026-12-16 审计实证修复）**——宏块率（mbw×mbh×fps）超设备实证顶=032-2902 解码死亡（v0.9.4：38448 死/≤18750 活）。`DeviceProfile.max_mb_rate/fps_cap_stereo/fps_cap_flat` 三字段承载：xcode_args 条件 `-r` 封顶（**仅源超顶时启用**——`-r` 强制 CFR，低帧率源上拉=复制帧画质净损）；direct_play/remux 门控同判据（比特流原样投递无重编码兜底更紧要）。封顶值对齐转换侧预设同几何裁决（3ds-sbs=24/3ds-2d=30）——改任一侧必须双侧同步。fps 未知（probe=0）放行=漏报优于误杀
 - **跨世代拼接清单无 PTS 不连续问题——copyts 已根治**（v1.0.1 审计实证复核）：裸 `-ss` 的确重置 PTS 到 133500 原点（无 copyts 探针实测），但生产链 `-copyts` 保留输入时间戳——`-ss 12` 世代首片 PTS=1206000≈13.4s 与时间轴连续。审计教训：**验证转码行为必须用生产同款参数**——简化探针测量的是生产从不使用的配置。无需也不应加 EXT-X-DISCONTINUITY
 - **HLS 分片必须 `independent_segments+temp_file` 原子写**——v1.0.1 审计实证：无 temp_file 时写入中半成品对客户端可见，挂起等待循环的完成判据是 existence=文件创建即"就绪"，seek 前沿交汇处必发截断 TS（ffmpeg 官方文档为此发明 temp_file）。实证细节：ffmpeg 内存缓冲+毫秒 flush 下 `.tmp` 可全程不可见而保护依然有效——回归锁断言尺寸稳定+188 对齐不变量而非 .tmp 存在性。另：**`in-progress.flag` 心跳由 monitor 线程 30s 节流刷新**（v1.0.1 前注释声称存在实际从未实现——长转码>120s 无心跳=他实例误判孤儿双 ffmpeg 互踩；测试设计教训：Apple Silicon 转码 testsrc ~46x 实时，"片长不可能转完"的假设必须用 SIGSTOP 冻结转码才能确定性成立）
 - **merged_playlist 的 MEDIA-SEQUENCE 必须重写为首条目序号**——照抄当前世代头=续转场景序号声明与实际错位（RFC8216 违规，v1.0.1 审计实证修复，回归锁 `merged_playlist_sequence_matches_first_segment`）

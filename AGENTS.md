@@ -151,6 +151,8 @@ open target/release/RetroVid.app # 实机验证打包品
 
 ## 发布检查单
 
+- [ ] **发版确认闸（硬性，v1.0.6 起用户裁决）**：一切准备就绪后（门禁全绿、版本号 bump、release notes 写好），必须先把**发布版本号+三语公告全文**呈给用户过目，**用户明确确认无误后才允许 commit release/打 tag/推送**。不得擅自发版
+- [ ] release notes 固定两段式结构（v1.0.6 起用户裁决）：①升级公告（三语，包在 `<!-- announcement:xx:start/end -->` 标记内——publish 机械提取进接口 notes_i18n，弹窗按 UI 语言显示）②安装指南（三语启动方法，不进弹窗）。机械门禁 `tests/release_notes_structure.rs` 在 macOS CI 测试阶段执法，缺标记=发版失败
 - [ ] release notes 含三语启动说明（mac/win 无证书启动方法）——按 v0.9.19 格式
 - [ ] **发版前必须本地 `bash scripts/package_macos.sh` 编译 macOS 最新版一次**（用户硬性规则 v1.0.1 起——CI 接管后本地验证不能省，tag 推送前跑通才算过闸）。**必须在主仓工作树跑**——产物落在 `target/release/`（用户实机验证的唯一入口），worktree/旁路构建不算数（v1.0.2 实证：worktree 构建后主仓 release 目录仍是旧版被用户抓包）
 - [ ] `cargo test --all-targets` 全绿

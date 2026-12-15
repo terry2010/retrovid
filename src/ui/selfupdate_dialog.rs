@@ -56,9 +56,20 @@ pub fn ui(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.label(egui::RichText::new(trf(lang, "A new version of RetroVid is available: {}", &[&info.latest])).size(metrics::FONT_HEADING));
                     ui.add_space(metrics::SPACE_XS);
                     dim_text(ui, trf(lang, "Current version: {}", &[&env!("CARGO_PKG_VERSION").to_string()]));
-                    if let Some(notes) = &info.notes && !notes.is_empty() {
+                    // 升级公告（v1.0.6）——按 UI 语言选段；滚动区限高防长公告撑爆弹窗
+                    if let Some(body) = crate::updatecheck::pick_announcement(&info, lang.code()) {
                         ui.add_space(metrics::SPACE_XS);
-                        dim_text(ui, notes);
+                        egui::Frame::default()
+                            .inner_margin(egui::Margin::same(6))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .max_height(140.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.set_max_width(360.0);
+                                        ui.label(&body);
+                                    });
+                            });
                     }
                     ui.add_space(metrics::SPACE_SM);
                     ui.horizontal(|ui| {

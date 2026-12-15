@@ -417,6 +417,7 @@ mod tests {
             url: url.map(|s| s.to_string()),
             notes: None,
             assets: assets.into_iter().map(|(n, h)| (n.to_string(), h.to_string())).collect(),
+            notes_i18n: Vec::new(),
         }
     }
 

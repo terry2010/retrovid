@@ -47,6 +47,7 @@ fn info_for(port: u16, latest: &str, asset: &str, hash: &str) -> UpdateInfo {
         url: Some(format!("http://127.0.0.1:{port}/releases/tag/v{latest}")),
         notes: None,
         assets: vec![(asset.to_string(), hash.to_string())],
+        notes_i18n: Vec::new(),
     }
 }
 

@@ -29,6 +29,9 @@ pub struct UpdateInfo {
     /// 发布资产 sha256 校验表（文件名→hex）——自升级下载完整性核验用。
     /// 服务端 hijack 防线同 url：HTTPS+验签端点供给，哈希不符即拒装
     pub assets: Vec<(String, String)>,
+    /// 三语升级公告（lang→markdown，v1.0.6+）——弹窗按 UI 语言选段显示。
+    /// 缺省/为空时回退 legacy `notes` 单字符串（en 兜底语义）
+    pub notes_i18n: Vec<(String, String)>,
 }
 
 /// 宽松 semver 比较：x[.y[.z]][-prerelease]——预发版 < 同号正式版。
@@ -132,8 +135,10 @@ fn sanitize(v: &serde_json::Value) -> Option<UpdateInfo> {
     let url = v.get("url").and_then(|u| u.as_str())
         .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
         .map(|s| s.to_string());
+    // notes 上限对齐服务端 PublishIn max_length=4000——v1.0.6 起承载
+    // 三语分段升级公告（[[en]]/[[zh]]/[[ja]] 打包格式，见 localized_notes）
     let notes = v.get("notes").and_then(|n| n.as_str())
-        .map(|s| s.chars().take(200).collect());
+        .map(|s| s.chars().take(4000).collect());
     // 资产表逐条消毒：文件名禁路径分隔符/穿越（拼进下载 URL 用），
     // 哈希必须 64 位小写 hex；非法条目单条丢弃不毒化整体（无 assets=空表=无自升级）
     let mut assets = Vec::new();
@@ -148,7 +153,30 @@ fn sanitize(v: &serde_json::Value) -> Option<UpdateInfo> {
             }
         }
     }
-    Some(UpdateInfo { latest: latest.to_string(), url, notes, assets })
+    // 三语公告逐条消毒：lang key=小写 2 字母码，正文单条限 1600（服务端同口径 clamp）
+    let mut notes_i18n = Vec::new();
+    if let Some(obj) = v.get("notes_i18n").and_then(|a| a.as_object()) {
+        for (lang, body) in obj.iter().take(8) {
+            let Some(body) = body.as_str() else { continue };
+            let lang_ok = lang.len() == 2 && lang.chars().all(|c| c.is_ascii_lowercase());
+            if lang_ok && !body.is_empty() {
+                notes_i18n.push((lang.clone(), body.chars().take(1600).collect()));
+            }
+        }
+    }
+    Some(UpdateInfo { latest: latest.to_string(), url, notes, assets, notes_i18n })
+}
+
+/// 升级公告语言选取——优先 UI 语言，回退 en，回退任一可用段，最终回退
+/// legacy notes 单串（旧 publish 兼容）。全空=None（UI 不渲染公告区）
+pub fn pick_announcement(info: &UpdateInfo, lang: &str) -> Option<String> {
+    let pick = |want: &str| info.notes_i18n.iter().find(|(l, _)| l == want).map(|(_, b)| b);
+    pick(lang)
+        .or_else(|| pick("en"))
+        .or_else(|| info.notes_i18n.first().map(|(_, b)| b))
+        .filter(|b| !b.is_empty())
+        .cloned()
+        .or_else(|| info.notes.as_ref().filter(|n| !n.is_empty()).cloned())
 }
 
 /// 打一次端点——任何失败/异常 → None（调用方按无新版处理，用户裁决语义）
@@ -262,6 +290,53 @@ mod tests {
         assert_eq!(good.latest, "1.0.1");
         assert_eq!(good.url.as_deref(), Some("https://github.com/x"));
         assert!(good.assets.is_empty());
+    }
+
+    #[test]
+    fn sanitize_notes_i18n_entrywise() {
+        let info = sanitize(&serde_json::json!({
+            "latest": "1.0.6",
+            "notes_i18n": {
+                "en": "- bug fixes",
+                "zh": "- 修复",
+                "ja": "- 修正",
+                "EN": "uppercase-key-dropped",   // 非小写→丢
+                "english": "long-key-dropped",   // 非 2 字母→丢
+                "x1": "digit-dropped",           // 非纯字母→丢
+                "fr": "",                        // 空正文→丢
+                "de": 42                         // 非字符串→丢
+            }
+        })).unwrap();
+        assert_eq!(info.notes_i18n.len(), 3, "非法条目单条丢弃: {:?}", info.notes_i18n);
+        assert!(info.notes_i18n.iter().any(|(l, b)| l == "zh" && b == "- 修复"));
+        // 无 notes_i18n 字段——空表不炸（旧 publish 兼容）
+        let legacy = sanitize(&serde_json::json!({"latest": "1.0.6", "notes": "plain"})).unwrap();
+        assert!(legacy.notes_i18n.is_empty());
+        assert_eq!(legacy.notes.as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn pick_announcement_language_ladder() {
+        let mut info = sanitize(&serde_json::json!({
+            "latest": "1.0.6",
+            "notes": "legacy fallback",
+            "notes_i18n": {"en": "- english", "zh": "- 中文", "ja": "- 日本語"}
+        })).unwrap();
+        assert_eq!(pick_announcement(&info, "zh").as_deref(), Some("- 中文"), "命中 UI 语言");
+        assert_eq!(pick_announcement(&info, "ja").as_deref(), Some("- 日本語"));
+        assert_eq!(pick_announcement(&info, "en").as_deref(), Some("- english"));
+        // 未知语言回退 en
+        assert_eq!(pick_announcement(&info, "fr").as_deref(), Some("- english"), "未知语言落 en");
+        // en 缺失回退任一可用段
+        info.notes_i18n.retain(|(l, _)| l != "en");
+        let got = pick_announcement(&info, "fr").unwrap();
+        assert!(got == "- 中文" || got == "- 日本語", "en 缺失落首段: {got}");
+        // 全空回退 legacy notes 单串
+        info.notes_i18n.clear();
+        assert_eq!(pick_announcement(&info, "zh").as_deref(), Some("legacy fallback"), "legacy 兜底");
+        // 全空 None
+        info.notes = None;
+        assert!(pick_announcement(&info, "zh").is_none());
     }
 
     #[test]

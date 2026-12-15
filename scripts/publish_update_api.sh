@@ -29,13 +29,33 @@ print(json.dumps(out))
 PYEOF
 )
 
-payload=$(python3 - "$VERSION" "$TAG" "$assets_json" << 'PYEOF'
+# 升级公告提取——结构化三语进 notes_i18n（契约门禁=tests/release_notes_structure.rs
+# 在 macOS CI 测试阶段先行执法；此处失败仅降级不阻塞发布，与 API 宕机同哲学）
+# legacy `notes` 字段=en 段——1.0.5 及更早客户端只读单字符串的兼容兜底
+notes_i18n_json="{}"
+notes_legacy=""
+notes_file="release-notes/v${VERSION}.md"
+if [ -f "$notes_file" ]; then
+  if notes_i18n_json=$(python3 scripts/extract_announcement.py --json "$notes_file" 2>/tmp/retrovid-ann-err.txt); then
+    notes_legacy=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("en",""))' "$notes_i18n_json")
+    echo "==> 升级公告已提取（三语结构化 $(printf '%s' "$notes_i18n_json" | wc -c | tr -d ' ') 字节）"
+  else
+    echo "::warning::公告提取失败——$(cat /tmp/retrovid-ann-err.txt)（按无公告发布，不阻塞）"
+    notes_i18n_json="{}"
+  fi
+else
+  echo "::warning::$notes_file 不存在——按无公告发布（不阻塞）"
+fi
+
+payload=$(python3 - "$VERSION" "$TAG" "$assets_json" "$notes_legacy" "$notes_i18n_json" << 'PYEOF'
 import json, sys
-version, tag, assets = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+version, tag = sys.argv[1], sys.argv[2]
+assets, notes, notes_i18n = json.loads(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])
 print(json.dumps({
     "version": version,
     "url": f"https://github.com/terry2010/retrovid/releases/tag/{tag}",
-    "notes": "",
+    "notes": notes,
+    "notes_i18n": notes_i18n,
     "assets": assets,
 }))
 PYEOF

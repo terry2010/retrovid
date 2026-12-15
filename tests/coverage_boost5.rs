@@ -134,6 +134,7 @@ fn topbar_never_shows_update_entry() {
         url: Some("https://github.com/x".into()),
         notes: None,
         assets: Vec::new(),
+        notes_i18n: Vec::new(),
     }));
     harness.run_steps(2);
     assert!(harness.query_all_by_label_contains(&arrow).next().is_none(),

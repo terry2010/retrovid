@@ -10,6 +10,7 @@ fn info(latest: &str) -> UpdateInfo {
         url: Some("https://github.com/x/releases/tag/v9".into()),
         notes: None,
         assets: vec![("RetroVid-9.9.9-macos.dmg".into(), "a".repeat(64))],
+        notes_i18n: Vec::new(),
     }
 }
 
@@ -176,6 +177,7 @@ fn prompt_state(latest: &str, assets: Vec<(String, String)>) -> AppState {
         url: Some("https://github.com/x/releases/tag/v9".into()),
         notes: None,
         assets,
+        notes_i18n: Vec::new(),
     }));
     app.selfupdate_open = true;
     app.selfupdate_stage = Some(SelfUpdateStage::Prompt);
@@ -253,6 +255,55 @@ fn downloading_renders_progress_text() {
     harness.run_steps(2);
     assert!(harness.query_all_by_label_contains("Downloading update").next().is_some(), "进度文案");
     assert!(harness.query_all_by_label_contains("Cancel").next().is_some(), "取消逃生门");
+}
+
+#[test]
+fn prompt_renders_announcement_in_ui_language() {
+    // v1.0.6 升级公告——notes_i18n 按 UI 语言选段渲染进弹窗
+    let mut app = prompt_state("9.9.9", Vec::new());
+    if let retrovid::app::UpdateState::Done(Some(info)) = &mut app.update_state {
+        info.notes_i18n = vec![
+            ("en".into(), "- english announcement line".into()),
+            ("zh".into(), "- 中文公告行".into()),
+        ];
+    }
+    let mut harness = dlg_harness!(app);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("english announcement line").next().is_some(),
+            "en UI 应显示 en 段公告");
+    assert!(harness.query_all_by_label_contains("中文公告行").next().is_none(),
+            "en UI 不应混显 zh 段");
+}
+
+#[test]
+fn prompt_zh_ui_renders_zh_announcement() {
+    retrovid::test_support::isolate_config();
+    let mut app = prompt_state("9.9.9", Vec::new());
+    app.settings.language = "zh".into();
+    if let retrovid::app::UpdateState::Done(Some(info)) = &mut app.update_state {
+        info.notes_i18n = vec![
+            ("en".into(), "- english announcement line".into()),
+            ("zh".into(), "- 中文公告行".into()),
+        ];
+    }
+    let mut harness = dlg_harness!(app);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("中文公告行").next().is_some(),
+            "zh UI 应显示 zh 段公告");
+    assert!(harness.query_all_by_label_contains("english announcement").next().is_none());
+}
+
+#[test]
+fn prompt_legacy_notes_fallback_renders() {
+    // 旧 publish 兼容——无 notes_i18n 时 legacy notes 单串仍显示（1.0.5 元数据实况）
+    let mut app = prompt_state("9.9.9", Vec::new());
+    if let retrovid::app::UpdateState::Done(Some(info)) = &mut app.update_state {
+        info.notes = Some("legacy plain notes".into());
+    }
+    let mut harness = dlg_harness!(app);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("legacy plain notes").next().is_some(),
+            "legacy notes 应兜底显示");
 }
 
 #[test]

@@ -139,6 +139,39 @@ pub fn is_translocated(bundle: &Path) -> bool {
     bundle.to_string_lossy().contains("AppTranslocation")
 }
 
+/// exe 是否位于 temp 目录树内——纯路径逻辑核（跨平台可测）。
+/// canonicalize 双端对齐（windows 8.3 短名/符号链接归一），失败退化原值
+pub fn is_within_temp(exe: &Path, temp: &Path) -> bool {
+    let cexe = std::fs::canonicalize(exe);
+    let ctemp = std::fs::canonicalize(temp);
+    match (cexe, ctemp) {
+        (Ok(e), Ok(t)) => e.starts_with(t),
+        // 任一失败退化**双原值**——混用 canon/raw 在 macOS 必假阴性：
+        // temp_dir 是 /var/folders 但 canonicalize 解符号链接成 /private/var，
+        // 一边归一一边原值=前缀永不匹配（测试实证）
+        _ => exe.starts_with(temp),
+    }
+}
+
+/// 当前进程是否"压缩包直跑"（v1.0.7 windows 用户实证场景：WinRAR/7z/资源管理器
+/// 从 zip 直接双击 exe——解压到 %TEMP%\Rar$EX*/7z* 等临时目录，关闭压缩软件即被
+/// 清理，ffmpeg 侧车文件甚至运行中途蒸发）。此副本**升级无意义**——换掉的
+/// 是会消失的临时文件。仅 windows 有实义；mac 的等价问题是 translocation
+/// （另走 is_translocated 拒绝门），其他平台恒 false。
+/// windows 实装：exe 位于 %TEMP% 树内即压缩包直跑
+#[cfg(windows)]
+pub fn running_from_temp_archive() -> bool {
+    std::env::current_exe()
+        .map(|exe| is_within_temp(&exe, &std::env::temp_dir()))
+        .unwrap_or(false)
+}
+
+/// 非 windows 恒 false（mac 的等价问题走 is_translocated 拒绝门）
+#[cfg(not(windows))]
+pub fn running_from_temp_archive() -> bool {
+    false
+}
+
 /// shell 单引号引用——`'` → `'\''`（路径含空格/引号是 macOS 常态）
 pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -451,6 +484,26 @@ mod tests {
         assert!(download_url("http://localhost.evil.com/releases/tag/v9", "a.dmg").is_none());
         assert!(download_url("http://127.0.0.1.evil.com/releases/tag/v9", "a.dmg").is_none());
         assert!(download_url("http://localhostevil/releases/tag/v9", "a.dmg").is_none());
+    }
+
+    #[test]
+    fn is_within_temp_logic() {
+        // 纯逻辑核：exe 在 temp 树内=真；树外=假；canonicalize 归一
+        let base = std::env::temp_dir().join(format!("rvtemptest{}", std::process::id()));
+        let inner = base.join("Rar$EX123");
+        std::fs::create_dir_all(&inner).unwrap();
+        let exe_in = inner.join("retrovid.exe");
+        std::fs::write(&exe_in, b"x").unwrap();
+        assert!(is_within_temp(&exe_in, &base), "树内应真");
+        let outside = std::env::temp_dir().join("rvtemptest-other-x");
+        std::fs::write(&outside, b"x").unwrap();
+        assert!(!is_within_temp(&outside, &base), "同父不同树应假");
+        assert!(!is_within_temp(&base, &exe_in), "反向应假");
+        // 不存在路径不 panic（canonicalize 失败退化原值比较）
+        let ghost = base.join("Rar$EX999").join("gone.exe");
+        assert!(is_within_temp(&ghost, &base), "幽灵路径按原值仍判树内");
+        std::fs::remove_dir_all(&base).ok();
+        std::fs::remove_file(&outside).ok();
     }
 
     #[test]

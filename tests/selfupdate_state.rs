@@ -316,3 +316,28 @@ fn zh_locale_renders_chinese() {
     assert!(harness.query_all_by_label_contains("稍后").next().is_some(), "中文按钮应渲染");
     assert!(harness.query_all_by_label_contains("跳过此版本").next().is_some());
 }
+
+#[test]
+fn prompt_archive_warning_renders_when_seeded() {
+    // v1.0.7 windows 压缩包直跑警示——播种字段后弹窗必须显示警示文案
+    let mut app = prompt_state("9.9.9", Vec::new());
+    app.update_archive_warning = true;
+    let mut harness = dlg_harness!(app);
+    harness.run_steps(2);
+    assert!(
+        harness.query_all_by_label_contains("running straight from the zip archive").next().is_some(),
+        "播种后应渲染压缩包直跑警示"
+    );
+}
+
+#[test]
+fn prompt_archive_warning_absent_by_default() {
+    // 阴性对照：默认（非压缩包运行/非 windows）不渲染——防警示变常驻噪音
+    let app = prompt_state("9.9.9", Vec::new());
+    let mut harness = dlg_harness!(app);
+    harness.run_steps(2);
+    assert!(
+        harness.query_all_by_label_contains("running straight from the zip archive").next().is_none(),
+        "默认不应出现压缩包警示"
+    );
+}

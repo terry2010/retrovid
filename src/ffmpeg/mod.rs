@@ -2,6 +2,7 @@ pub mod command;
 pub mod probe;
 pub mod progress;
 
+use crate::procx::HideConsole;
 use anyhow::{anyhow, Context};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,6 +21,7 @@ pub struct FFmpegBins {
 pub fn detect_libass(ffmpeg: &std::path::Path) -> bool {
     std::process::Command::new(ffmpeg)
         .args(["-hide_banner", "-filters"])
+        .hide_console()
         .output()
         .map(|o| {
             let text = String::from_utf8_lossy(&o.stdout);
@@ -194,6 +196,7 @@ pub fn run_capture_timeout<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &[S],
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .hide_console()
         .spawn()
         .with_context(|| format!("无法执行: {}", bin.display()))?;
     // pipe 排空线程——不排则缓冲满即子进程阻塞，轮询永不见退出=假超时

@@ -125,7 +125,10 @@ fn floating_window(
         egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size(default_size)
-            .with_min_inner_size([420.0, 320.0]),
+            .with_min_inner_size([420.0, 320.0])
+            // windows/linux 默认不钳——高视频估算窗高可物理溢出显示器（v1.0.7 用户实证：
+            // 竖屏视频→窗底出屏→按钮永不可达）。OS 级钳制是兜底，逻辑钳制见 fit_window_size
+            .with_clamp_size_to_monitor_size(true),
         |ui, _class| {
             let vctx = ui.ctx().clone();
             if vctx.input(|i| i.viewport().close_requested()) {

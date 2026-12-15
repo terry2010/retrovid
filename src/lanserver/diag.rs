@@ -5,6 +5,7 @@
 //! 本地无法验证，搜索无人解决——让 3DS 自己回答：
 //! /diag 页跑仪器化实验，结果 XHR 回传服务器+屏幕显示（用户截图）
 
+use crate::procx::HideConsole;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -39,6 +40,7 @@ pub fn ensure_assets(ffmpeg: &Path) -> Option<DiagAssets> {
                 "-c:a", "aac", "-movflags", "+faststart",
                 mp4.to_str()?,
             ])
+            .hide_console()
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);
@@ -56,6 +58,7 @@ pub fn ensure_assets(ffmpeg: &Path) -> Option<DiagAssets> {
                 "-hls_segment_filename", dir.join("hls").join("seg%03d.ts").to_str()?,
                 hls_pl.to_str()?,
             ])
+            .hide_console()
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false);

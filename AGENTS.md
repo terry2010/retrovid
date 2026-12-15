@@ -83,6 +83,9 @@ open target/release/RetroVid.app # 实机验证打包品
 3. **crt-static 必须开**——msvc 默认动态链接 VCRUNTIME140.dll（非 Windows 原生组件），缺 redist 的机器进程在 main 前就死。`RUSTFLAGS="-C target-feature=+crt-static"` 消灭整类失败。
 4. **exe 图标要 embed-resource**——`with_icon` 只管运行时窗口；资源管理器/任务栏的 exe 文件图标靠 PE 资源嵌入（build.rs + .rc + 多尺寸 ico）。
 5. **CI 冒烟门禁**：windows job 的 8 秒 GUI 存活探针——确定性启动崩溃在出仓前爆炸而非发货后。PE 静态解剖（python 解析 machine/subsystem/DLL 导入/资源节）可以不用 Windows 机器验证 exe 正确性。
+6. **控制台黑窗根因与纪律（v1.0.7 用户实证）**：`windows_subsystem=windows` 只保证 exe 自身无控制台——**spawn 控制台子系统子进程（ffmpeg.exe/ffprobe.exe 全是）不带 CREATE_NO_WINDOW 时 Windows 会为子进程分配可见黑窗**：启动探测=闪窗、转码/预览/串流=黑窗常驻。纪律：**一切 spawn 点必须 `.hide_console()`**（`src/procx.rs` 链式扩展，非 windows no-op——禁止平台分支散落）；审计面覆盖 run_capture_timeout/worker/preview/transcode/diag/detect_libass，GUI 型子进程（explorer/open/xdg-open/自身 gpu-probe）豁免但无害
+7. **egui 浮窗 `clamp_size_to_monitor_size` 默认仅 linux=true**——windows/macOS 浮窗可物理溢出显示器（竖屏视频 fit_window_size 估算 1100px > 768 逻辑高笔记本屏，实证"按钮永不可达"：内容=窗高→滚动无行程）。三件套根修：ViewportBuilder 开 OS 钳制 + fit 估算按 `viewport().monitor_size` 逻辑钳 + 操作排钉出 ScrollArea（max_height 预留法，detail.rs 同款）
+8. **路径比较必须双端同归一化**——canonicalize 只成功一侧时混用 canon/raw 在 macOS 必假阴性（temp_dir=/var/folders 但 canon 解符号链接成 /private/var）。is_within_temp 契约：双 canon 比较，任一失败退化**双原值**
 
 ## 用户验证纪律（硬性）
 

@@ -256,6 +256,9 @@ pub struct AppState {
     selfupdate_autoshown: bool,
     /// 安装脚本已 spawn——UI 层下一帧关 app 走正常退出链（ffmpeg 清扫）
     pub pending_relaunch_quit: bool,
+    /// windows 压缩包直跑警告（v1.0.7）——启动时一次性检测，升级弹窗据此
+    /// 加显"此副本无法升级"警示。非 windows 恒 false；harness 可直接播种
+    pub update_archive_warning: bool,
 }
 
 impl Default for AppState {
@@ -359,6 +362,7 @@ impl AppState {
             selfupdate_cancel: None,
             selfupdate_autoshown: false,
             pending_relaunch_quit: false,
+            update_archive_warning: crate::selfupdate::running_from_temp_archive(),
         }
     }
 

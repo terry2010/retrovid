@@ -1,3 +1,4 @@
+use crate::procx::HideConsole;
 use crate::ffmpeg::FFmpegBins;
 use anyhow::Context;
 use std::io::Read;
@@ -102,6 +103,7 @@ impl AudioPipe {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .stdin(Stdio::null())
+            .hide_console()
             .spawn()
             .context("音频预览管道启动失败")?;
 

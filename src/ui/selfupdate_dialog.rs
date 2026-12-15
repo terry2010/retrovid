@@ -71,6 +71,15 @@ pub fn ui(ui: &mut egui::Ui, state: &mut AppState) {
                                     });
                             });
                     }
+                    // windows 压缩包直跑警示（v1.0.7 用户裁决：升级时机精准提示，
+                    // 不做启动打扰）——此副本无法升级，引导解压后升级或直接下新版
+                    if state.update_archive_warning {
+                        ui.add_space(metrics::SPACE_XS);
+                        let warn = egui::RichText::new(t!(lang, "This copy is running straight from the zip archive and cannot be updated — it disappears when closed. Extract RetroVid to a permanent folder first, or download the new version below and extract it before running."))
+                            .size(metrics::FONT_SMALL)
+                            .color(egui::Color32::from_rgb(0xB4, 0x5F, 0x06));
+                        ui.label(warn);
+                    }
                     ui.add_space(metrics::SPACE_SM);
                     ui.horizontal(|ui| {
                         if crate::selfupdate::auto_upgrade_possible(&info) {

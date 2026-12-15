@@ -1,3 +1,4 @@
+use crate::procx::HideConsole;
 use crate::ffmpeg::command::{build_args, ConvertSpec};
 use crate::ffmpeg::probe::{self, ProbeResult};
 use crate::ffmpeg::progress::{calc_eta, calc_progress, ProgressParser};
@@ -244,7 +245,8 @@ impl Converter {
         cmd.args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            .hide_console();
         // burn 滤镜只引用裸文件名（filtergraph 转义无解——见 command.rs），
         // cwd 设为 ASS 所在目录使相对引用生效；输入/输出皆绝对路径不受影响
         if spec.burn_ass_file.is_some()

@@ -159,7 +159,8 @@ impl TestDialogState {
         }
         if self.src_texture.is_some() {
             self.fit_done = true;
-            let size = self.fit_window_size();
+            let mon = ui.ctx().input(|i| i.viewport().monitor_size.map(|v| v.y));
+            let size = self.fit_window_size(mon);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         }
     }
@@ -216,7 +217,12 @@ impl TestDialogState {
         self.maybe_fit_on_open(ui);
 
         let job_for_params = job.clone();
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        // v1.0.7 按钮钉底（windows 实证"怎么滚动都看不到按钮"根修）——
+        // 内容超高时滚动区限高留出操作排高度，按钮永远在窗口底缘可见；
+        // 内容不超限时滚动区自动收缩，布局与历史一致零变化
+        let btn_reserve = 52.0;
+        let scroll_max = (ui.available_height() - btn_reserve).max(160.0);
+        egui::ScrollArea::vertical().max_height(scroll_max).show(ui, |ui| {
             // 标题区——两行结构：行1 文件名+时长+布局切换（右对齐）；行2 参数摘要（弱化）
             ui.horizontal(|ui| {
                 ui.label(crate::ui::theme::semibold(crate::ui::queue_panel::truncate_name(&job_for_params.file_name(), 30), crate::ui::theme::metrics::FONT_BODY));
@@ -232,7 +238,8 @@ impl TestDialogState {
                         };
                         self.layout_manual = true;
                         // #4：布局切换→窗口自适应合适尺寸（不留底部大空白）
-                        let size = self.fit_window_size();
+                        let mon = ui.ctx().input(|i| i.viewport().monitor_size.map(|v| v.y));
+                        let size = self.fit_window_size(mon);
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                     }
                 });
@@ -289,9 +296,12 @@ impl TestDialogState {
                     ui.colored_label(egui::Color32::RED, crate::ui::queue_panel::truncate_name(err, 100));
                 }
 
-            // 底部操作一排：左侧成品操作，最右开始转换（#7）
-            self.show_actions(ui, state);
         });
+
+        // 底部操作一排：左侧成品操作，最右开始转换（#7）——钉在滚动区外，
+        // 任何内容高度/窗口尺寸下都直接可达（v1.0.7 windows 溢出根修）
+        ui.separator();
+        self.show_actions(ui, state);
 
         true
     }
@@ -387,7 +397,18 @@ impl TestDialogState {
     }
 
     /// #4：按布局+视频宽高比估算合适窗口尺寸——切换布局后窗口自动贴合内容
-    fn fit_window_size(&self) -> egui::Vec2 {
+    ///
+    /// v1.0.7 溢出钳制（windows 实证）：竖屏视频 aspect=h/w 可达 1.8+，
+    /// 估算高度轻松突破 1000px——小屏/高分缩放笔记本窗底物理出屏。
+    /// 估算上限按**当前显示器逻辑高度减 110px**（标题栏+任务栏余量）钳制；
+    /// monitor_size 不可得时退回历史常量。溢出部分由滚动区承担——配合
+    /// 底部操作排钉底（ui() 内 max_height 预留），按钮任何情况下可达。
+    /// pub 契约：集成测试直调（tests/ 链无 cfg(test) 的 lib——见 467 行注）
+    pub fn fit_window_size_pub_testonly(&self, monitor_h: Option<f32>) -> egui::Vec2 {
+        self.fit_window_size(monitor_h)
+    }
+
+    fn fit_window_size(&self, monitor_h: Option<f32>) -> egui::Vec2 {
         let src_aspect = self.src_texture.as_ref()
             .map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32)
             .unwrap_or(0.5);
@@ -406,7 +427,8 @@ impl TestDialogState {
                 let avail = w - 40.0;
                 let h = chrome + avail * src_aspect + 30.0
                     + if out_aspect > 0.0 { avail * out_aspect + 60.0 } else { 70.0 };
-                egui::vec2(w, h.clamp(640.0, 1100.0))
+                let cap = monitor_h.map(|m| (m - 110.0).max(560.0)).unwrap_or(1100.0);
+                egui::vec2(w, h.clamp(640.0_f32.min(cap), cap))
             }
             PreviewLayout::Horizontal => {
                 // 左右两列：列宽约一半，视频高度取两者较大
@@ -414,7 +436,8 @@ impl TestDialogState {
                 let col_w = (w - 60.0) / 2.0;
                 let out_h = if out_aspect > 0.0 { col_w * out_aspect + 60.0 } else { 70.0 };
                 let h = chrome + (col_w * src_aspect + 30.0).max(out_h) - 60.0;
-                egui::vec2(w, h.clamp(520.0, 900.0))
+                let cap = monitor_h.map(|m| (m - 110.0).max(560.0)).unwrap_or(900.0);
+                egui::vec2(w, h.clamp(520.0_f32.min(cap), cap))
             }
         }
     }
@@ -893,7 +916,8 @@ impl TestDialogState {
             if ui.add_enabled(done, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(self.lang, "Show output")))).clicked()
                 && let Some(src) = &self.output_file
                     && let Some(parent) = src.parent() {
-                        let _ = std::process::Command::new("open").arg(parent).spawn();
+                        // 跨平台文件管理器（v1.0.7 根修：直写 mac 的 open 在 windows 静默失效）
+                        crate::procx::open_in_file_manager(parent);
                     }
             if ui.add_enabled(done, egui::Button::new(icon_text(icons::RETEST, t!(self.lang, "Re-test")))).clicked() {
                 self.phase = TestPhase::Idle;

@@ -7,6 +7,7 @@
 //! - 关键帧对齐分片（4s）——老解码器在分片边界不花屏的前提
 //! - 闲置过期：无访问 5 分钟且转码未完→杀；完成产物 30 分钟清
 
+use crate::procx::HideConsole;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -285,6 +286,7 @@ fn respawn_locked(sg: &mut Session, start_seq: u32, start_secs: f64, limit_secs:
         .args(&args)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
+        .hide_console()
         .spawn();
     match child {
         Ok(mut c) => {
@@ -692,6 +694,7 @@ impl TranscodeManager {
             .args(&args)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
+            .hide_console()
             .spawn()
             .map_err(|e| format!("ffmpeg spawn: {e}"))?;
 
@@ -869,6 +872,7 @@ impl TranscodeManager {
             .args(&args)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
+            .hide_console()
             .spawn()
             .map_err(|e| format!("remux spawn: {e}"))?;
 

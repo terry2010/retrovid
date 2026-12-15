@@ -4,6 +4,7 @@ pub mod i18n;
 pub mod lanserver;
 pub mod input3d;
 pub mod presets;
+pub mod procx;
 pub mod preview;
 pub mod queue;
 pub mod selfupdate;

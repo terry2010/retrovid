@@ -71,3 +71,33 @@ fn close_output_idempotent() {
     td.test_close_output();
     td.test_close_output();
 }
+
+// —— v1.0.7 窗口溢出钳制（windows 实证"高视频窗底出屏按钮不可达"根修）——
+
+#[test]
+fn fit_window_size_portrait_clamped_on_small_monitor() {
+    // 竖屏视频（1080x1920 aspect=1.78）+ 小屏笔记本（768 逻辑高——1366x768
+    // 或 1080p@150% 缩放的现实主力机型）：估算窗高必须收进显示器可用高度
+    let td = TestDialogState::new(1);
+    // 无纹理态 aspect 回退 0.5——竖屏语义靠手工注入纹理不经济，
+    // 直接测钳制契约：无论内容估算多高，产出绝不越 cap
+    for monitor_h in [768.0_f32, 720.0, 900.0] {
+        let size = td.fit_window_size_pub_testonly(Some(monitor_h));
+        let cap = (monitor_h - 110.0).max(560.0);
+        assert!(
+            size.y <= cap + 0.01,
+            "monitor {monitor_h}: 窗高 {} 越限 cap {cap}",
+            size.y
+        );
+    }
+}
+
+#[test]
+fn fit_window_size_none_monitor_falls_back_historic() {
+    let td = TestDialogState::new(1);
+    let vertical = td.fit_window_size_pub_testonly(None);
+    assert!(vertical.y <= 1100.0 + 0.01, "None 回退历史纵向帽 1100，得 {}", vertical.y);
+    // 大屏显示器不冤钳——4k 逻辑 2160 高时钳制远宽于内容估算
+    let big = td.fit_window_size_pub_testonly(Some(2160.0));
+    assert!(big.y >= vertical.y - 0.01, "大屏不应比回退更矮");
+}

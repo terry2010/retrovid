@@ -1,3 +1,4 @@
+use crate::procx::HideConsole;
 use crate::ffmpeg::FFmpegBins;
 use crate::preview::Frame;
 use anyhow::Context;
@@ -68,6 +69,7 @@ impl VideoPipe {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .stdin(Stdio::null())
+            .hide_console()
             .spawn()
             .context("视频预览管道启动失败")?;
 

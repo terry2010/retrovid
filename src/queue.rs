@@ -6,7 +6,8 @@ use std::path::PathBuf;
 pub enum JobStatus {
     Queued,
     Running,
-    Paused,
+    // Paused 变体 2026-12-16 审计摘除——全库无构造点=队列暂停功能
+    // 不存在的幻影（P5 幻影同类）；恢复需求出现时随真实现一并回来
     Done,
     Failed,
     Cancelled,

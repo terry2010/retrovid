@@ -20,6 +20,11 @@ pub struct Row {
     pub converting_pct: Option<u8>,
 }
 
+/// jumpbar 等 cross-module 渲染路径共用（esc 一元化——2026-12-16 审计）
+pub(crate) fn esc_pub(s: &str) -> String {
+    esc(s)
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -105,6 +110,8 @@ fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
                 format!("<div style=\"padding:10px;margin:6px 0;background:#222;border-radius:8px;color:#777\">{name} — {pct}%</div>")
             };
         }
+    // format! 内联捕获已完整替换——历史上尾随的 .replace("{name}") 是
+    // 双替换腐蚀面（文件名含字面 {name} 时输出翻倍畸形），2026-12-16 审计摘除
     if minimal {
         format!("<div><a href=\"{url}\">{PLAY_TRI} {name}</a> <small>{badge}</small></div>")
     } else {
@@ -115,7 +122,6 @@ fn row_html(r: &Row, _dev: DeviceKind, minimal: bool) -> String {
              <small style=\"color:#688;margin-left:8px\">{badge}</small></a>"
         )
     }
-    .replace("{name}", &name)
 }
 
 /// 播放器页——video 标签+直链双保险
@@ -334,6 +340,19 @@ mod tests {
 
     fn row(id: u64, name: &str) -> Row {
         Row { id, name: name.into(), player_url: format!("/player/{id}"), badge: "HD", converting_pct: None }
+    }
+
+    /// {name} 畸形文件名防腐回归锁（2026-12-16 审计实证）——
+    /// format! 内联捕获已替换 {name}，尾随 .replace 是双替换腐蚀面：
+    /// 文件名含字面 {name} 时输出 xx{name}yy 畸形（死代码非死害）
+    #[test]
+    fn row_html_literal_brace_name_not_doubled() {
+        let html = row_html(&row(1, "x{name}y"), DeviceKind::N3ds, false);
+        assert!(html.contains("x{name}y"), "文件名必须原样呈现: {html}");
+        assert!(!html.contains("xx{name}yy"), "双替换腐蚀: {html}");
+        // 正常名阴性对照——普通文件名不受影响
+        let ok = row_html(&row(2, "normal movie"), DeviceKind::N3ds, false);
+        assert!(ok.contains("normal movie"));
     }
 
     #[test]

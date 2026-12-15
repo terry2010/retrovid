@@ -88,6 +88,8 @@ struct FormatJson {
 #[derive(Deserialize)]
 struct StreamJson {
     #[serde(default)]
+    disposition: Option<DispositionJson>,
+    #[serde(default)]
     index: u32,
     #[serde(default)]
     codec_type: Option<String>,
@@ -111,6 +113,12 @@ struct StreamJson {
     tags: Option<serde_json::Value>,
     #[serde(default)]
     side_data_list: Option<Vec<SideDataJson>>,
+}
+
+#[derive(Deserialize)]
+struct DispositionJson {
+    #[serde(default)]
+    attached_pic: u32,
 }
 
 #[derive(Deserialize)]
@@ -154,9 +162,14 @@ pub fn parse_probe_json(json: &str) -> anyhow::Result<ProbeResult> {
         match stream.codec_type.as_deref() {
             Some("video") => {
                 saw_video = true;
-                // 跳过封面图等 attached_pic（mjpeg 单帧流）
-                let is_attached = tag_string(&stream.tags, "comment")
-                    .is_some_and(|c| c.contains("cover"))
+                // 跳过封面图等 attached_pic——disposition.attached_pic 是唯一
+                // 权威信号（2026-12-16 实证：真实 mkv 封面 fps=90000/1 非 0/0，
+                // 旧 mjpeg+0/0 启发式对真文件完全失效）；启发式降级为兜底
+                let by_disposition = stream.disposition.as_ref()
+                    .map(|d| d.attached_pic != 0).unwrap_or(false);
+                let is_attached = by_disposition
+                    || tag_string(&stream.tags, "comment")
+                        .is_some_and(|c| c.contains("cover"))
                     || stream.r_frame_rate.as_deref() == Some("0/0")
                         && stream.codec_name.as_deref() == Some("mjpeg");
                 if result.width == 0 && !is_attached {
@@ -305,6 +318,37 @@ mod tests {
         assert!(!r.subtitle_streams[0].is_image);
         assert!(r.subtitle_streams[1].is_image); // PGS
         assert_eq!(r.stereo_mode.as_deref(), Some("side by side"));
+    }
+
+    /// attached_pic 权威识别回归锁（2026-12-16 审计实证根修）——
+    /// 真实 ffprobe 输出实证：mkv 封面 fps=90000/1 而非旧启发式假设的 0/0，
+    /// 唯一可靠信号是 disposition.attached_pic=1。封面前置 mkv（真实存在）
+    /// 若漏检=封面被当正片探测：几何/编解码/remux 判定全错
+    #[test]
+    fn attached_pic_cover_never_hijacks_main_video() {
+        // 封面前置危险形态——真实 ffprobe json 骨架重排（disposition 全字段
+        // 删减保留关键位，其余字段 ffprobe 缺省语义不变）
+        let cover_first = r##"{
+            "streams": [
+                {
+                    "index": 0, "codec_name": "mjpeg", "codec_type": "video",
+                    "pix_fmt": "yuvj420p", "width": 100, "height": 100,
+                    "r_frame_rate": "90000/1",
+                    "disposition": {"attached_pic": 1}
+                },
+                {
+                    "index": 1, "codec_name": "h264", "codec_type": "video",
+                    "pix_fmt": "yuv420p", "width": 1920, "height": 1080,
+                    "r_frame_rate": "24/1",
+                    "disposition": {"attached_pic": 0}
+                }
+            ],
+            "format": {"duration": "120.0", "format_name": "matroska,webm"}
+        }"##;
+        let r = parse_probe_json(cover_first).unwrap();
+        assert_eq!(r.width, 1920, "正片宽度必须胜出一—封面 100px 劫持=几何全错");
+        assert_eq!(r.height, 1080);
+        assert_eq!(r.video_codec, "h264", "mjpeg 封面不得篡位 codec");
     }
 
     #[test]

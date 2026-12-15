@@ -101,7 +101,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                             let (icon, color) = match job.status {
                                 JobStatus::Queued => (icons::HOURGLASS, colors::text_dim()),
                                 JobStatus::Running => (icons::TIMER, colors::accent()),
-                                JobStatus::Paused => (icons::PAUSE, colors::warning()),
                                 JobStatus::Done => (icons::DONE, colors::success()),
                                 JobStatus::Failed => (icons::FAILED, colors::danger()),
                                 JobStatus::Cancelled => (icons::CANCELLED, colors::text_faint()),

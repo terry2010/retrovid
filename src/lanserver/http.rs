@@ -355,9 +355,11 @@ async fn jumpbar(State(shared): State<Arc<Shared>>, Path((id, dev)): Path<(u64, 
         for (label, secs) in &jumps {
             // 纯 JS 定点跳（v0.9.6）——窗内直接 currentTime 秒跳（diag 实证能力），
             // 窗外 reload 扩窗后落点——不再整页重载（v0.9.1 手术链接形态退役）
+            // label 当前是纯数字时间戳不可注入，但仍过 esc——与 pages.rs
+            // jump_inner 同数据双渲染路径的转义卫生一元化（2026-12-16 审计）
             html.push_str(&format!(
                 "<a style=\"color:#8cf;text-decoration:none;padding:4px 6px\" href=\"#\" onclick=\"jumpTo({secs});return false\">{}</a> ",
-                label
+                super::pages::esc_pub(label)
             ));
         }
     }

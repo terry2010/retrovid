@@ -70,7 +70,7 @@ fn dismiss_during_download_cancels_inflight() {
     let mut app = state_with_update("9.9.9");
     // 模拟在途下载态（worker 通道不可得于单测——直接播种 stage 验证 dismiss 语义）
     app.selfupdate_open = true;
-    app.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded: 100, total: 1000 });
+    app.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded: 100, total: 1000, bps: 0.0, elapsed_secs: 0.0 });
     app.dismiss_selfupdate();
     assert!(!app.selfupdate_open, "关窗即关");
     // Prompt/Failed 态关闭应弃置 stage——重开回 Prompt（防止僵尸失败态滞留）
@@ -250,7 +250,7 @@ fn downloading_renders_progress_text() {
     app.settings.update_skip_version = String::new(); // 并行磁盘污染隔离
     app.update_state = UpdateState::Done(Some(info("9.9.9")));
     app.selfupdate_open = true;
-    app.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded: 44_000_000, total: 88_000_000 });
+    app.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded: 44_000_000, total: 88_000_000, bps: 5_000_000.0, elapsed_secs: 8.8 });
     let mut harness = dlg_harness!(app);
     harness.run_steps(2);
     assert!(harness.query_all_by_label_contains("Downloading update").next().is_some(), "进度文案");
@@ -340,4 +340,45 @@ fn prompt_archive_warning_absent_by_default() {
         harness.query_all_by_label_contains("running straight from the zip archive").next().is_none(),
         "默认不应出现压缩包警示"
     );
+}
+
+#[test]
+fn downloading_renders_speed_and_eta() {
+    // v1.0.9 速度/ETA——高速（5MB/s）下载中应渲染速度行+ETA，无慢速提示
+    let mut app = prompt_state("9.9.9", Vec::new());
+    app.selfupdate_stage = Some(SelfUpdateStage::Downloading {
+        downloaded: 44_000_000, total: 88_000_000, bps: 5.0 * 1_048_576.0, elapsed_secs: 8.8,
+    });
+    let mut harness = dlg_harness!(app);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("MB/s").next().is_some(), "应渲染速度");
+    assert!(harness.query_all_by_label_contains("left").next().is_some(), "应渲染 ETA");
+    assert!(harness.query_all_by_label_contains("Too slow").next().is_none(),
+            "高速不应出现慢速提示");
+}
+
+#[test]
+fn downloading_slow_shows_browser_hint() {
+    // 慢速（0.5MB/s 持续 20s）——提示文案+浏览器下载按钮出现（用户裁决的逃生通道）
+    let mut app = prompt_state("9.9.9", Vec::new());
+    app.selfupdate_stage = Some(SelfUpdateStage::Downloading {
+        downloaded: 10_000_000, total: 88_000_000, bps: 0.5 * 1_048_576.0, elapsed_secs: 20.0,
+    });
+    let mut harness = dlg_harness!(app);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("Too slow").next().is_some(),
+            "持续慢速必须出现提示");
+}
+
+#[test]
+fn downloading_slow_grace_period_no_hint() {
+    // 宽限期阴性对照：低速但 elapsed<5s（启动爬坡）——提示必须不出，防误报
+    let mut app = prompt_state("9.9.9", Vec::new());
+    app.selfupdate_stage = Some(SelfUpdateStage::Downloading {
+        downloaded: 500_000, total: 88_000_000, bps: 0.3 * 1_048_576.0, elapsed_secs: 2.0,
+    });
+    let mut harness = dlg_harness!(app);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("Too slow").next().is_none(),
+            "宽限期内不应出现慢速提示");
 }

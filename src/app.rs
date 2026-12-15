@@ -193,7 +193,9 @@ pub enum SelfUpdateStage {
     /// 问询中——"发现新版本 X，是否升级"等待裁决
     Prompt,
     /// 下载中——进度驱动进度条
-    Downloading { downloaded: u64, total: u64 },
+    /// bps/elapsed_secs 由 app 层状态机预计算（纯事实——UI 零逻辑直渲染，
+    /// harness 可确定性播种）；bps 是全程平均速率，抗瞬时抖动
+    Downloading { downloaded: u64, total: u64, bps: f64, elapsed_secs: f64 },
     /// 核验/挂载/预检中——worker 内联阶段，UI 转圈（通常 <1s）
     Preparing,
     /// 失败——错误+手动下载兜底
@@ -259,6 +261,8 @@ pub struct AppState {
     /// windows 压缩包直跑警告（v1.0.7）——启动时一次性检测，升级弹窗据此
     /// 加显"此副本无法升级"警示。非 windows 恒 false；harness 可直接播种
     pub update_archive_warning: bool,
+    /// 自升级下载起始时刻——速率/ETA 的时间基准（v1.0.9）
+    selfupdate_started_at: Option<std::time::Instant>,
 }
 
 impl Default for AppState {
@@ -363,6 +367,7 @@ impl AppState {
             selfupdate_autoshown: false,
             pending_relaunch_quit: false,
             update_archive_warning: crate::selfupdate::running_from_temp_archive(),
+            selfupdate_started_at: None,
         }
     }
 
@@ -874,9 +879,10 @@ impl AppState {
         std::thread::spawn(move || {
             crate::selfupdate::run(&info, None, cancel_worker, tx);
         });
+        self.selfupdate_started_at = Some(std::time::Instant::now());
         self.selfupdate_rx = Some(rx);
         self.selfupdate_cancel = Some(cancel);
-        self.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded: 0, total: 0 });
+        self.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded: 0, total: 0, bps: 0.0, elapsed_secs: 0.0 });
     }
 
     /// 取消下载——worker 每 chunk 检查旗，staging 自清（半成品无续传价值）
@@ -915,7 +921,9 @@ impl AppState {
         let Some(rx) = &self.selfupdate_rx else { return false };
         match rx.try_recv() {
             Ok(crate::selfupdate::SelfUpdateEvent::Progress { downloaded, total }) => {
-                self.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded, total });
+                let elapsed = self.selfupdate_started_at.map(|t| t.elapsed().as_secs_f64()).unwrap_or(0.0);
+                let bps = if elapsed > 0.05 { downloaded as f64 / elapsed } else { 0.0 };
+                self.selfupdate_stage = Some(SelfUpdateStage::Downloading { downloaded, total, bps, elapsed_secs: elapsed });
                 true
             }
             Ok(crate::selfupdate::SelfUpdateEvent::Preparing) => {

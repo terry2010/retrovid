@@ -98,7 +98,7 @@ pub fn ui(ui: &mut egui::Ui, state: &mut AppState) {
                         }
                     });
                 }
-                SelfUpdateStage::Downloading { downloaded, total } => {
+                SelfUpdateStage::Downloading { downloaded, total, bps, elapsed_secs } => {
                     let (frac, text) = if *total > 0 {
                         let f = (*downloaded as f32 / *total as f32).clamp(0.0, 1.0);
                         let done_mb = format!("{:.1}", *downloaded as f64 / 1_048_576.0);
@@ -110,6 +110,33 @@ pub fn ui(ui: &mut egui::Ui, state: &mut AppState) {
                         (0.0, trf(lang, "Downloading update… {} MB", &[&done_mb]))
                     };
                     ui.label(text);
+                    // 速度+ETA 行（v1.0.9 用户裁决）——bps 是全程平均，前几百毫秒
+                    // 未稳定时不显示；ETA 需 total 已知
+                    if *bps > 0.0 {
+                        let speed_mb = format!("{:.1}", bps / 1_048_576.0);
+                        let line = if *total > 0 && *bps > 1.0 {
+                            let remain = ((*total - downloaded) as f64 / bps).max(0.0);
+                            let eta = if remain >= 90.0 {
+                                trf(lang, "{} min", &[&format!("{:.0}", (remain / 60.0).ceil())])
+                            } else {
+                                trf(lang, "{} s", &[&format!("{:.0}", remain.ceil())])
+                            };
+                            trf(lang, "{} MB/s — about {} left", &[&speed_mb, &eta])
+                        } else {
+                            trf(lang, "{} MB/s", &[&speed_mb])
+                        };
+                        dim_text(ui, line);
+                        // 慢速提示（用户裁决：持续 <1MB/s 提示手动下载路）——
+                        // 5s 宽限防启动爬坡误报；浏览器通道与取消并存由用户自选
+                        if *bps < 1_048_576.0 && *elapsed_secs >= 5.0 {
+                            ui.add_space(metrics::SPACE_XS);
+                            dim_text(ui, t!(lang, "Too slow? You can download it in your browser instead"));
+                            if let Some(url) = &info.url
+                                && ui.small_button(t!(lang, "Download")).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                                }
+                        }
+                    }
                     ui.add_space(metrics::SPACE_XS);
                     let bar = egui::ProgressBar::new(frac).desired_width(360.0);
                     if *total > 0 {

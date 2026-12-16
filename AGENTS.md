@@ -137,6 +137,11 @@ open target/release/RetroVid.app # 实机验证打包品
 - 盲目 `cargo fix`——会删测试专用 import，必须全目标重编译验证
 - 用 brew ffmpeg 调试字幕问题
 
+## CI 平台真相（2026-12-16 实证）
+
+- **GitHub 会退役 runner 标签且故障签名极具迷惑性**：`macos-14` 于 2026-11-05 退役后，pin 它的 job 在**创建 1 秒内被取消、runner 字段为空、零步骤执行**，注解 `The configuration 'macos-14-arm64-us-default' is not supported`——表象酷似"被人为取消/并发链吃掉"，本仓曾误判两周。识别签名=**同 run 内 windows/linux 正常而 mac 腿秒死无 runner**。正解=迁移受支持标签（本仓已迁 macos-15）。排查第一动作：`gh api repos/{o}/{r}/actions/runs/{id}/attempts/{n}/jobs` 看 runner_name 空+started==completed
+- 标签纪律：ci/release 两 workflow 保持同代际——release.yml 用 macos-latest 成功而 ci.yml 用 macos-14 全灭的同仓对照曾天然存在却被忽视
+
 ## 发布流程（v0.9.19 起——CI 接管三平台）
 
 **发版不再是本地打包**——GitHub Actions（`.github/workflows/release.yml`）tag `v*` 触发三平台并行构建：

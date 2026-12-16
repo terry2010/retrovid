@@ -23,6 +23,14 @@
 import re
 import sys
 
+# Windows GBK 控制台默认编码会让 ✅/❌/全角符 print 崩 UnicodeEncodeError
+# （CI 在 macOS/Linux UTF-8 下从未暴露）——强制 UTF-8 输出，errors=replace 兜底
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 # 服务端 PublishIn notes max_length=4000——打包载荷必须留余量（分段标记本身占位）
 BUDGET = 3800
 

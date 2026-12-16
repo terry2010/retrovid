@@ -118,6 +118,26 @@ pub fn fonts<State>(h: &mut Harness<'_, State>) {
     retrovid::ui::install_cjk_fonts(&ctx);
 }
 
+/// python 解释器探测——CI/unix 是 `python3`，Windows 裸机通常只有 `python`/`py`
+/// （python3.exe 别名并非 Python 官方安装器默认产物）。返回首个 `--version` 成功者；
+/// 全缺时回退 "python3"——调用方 expect 的报错信息仍指向最可能的名字
+pub fn python_cmd() -> &'static str {
+    static CMD: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    *CMD.get_or_init(|| {
+        for c in ["python3", "python", "py"] {
+            let ok = std::process::Command::new(c)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if ok {
+                return c;
+            }
+        }
+        "python3"
+    })
+}
+
 /// 进程内唯一临时目录（pid+tag+原子计数）——资产/输出路径决策类测试共用
 pub fn unique_dir(tag: &str) -> PathBuf {
     static CNT: AtomicU32 = AtomicU32::new(0);

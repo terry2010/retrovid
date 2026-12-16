@@ -10,10 +10,33 @@ mkdir -p bin
 TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT
 
+# sha256 核验工具——mac 无 sha256sum 用 shasum（跨平台）
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}';
+  else shasum -a 256 "$1" | awk '{print $1}'; fi
+}
+
 for tool in ffmpeg ffprobe; do
   url="https://ffmpeg.martin-riedl.de/redirect/latest/$OS/$ARCH/release/$tool.zip"
   echo "==> $url"
-  curl -fsSL --retry 3 --max-time 300 "$url" -o "$TMPD/$tool.zip"
+  # 完整性核验（2026-12-16 五轮审计修复——供应链硬ening）：
+  # 裸 TLS 信任单服务器+CDN 全路径是二进制供应链缺口——ffmpeg 随发布
+  # 分发进所有用户机器，被污染=全用户端 RCE。上游在版本化树提供
+  # .sha256 侧车：截获 307 的 location（相对路径拼主机），同源取侧车核验。
+  # 覆盖威胁=CDN 边缘污染/下载损坏/镜像劫持；同源服务器完全攻陷不在
+  # 覆盖范围（哈希同源分发）——那是上游签名缺位的固有残余风险
+  # HEAD 对该端点行为不稳（cloudflare 边缘节点间歇丢 location 头——
+  # 实证同一分钟内成败交替）——用 GET+Range 首字节探测+%{redirect_url}
+  # 截获（curl 自动解相对 location 为绝对 URL，免手工拼主机）
+  vurl="$(curl -s -o /dev/null -r 0-0 -w '%{redirect_url}' --max-time 60 "$url")"
+  [ -n "$vurl" ] || { echo "FATAL: redirect resolution failed for $url"; exit 1; }
+  curl -fsSL --retry 3 --max-time 300 "$vurl" -o "$TMPD/$tool.zip"
+  curl -fsSL --retry 3 --max-time 60 "$vurl.sha256" -o "$TMPD/$tool.zip.sha256" \
+    || { echo "FATAL: sha256 sidecar unavailable for $tool"; exit 1; }
+  expected="$(awk '{print $1}' "$TMPD/$tool.zip.sha256")"
+  actual="$(sha256_of "$TMPD/$tool.zip")"
+  [ "$expected" = "$actual" ] || { echo "FATAL: sha256 mismatch for $tool: expected=$expected actual=$actual"; exit 1; }
+  echo "    sha256 verified: ${actual:0:16}..."
   unzip -o -q "$TMPD/$tool.zip" -d bin/
   chmod +x "bin/$tool" 2>/dev/null || true
 done

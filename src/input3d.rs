@@ -219,7 +219,27 @@ impl Input3DFormat {
     /// 从文件名关键词推断（第二层兜底）
     pub fn from_filename(name: &str) -> Option<Self> {
         let n = name.to_lowercase();
-        let has = |k: &str| n.contains(k);
+        // 词边界匹配（2026-12-16 五轮审计实证修复）——裸 substring 把主流
+        // 2D 内容误判 3D："hou"命中 House.of.Cards（主流剧集）/"3d"命中
+        // 3days 类片名——文件名检测**短路**内容分析（第二优先级），误判
+        // =几何全错的垃圾输出。规则：token 字母数字端要求邻接非字母数字
+        // （或端点）；token 自带分隔符端（如".ou."）该侧免约束——分隔符
+        // 自身即边界。CJK 非 ascii-alphanumeric 自然免约束（中文无空格
+        // 分词——substring 语义对 CJK 正确）。召回代价=拼接式命名
+        // （movieSBS）失检——分隔符命名是发布命名绝对主流，且用户可覆盖
+        let has_token = |n: &str, tok: &str| {
+            n.match_indices(tok).any(|(i, _)| {
+                let left_ok = i == 0
+                    || !tok.chars().next().unwrap().is_ascii_alphanumeric()
+                    || !n[..i].chars().next_back().unwrap().is_ascii_alphanumeric();
+                let after = &n[i + tok.len()..];
+                let right_ok = after.is_empty()
+                    || !tok.chars().next_back().unwrap().is_ascii_alphanumeric()
+                    || !after.chars().next().unwrap().is_ascii_alphanumeric();
+                left_ok && right_ok
+            })
+        };
+        let has = |k: &str| has_token(&n, k);
         if has("hsbs") || has("half.sbs") || has("half-sbs") || has("h-sbs") || has("halfsbs") {
             return Some(Self::SbsHalf);
         }
@@ -507,6 +527,23 @@ mod tests {
         assert_eq!(Input3DFormat::from_filename("random 3d movie.mkv"), Some(Input3DFormat::Sbs));
         assert_eq!(Input3DFormat::from_filename("normal_movie.mkv"), None);
         assert_eq!(Input3DFormat::from_filename("movie.hou.mkv"), Some(Input3DFormat::OuHalf));
+    }
+
+    /// 词边界误判回归锁（2026-12-16 五轮审计实证修复）——裸 substring 匹配
+    /// 把主流 2D 内容误判为 3D：文件名关键词**短路**内容分析（检测优先级
+    /// 第二级），误判=几何完全错误的垃圾输出。房屋/3天类真实片名实证
+    #[test]
+    fn filename_word_boundary_no_false_positive() {
+        // House of Cards——主流剧集 hou  substring 误判 OuHalf 实证
+        assert_eq!(Input3DFormat::from_filename("House.of.Cards.S01E01.1080p.mkv"), None);
+        assert_eq!(Input3DFormat::from_filename("house_party.mkv"), None);
+        // 3days-to-kill——真实 2014 片名 3d  substring 误判 SBS 实证
+        assert_eq!(Input3DFormat::from_filename("3.Days.to.Kill.2014.1080p.mkv"), None);
+        assert_eq!(Input3DFormat::from_filename("3days countdown.mkv"), None);
+        // 边界正确的真 3D 名不误伤——召回保全对照
+        assert_eq!(Input3DFormat::from_filename("Movie.3D.1080p.BluRay.mkv"), Some(Input3DFormat::Sbs));
+        assert_eq!(Input3DFormat::from_filename("Movie_HOU_3D.mkv"), Some(Input3DFormat::OuHalf));
+        assert_eq!(Input3DFormat::from_filename("random 3d movie.mkv"), Some(Input3DFormat::Sbs));
     }
 
     #[test]

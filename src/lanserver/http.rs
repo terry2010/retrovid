@@ -318,7 +318,10 @@ fn jump_links(shared: &Shared, id: u64, dev: DeviceKind) -> Vec<(String, u32)> {
     };
     let mut out: Vec<(String, u32)> = Vec::new();
     for i in 0..8u32 {
-        let secs = span * i / 7;
+        // u64 中间算术（2026-12-16 五轮审计）——span 源自 probe 时长 as u32
+        // 饱和转换，136 年级损坏头合法有限值即可让 span*i u32 溢出
+        // （debug panic/release 错标签）——放大无（循环恒 8 次）但算术要正确
+        let secs = (span as u64 * i as u64 / 7).min(u32::MAX as u64) as u32;
         let label = format!("{}:{:02}", secs / 60, secs % 60);
         if out.iter().any(|(l, _)| l == &label) {
             continue;
@@ -857,11 +860,20 @@ pub(crate) fn sub_label(path: &std::path::Path) -> (String, &'static str) {
 /// 未产出分片的请求由 hls_segment 挂起服务兜底（等转码追上）。
 /// 仅在转码进行中调用——完成后 ffmpeg 清单即真理，预写反而引入 probe 误差。
 pub(crate) fn fullwindow(text: &str, total_secs: f64, min_seq: u32) -> String {
-    if total_secs <= 0.0 {
+    // 输入卫生（2026-12-16 五轮审计实证修复）——ffprobe 对破损/直播型文件
+    // 可输出 inf/nan 时长串而 Rust parse 照单全收：inf→n_total=u32::MAX→
+    // 发射循环 40 亿迭代×35B=百 GB 级内存死亡（LAN 每请求一次=远程 DoS）；
+    // NaN 更阴险——`<= 0.0` 比较恒假**绕过** guard，as u32=0 后 n_total-1
+    // 下溢环绕同款结局。非有限输入无手术依据，原样返回
+    if !total_secs.is_finite() || total_secs <= 0.0 {
         return text.to_string();
     }
     let seg_secs = super::transcode::SEG_SECS as f64;
-    let n_total = (total_secs / seg_secs).ceil() as u32;
+    // 发射钳制——合法有限巨值（317 年损坏头）同患：发射成本=片数×35B/请求，
+    // 播放器数秒一拉乘算放大。50000 片≈55 小时覆盖一切真实内容
+    // （3DS 场景实际单篇≤4h）——超此值的时间轴垫片已无产品意义
+    const MAX_PAD_SEGMENTS: u32 = 50000;
+    let n_total = ((total_secs / seg_secs).ceil() as u32).min(MAX_PAD_SEGMENTS);
     // 条目解析——seq → (EXTINF 行, seg 行)；头部=首个 EXTINF 之前的所有行
     let mut entries: std::collections::BTreeMap<u32, (String, String)> = std::collections::BTreeMap::new();
     let mut head: Vec<&str> = Vec::new();
@@ -1276,6 +1288,28 @@ mod tests {
         for seq in 3..7 {
             assert!(out.contains(&format!("seg{seq:05}.ts")), "seg{seq} 应补齐: {out}");
         }
+    }
+
+    /// 病理 duration 输入的放大免疫（2026-12-16 五轮审计实证修复）——
+    /// ffprobe 对破损/直播型文件可输出 inf/nan 时长串，Rust parse 照单全收：
+    /// inf→n_total=u32::MAX→发射循环 40 亿迭代=无界内存死亡（LAN 每请求一次）；
+    /// NaN 过 <=0.0 检查（IEEE 比较恒假）→as u32=0→n_total-1 release 环绕同款。
+    /// 修复=非有限输入直拒+发射上限钳制
+    #[test]
+    fn fullwindow_immune_to_pathological_duration() {
+        let partial = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:4.000000,\nseg00000.ts\n";
+        // inf——u32::MAX 放大源
+        let out = super::fullwindow(partial, f64::INFINITY, 0);
+        assert!(out.len() < 100_000, "inf 输入不得放大: len={}", out.len());
+        // NaN——绕过 <=0.0 检查的环绕源
+        let out = super::fullwindow(partial, f64::NAN, 0);
+        assert!(out.len() < 100_000, "NaN 输入不得放大: len={}", out.len());
+        // 317 年合法有限值——发射钳制兜底
+        let out = super::fullwindow(partial, 1e10, 0);
+        assert!(out.len() < 8_000_000, "巨值输入不得无界放大: len={}", out.len());
+        // 正常 2 小时片——功能不退化（1800 片全垫）
+        let out = super::fullwindow(partial, 7200.0, 0);
+        assert!(out.contains("seg01799.ts"), "正常时长垫片功能不得退化");
     }
 
     #[test]

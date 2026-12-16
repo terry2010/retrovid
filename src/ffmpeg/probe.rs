@@ -150,7 +150,11 @@ pub fn parse_probe_json(json: &str) -> anyhow::Result<ProbeResult> {
     let mut result = ProbeResult::default();
 
     if let Some(fmt) = &parsed.format {
-        result.duration_secs = fmt.duration.as_deref().unwrap_or("0").parse().unwrap_or(0.0);
+        // 有限性过滤（2026-12-16 五轮审计实证修复）——ffprobe 对破损/直播型
+        // 文件可输出 inf/nan 时长串，Rust parse 照单全收；下游 fullwindow
+        // 放大循环/进度比计算全部病理化。非有限=无时长语义，归零（=未知）
+        let parsed: f64 = fmt.duration.as_deref().unwrap_or("0").parse().unwrap_or(0.0);
+        result.duration_secs = if parsed.is_finite() { parsed } else { 0.0 };
         result.size_bytes = fmt.size.as_deref().unwrap_or("0").parse().unwrap_or(0);
         result.format_name = fmt.format_name.clone().unwrap_or_default();
     }
@@ -262,7 +266,8 @@ pub fn probe_duration(ffprobe: &PathBuf, input: &Path) -> anyhow::Result<f64> {
         input.to_string_lossy().to_string(),
     ];
     let out = run_ffprobe(ffprobe, &args)?;
-    Ok(out.trim().parse().unwrap_or(0.0))
+    let parsed: f64 = out.trim().parse().unwrap_or(0.0);
+    Ok(if parsed.is_finite() { parsed } else { 0.0 })
 }
 
 #[cfg(test)]

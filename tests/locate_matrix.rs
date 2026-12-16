@@ -1,32 +1,8 @@
 //! ffmpeg locate 链覆盖（v1.0.1）——custom 分支/无效回退/捆绑解析矩阵
 
-/// custom 有效路径——Custom 源+ffprobe 兄弟解析
-#[test]
-fn locate_custom_valid() {
-    let cwd = std::env::current_dir().unwrap();
-    let ffmpeg = cwd.join("bin/ffmpeg");
-    if !ffmpeg.exists() {
-        eprintln!("bin/ffmpeg 缺失——跳过");
-        return;
-    }
-    let bins = retrovid::ffmpeg::locate(Some(&ffmpeg.to_string_lossy())).unwrap();
-    assert!(bins.ffmpeg.exists());
-    assert!(bins.ffprobe.exists(), "兄弟 ffprobe 应解析");
-}
-
-/// custom 无效路径——warn+回退bundled/system 不致命
-#[test]
-fn locate_custom_invalid_falls_through() {
-    let bins = retrovid::ffmpeg::locate(Some("/nonexistent/ffmpeg_xyz"));
-    // 不 panic——落到 bundled（开发机存在）或 system——结果不断言源只断言可解析或干净错误
-    match bins {
-        Ok(b) => assert!(b.ffmpeg.to_string_lossy().len() > 1),
-        Err(e) => {
-            let msg = e.to_string();
-            assert!(!msg.is_empty());
-        }
-    }
-}
+// locate_custom_valid / locate_custom_invalid_falls_through 已去重（v1.0.12 P1）——
+// coverage_boost7 的 locate_custom_valid_path / locate_custom_invalid_falls_through
+// 断言更强（钉死 BinSource::Custom / 非 Custom），ffprobe 兄弟解析断言已并入前者
 
 /// custom 空字符串——视同 None 走默认链
 #[test]

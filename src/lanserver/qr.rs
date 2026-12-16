@@ -38,7 +38,9 @@ mod tests {
 
     #[test]
     fn qr_empty_input_no_panic() {
-        // 空内容也应给出合法码（QR 标准允许空 payload）或 None——总之不 panic
+        // 空内容也应给出合法码（QR 标准允许空 payload）或 None——总之不 panic。
+        // 最小断言（v1.0.12 P2）：非空输入必须产码——钉住 qr_image 真实契约而非仅 smoke
+        assert!(qr_image("https://retrovid.local/x").is_some(), "非空输入必须产出二维码");
         let _ = qr_image("");
     }
 }

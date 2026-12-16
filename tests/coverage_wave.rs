@@ -3,7 +3,7 @@
 //! 展开态=egui temp data（Id::unique 确定性哈希——测试可播种）
 //! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
 //! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
-//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 tests/QUALITY.md）
 
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -223,6 +223,11 @@ fn stream_window_state_variants() {
     h.run_steps(3);
     click_if_exists(&h, "Stop");
     h.run_steps(3);
+    // 最小断言（v1.0.12 P2）：串流窗必须渲染出启停按钮（Start/Stop 互斥标签之一恒在）
+    assert!(
+        h.query_all_by_label_contains("Start").count() + h.query_all_by_label_contains("Stop").count() > 0,
+        "串流窗未渲染启停按钮"
+    );
 }
 
 /// 串流窗深状态——真启动服务器后错误注入/运行渲染/复制链
@@ -242,6 +247,11 @@ fn stream_window_live_server_states() {
     let ctx = h.ctx.clone();
     retrovid::ui::install_cjk_fonts(&ctx);
     h.run_steps(5);
+    // 最小断言（v1.0.12 P2）：服务器运行态必须渲染出 URL 行——Copy 按钮是其物证
+    assert!(
+        h.query_all_by_label_contains("Copy").count() > 0,
+        "LAN 服务器运行中未渲染 Copy 按钮——URL 行缺失？"
+    );
     // 复制按钮（URL 存在时渲染）——copy_text 分支
     click_if_exists(&h, "Copy");
     h.run_steps(2);
@@ -304,4 +314,10 @@ fn settings_interaction_matrix() {
     h.run_steps(1);
     h.key_press(egui::Key::Tab);
     h.run_steps(2);
+    // 最小断言（v1.0.12 P2）：设置面板必须渲染出真实按钮节点——
+    // "Open" 是 Custom presets 区内无条件 egui::Button（section_label 是画家直绘不进 accesskit）
+    assert!(
+        h.query_all_by_label_contains("Open").count() > 0,
+        "设置面板未渲染 Open 按钮——Custom presets 区缺失？"
+    );
 }

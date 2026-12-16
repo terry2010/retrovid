@@ -1,7 +1,7 @@
 //! 第三轮定向覆盖：detail 深度交互、ui/mod 壳、ffmpeg/mod、main 二进制
 //! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
 //! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
-//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 tests/QUALITY.md）
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::input3d::Input3DFormat;
@@ -10,10 +10,10 @@ use retrovid::ui;
 use std::path::PathBuf;
 
 fn app_with_real_job() -> Option<AppState> {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() {
+    if !retrovid::test_support::ensure_e2e_assets() {
         return None;
     }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
@@ -206,21 +206,17 @@ fn run_ffprobe_error_on_invalid_file() {
     assert!(result.is_err(), "无效文件 ffprobe 应失败");
 }
 
-#[test]
-fn detect_libass_on_bundled() {
-    let bins = retrovid::ffmpeg::locate(None).unwrap();
-    // bundled版必须有 libass（开发/发布契约）
-    if matches!(bins.source, retrovid::ffmpeg::BinSource::Bundled) {
-        assert!(bins.has_libass, "bundled ffmpeg 必须含 libass");
-    }
-}
+// detect_libass_on_bundled 已去重（v1.0.12 P1）——与 coverage_boost7::
+// locate_bundled_has_libass 断言完全同义（locate(None).has_libass），
+// detect_libass 函数本体验证由 coverage_boost2::detect_libass_on_bundled 承担
 
 // ——— probe 边界 ———
 
 #[test]
 fn probe_with_stereo_metadata_file() {
     // sidecar.mkv 在 e2e 资产生成时带 stereo_mode 元数据（若存在）
-    let dir = std::env::temp_dir().join("retrovid-e2e-assets");
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let dir = retrovid::test_support::e2e_assets_dir();
     for name in ["hsbs.mkv", "standard.mkv"] {
         let p = dir.join(name);
         if p.exists() {
@@ -363,6 +359,13 @@ fn detail_renders_all_input3d_variants() {
             app
         );
         harness.run_steps(2);
+        // 最小断言（v1.0.12 P2）：每个输入格式变体下详情面板必须真实渲染
+        // （"Details" 标题在有选中任务时恒渲染——detail.rs:77；Container 在折叠区内需先展开）
+        use egui_kittest::kittest::Queryable;
+        assert!(
+            harness.query_all_by_label_contains("Details").count() > 0,
+            "input3d={fmt:?} 详情面板未渲染"
+        );
     }
 }
 
@@ -402,6 +405,12 @@ fn detail_embedded_subtitle_source() {
         app
     );
     harness.run_steps(3);
+    // Burn 模式必须显示烧录控件（mux 版测试断言其隐藏——此处钉对称契约）
+    use egui_kittest::kittest::Queryable;
+    assert!(
+        harness.query_all_by_label_contains("Depth:").count() > 0,
+        "内嵌字幕+Burn 模式必须渲染深度控件"
+    );
 }
 
 #[test]
@@ -417,5 +426,12 @@ fn detail_no_video_shows_hint() {
         app
     );
     harness.run_steps(2);
-    // 无选中task时Details面板空渲染——只要不 panic 即符合设计
+    // 空态契约（v1.0.12 P2）：无选中任务时详情面板整体不渲染——
+    // "Details" 标题缺席即证明走了 early-return 空分支而非渲染了半成品
+    use egui_kittest::kittest::Queryable;
+    assert_eq!(
+        harness.query_all_by_label_contains("Details").count(),
+        0,
+        "无选中任务时详情面板不应渲染 Details 区块"
+    );
 }

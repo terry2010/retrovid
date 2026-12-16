@@ -87,22 +87,12 @@ fn test_video_isolated(item: u64) -> PathBuf {
 }
 
 fn test_video() -> PathBuf {
-    // 自举生成——不依赖 e2e 测试执行顺序
-    let p = std::env::temp_dir().join("retrovid-e2e-assets").join("2d.mkv");
-    if !p.exists()
-        && let Some((ff, _)) = bins() {
-        std::fs::create_dir_all(p.parent().unwrap()).ok();
-        let st = std::process::Command::new(ff)
-            .args([
-                "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=5",
-                "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
-                "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
-                p.to_str().unwrap(),
-            ])
-            .output().expect("gen asset");
-        assert!(st.status.success(), "素材生成失败: {}", String::from_utf8_lossy(&st.stderr));
+    // 共享资产自生成——不依赖 e2e 测试执行顺序（v1.0.12 下沉至 test_support）。
+    // ffmpeg 缺失时返回不存在路径——调用方 `!input.exists()` skip 语义不变
+    if retrovid::test_support::ensure_e2e_assets() {
+        return retrovid::test_support::e2e_assets_dir().join("2d.mkv");
     }
-    p
+    std::env::temp_dir().join("retrovid-e2e-assets").join("2d.mkv")
 }
 
 #[test]
@@ -325,11 +315,8 @@ fn subtitle_vtt_end_to_end() {
 #[test]
 fn embedded_subtitle_extraction() {
     // 用 e2e 的带字幕资产——没有则跳过
-    let with_subs = std::env::temp_dir().join("retrovid-e2e-assets").join("with_subs.mkv");
-    if !with_subs.exists() {
-        eprintln!("with_subs.mkv 缺失——跳过内嵌提取测试");
-        return;
-    }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let with_subs = retrovid::test_support::e2e_assets_dir().join("with_subs.mkv");
     let items = vec![ServeItem {
         id: 13,
         name: "ws".into(),
@@ -378,10 +365,8 @@ fn player_no_upgrade_when_progressive() {
         return;
     }
     // faststart mp4——对 pc 直发
-    let mp4 = std::env::temp_dir().join("retrovid-e2e-assets").join("2d.mp4");
-    if !mp4.exists() {
-        return;
-    }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let mp4 = retrovid::test_support::e2e_assets_dir().join("2d.mp4");
     let items = vec![ServeItem { id: 23, name: "2d".into(), input_path: mp4, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/player/23", "Mozilla/5.0 (Macintosh) Safari");
@@ -623,10 +608,8 @@ fn player_upgrade_targets_hls_not_mp4() {
 /// （progressive 在该平台 seek 死亡=直发是无意义资产）
 #[test]
 fn n3ds_always_hls_even_for_compatible_mp4() {
-    let mp4 = std::env::temp_dir().join("retrovid-e2e-assets").join("2d.mp4");
-    if !mp4.exists() {
-        return;
-    }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let mp4 = retrovid::test_support::e2e_assets_dir().join("2d.mp4");
     let items = vec![ServeItem { id: 45, name: "2d".into(), input_path: mp4, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/player/45", "Mozilla/5.0 (Nintendo 3DS)");

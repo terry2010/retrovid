@@ -1,7 +1,7 @@
 //! 主壳 viewport 宿主代码的执行覆盖——show_viewport_immediate 在 harness 中执行即计入
 //! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
 //! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
-//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 tests/QUALITY.md）
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::ui;
@@ -41,6 +41,9 @@ fn statusbar_and_log_lines_render() {
     app.logs.push_back("[test] hello".to_string());
     let mut h = make_harness(app);
     h.run_steps(3);
+    // 最小断言（v1.0.12 P2）：主壳必须渲染出应用标题
+    use egui_kittest::kittest::Queryable;
+    assert!(h.query_all_by_label_contains("RetroVid").count() > 0, "主壳未渲染 RetroVid 标题");
 }
 
 #[test]
@@ -55,4 +58,7 @@ fn queue_with_running_job_full_shell() {
     }
     let mut h = make_harness(app);
     h.run_steps(3);
+    // 最小断言（v1.0.12 P2）：运行中任务的队列面板必须渲染
+    use egui_kittest::kittest::Queryable;
+    assert!(h.query_all_by_label_contains("Conversion Queue").count() > 0, "运行中任务队列面板未渲染");
 }

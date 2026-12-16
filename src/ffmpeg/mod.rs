@@ -334,8 +334,15 @@ mod tests {
 
     #[test]
     fn custom_invalid_path_falls_through() {
-        // 无效自定义路径不应 panic（auto 级联语义——落 bundled/system）
-        let _ = locate(Some("/nonexistent/ffmpeg"));
+        // 无效自定义路径不应 panic（auto 级联语义——落 bundled/system）。
+        // 最小断言（v1.0.12 P2）：Ok 时必须非 Custom 源且 ffmpeg 真实存在
+        if let Ok(b) = locate(Some("/nonexistent/ffmpeg")) {
+            assert!(b.ffmpeg.exists(), "回退结果必须指向真实 ffmpeg");
+            assert!(
+                !matches!(b.source, crate::ffmpeg::BinSource::Custom),
+                "无效自定义路径不得记 Custom 源"
+            );
+        }
     }
 
     /// 模式严格性回归锁（2026-12-15 审计根修）——设置 UI 四模式曾被下游

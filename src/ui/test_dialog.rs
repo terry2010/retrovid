@@ -1080,6 +1080,8 @@ impl TestDialogState {
     #[doc(hidden)]
     pub fn test_out_pos(&self) -> f64 { self.out_play_pos() }
     #[doc(hidden)]
+    pub fn test_seek_secs(&self) -> f64 { self.seek_secs }
+    #[doc(hidden)]
     pub fn test_ensure_subtitle(&mut self, state: &AppState, job: &crate::queue::Job) -> Option<PathBuf> {
         self.ensure_subtitle_source_file(state, job)
     }

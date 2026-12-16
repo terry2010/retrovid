@@ -21,12 +21,12 @@ fn appstate_constructs_with_bundled_ffmpeg() {
 
 #[test]
 fn add_files_probes_and_detects() {
-    // 用 e2e 合成资产（若存在）——否则跳过
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() {
-        eprintln!("跳过：e2e 资产未生成（先跑 cargo test --test e2e）");
+    // e2e 标准资产共享生成（v1.0.12——不再依赖 e2e 先跑；仅 ffmpeg 缺失才 skip）
+    if !retrovid::test_support::ensure_e2e_assets() {
+        eprintln!("跳过：ffmpeg 不可用，e2e 资产无法生成");
         return;
     }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     let n = app.add_files(vec![asset.clone()]);
     assert_eq!(n, 1);
@@ -60,10 +60,8 @@ fn status_summary_text() {
 
 #[test]
 fn build_task_composes_spec() {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/2d.mkv");
-    if !asset.exists() {
-        return;
-    }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.add_files(vec![asset]);
@@ -77,10 +75,8 @@ fn build_task_composes_spec() {
 #[test]
 fn test10s_defaults_seek_to_61_percent() {
     // 用户需求：主窗口"试转10s"默认起点=片长 61%（跳过片头非代表性内容）
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/2d.mkv");
-    if !asset.exists() {
-        return;
-    }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.default_preset = "3ds-sbs".into();
     app.add_files(vec![asset]);
@@ -136,9 +132,10 @@ fn subtitle_drop_routes_to_selected_job() {
     // 无视频时拖字幕 → pending
     app.add_files_with_subtitle_routing(vec![srt.clone()]);
     assert!(!app.pending_subtitles.is_empty(), "空队列字幕应 pending");
-    // 入队视频 → pending 字幕自动挂载
-    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if video.exists() {
+    // 入队视频 → pending 字幕自动挂载（v1.0.12：资产自生成——此前 exists 包裹
+    // 的断言在无资产机器上整体静默失效）
+    if retrovid::test_support::ensure_e2e_assets() {
+        let video = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
         app.add_files_with_subtitle_routing(vec![video]);
         let job = app.queue.jobs.last().expect("有任务");
         assert!(matches!(job.subtitles.source, retrovid::subtitles::SubtitleSource::External(_)), "字幕应挂载到第一个入队视频");
@@ -149,8 +146,8 @@ fn subtitle_drop_routes_to_selected_job() {
 fn subtitle_drop_with_existing_queue() {
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
-    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !video.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let video = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     app.add_files(vec![video]);
     let id = app.queue.jobs[0].id;
     app.selected = Some(id);
@@ -174,8 +171,8 @@ fn subtitle_drop_with_existing_queue() {
 fn multiple_subtitle_drops_dont_clobber() {
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
-    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !video.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let video = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     // 场景1：队列只有一个视频，批量拖入两个字幕——第一个挂视频，第二个进 pending 而不是覆盖
     app.add_files(vec![video.clone()]);
     app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/a.srt"), PathBuf::from("/tmp/b.srt")]);
@@ -195,8 +192,8 @@ fn multiple_subtitle_drops_dont_clobber() {
 fn subtitle_filename_matching() {
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
-    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !video.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let video = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     app.add_files(vec![video.clone()]);
     // 文件名匹配 hsbs.mkv 的字幕
     app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/hsbs.srt")]);
@@ -254,9 +251,9 @@ fn language_tagged_subtitle_matches_video() {
 fn pending_queue_fifo_distribution() {
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
-    let video = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !video.exists() { return; }
     // 空队列连拖两个字幕——都进 pending
+    // （历史上此处仅以资产存在性作门，资产本身从未被使用——门已移除，
+    //   本测试不依赖 ffmpeg/资产，恒跑）
     app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/first.srt")]);
     app.add_files_with_subtitle_routing(vec![PathBuf::from("/tmp/second.srt")]);
     assert_eq!(app.pending_subtitles.len(), 2, "两个字幕都保留");

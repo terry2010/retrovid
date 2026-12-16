@@ -90,19 +90,8 @@ fn job_demo_output_paths() {
 
 // ——— ffmpeg locate 路径 ———
 
-#[test]
-fn locate_custom_valid() {
-    let bins = locate(None).expect("系统应有 ffmpeg");
-    let custom = bins.ffmpeg.to_string_lossy().to_string();
-    let bins2 = locate(Some(&custom)).expect("自定义有效路径");
-    assert_eq!(bins2.ffmpeg.to_string_lossy(), custom);
-}
-
-#[test]
-fn locate_custom_invalid_falls_back() {
-    let bins = locate(Some("/nonexistent/ffmpeg")).expect("无效自定义回退");
-    assert!(bins.ffmpeg.exists());
-}
+// locate_custom_valid / locate_custom_invalid_falls_back 已去重（v1.0.12 P1）——
+// 同契约的更强断言版在 coverage_boost7（source==Custom + ffprobe 兄弟解析）
 
 #[test]
 fn ffmpeg_bins_clone_and_debug() {

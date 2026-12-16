@@ -7,11 +7,10 @@ use retrovid::app::AppState;
 use retrovid::ui::test_dialog::TestDialogState;
 
 fn app_with_real_asset() -> Option<AppState> {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() {
-        eprintln!("e2e 资产缺失——跳过（先跑 --test e2e 生成）");
+    if !retrovid::test_support::ensure_e2e_assets() {
         return None;
     }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config();
     let mut app = AppState::new();
     app.settings.language = "en".into();
@@ -146,6 +145,15 @@ fn seek_reopen_chain() {
     let mut td = TestDialogState::new(id);
     // 源预览开后 seek——reopen_source_preview 分支
     td.test_seek_relative(&app, &job, 5.0);
+    // 最小断言（v1.0.12 P2）：seek_secs 必须落在 [0, duration-1] 钳制区间
+    let dur = app.probes.get(&id).map(|p| p.duration_secs).unwrap_or(60.0);
+    let s1 = td.test_seek_secs();
+    assert!(
+        s1 >= 0.0 && s1 <= (dur - 1.0).max(0.0),
+        "seek +5s 后位置 {s1} 越出钳制区间 [0, {}]", (dur - 1.0).max(0.0)
+    );
     td.test_seek_relative(&app, &job, -3.0);
+    assert!(td.test_seek_secs() >= 0.0, "seek -3s 后位置不得为负");
     td.shutdown();
+    assert!(!td.test_out_player_open(), "shutdown 后成品播放器必须关闭");
 }

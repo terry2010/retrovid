@@ -1,16 +1,16 @@
 //! 第六轮定向覆盖：test_dialog 预览控制、worker 失败路径、queue 卡片预设交互
 //! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
 //! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
-//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 tests/QUALITY.md）
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::ui;
 
 fn app_with_real_job() -> Option<AppState> {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() {
+    if !retrovid::test_support::ensure_e2e_assets() {
         return None;
     }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
@@ -70,6 +70,8 @@ fn test_dialog_preview_controls() {
         if clicked { harness.run_steps(2); }
     }
     // seek 后 seek_secs 变化路径已覆盖（即便播放器打开失败，控制逻辑已执行）
+    // 最小断言（v1.0.12 P2）：交互后对话框必须仍完整渲染
+    assert!(harness.query_all_by_label_contains("Layout").count() > 0, "预览控制交互后对话框未渲染");
 }
 
 #[test]
@@ -102,6 +104,8 @@ fn test_dialog_duration_radios() {
         // 切换后再渲染——水平Layout分支
         harness.run_steps(2);
     }
+    // 最小断言（v1.0.12 P2）：时长档+布局交互后对话框必须仍完整渲染
+    assert!(harness.query_all_by_label_contains("Layout").count() > 0, "时长/布局交互后对话框未渲染");
 }
 
 #[test]
@@ -139,6 +143,8 @@ fn test_dialog_cancel_during_conversion() {
             }
         }
     }
+    // 最小断言（v1.0.12 P2）：取消交互后对话框必须仍完整渲染
+    assert!(harness.query_all_by_label_contains("Layout").count() > 0, "取消后对话框未渲染");
 }
 
 #[test]
@@ -264,6 +270,13 @@ fn detail_error_state_display() {
         app
     );
     harness.run_steps(2);
+    // 最小断言（v1.0.12 P2）：失败错误卡必须渲染完整错误文本——
+    // 此前 error 只在队列行 truncate 90 字符展示，详情面板是唯一完整诊断落点
+    use egui_kittest::kittest::Queryable;
+    assert!(
+        harness.query_all_by_label_contains("编码失败Test").count() > 0,
+        "失败任务的 error 文本必须在详情面板完整渲染"
+    );
 }
 
 #[test]
@@ -281,4 +294,11 @@ fn detail_running_state_buttons_disabled() {
         app
     );
     harness.run_steps(2);
+    // 最小断言（v1.0.12 P2）：运行态详情面板必须渲染（"Details" 标题恒在；
+    // Container 在折叠区内，运行态不展开）
+    use egui_kittest::kittest::Queryable;
+    assert!(
+        harness.query_all_by_label_contains("Details").count() > 0,
+        "运行态任务详情面板未渲染"
+    );
 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// 生成长测试视频（30s，足够取消窗口）
 fn long_asset() -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("retrovid-e2e-assets");
+    let dir = retrovid::test_support::e2e_assets_dir();
     let p = dir.join("long120s.mkv");
     if p.exists() && std::fs::metadata(&p).map(|m| m.len() > 10000).unwrap_or(false) {
         return Some(p);
@@ -69,8 +69,8 @@ fn cancel_mid_conversion_deterministic() {
 #[test]
 fn ffmpeg_failure_with_valid_input() {
     // 有效输入 + 无法完成的输出路径 → ffmpeg 必然非零退出——确定性覆盖失败分支
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     // 输出到不存在的深层路径，且父目录是文件——创建必然失败
     let blocker = std::env::temp_dir().join(format!("rv-blocker-{}", std::process::id()));

@@ -1,7 +1,7 @@
 //! 第五轮定向覆盖：topbar/settings_ui/test_dialog 交互 + ffmpeg/mod 分支 + app/worker 缝隙
 //! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
 //! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
-//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 tests/QUALITY.md）
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::subtitles::SubtitleSource;
@@ -9,10 +9,10 @@ use retrovid::ui;
 use std::path::PathBuf;
 
 fn app_with_real_job() -> Option<AppState> {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() {
+    if !retrovid::test_support::ensure_e2e_assets() {
         return None;
     }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("retrovid-cov5-out");
@@ -211,35 +211,8 @@ fn settings_bins_error_display() {
 
 // ——— test_dialog 交互 ———
 
-#[test]
-fn test_dialog_layout_toggle() {
-    let Some(app) = app_with_real_job() else { return };
-    let id = app.queue.jobs[0].id;
-    let dialog = ui::test_dialog::TestDialogState::new(id);
-    let mut harness = new_harness!(
-        |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
-            dlg.ui(ui, app);
-        },
-        (app, dialog)
-    );
-    harness.run_steps(3);
-    // Layout切换按钮
-    let clicked = {
-        let mut nodes = harness.query_all_by_label_contains("Layout");
-        nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
-    };
-    if clicked {
-        harness.run_steps(2);
-    }
-    // 时长单选交互
-    let clicked_dur = {
-        let mut nodes = harness.query_all_by_label_contains("30s");
-        nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
-    };
-    if clicked_dur {
-        harness.run_steps(2);
-    }
-}
+// test_dialog_layout_toggle 已去重（v1.0.12 P1）——ui_interactions 版更轻
+// （合成 job 无 ffmpeg/资产依赖）且已并入本版独有的"30s"时长档交互
 
 #[test]
 fn test_dialog_close_button() {
@@ -306,8 +279,8 @@ fn app_add_nonexistent_file_graceful() {
 #[test]
 fn worker_embedded_subtitle_extraction_failure() {
     // 内嵌Subtitles轨不存在时抽取失败——走错误分支
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/standard.mkv");
-    if !asset.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("standard.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.output_dir = std::env::temp_dir().join("rv-embfail-out");

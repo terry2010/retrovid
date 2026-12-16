@@ -1,7 +1,7 @@
 //! 第四轮定向覆盖：ComboBox 下拉交互、detail 分支、worker/app 缝隙
 //! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
 //! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
-//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 tests/QUALITY.md）
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::input3d::Input3DFormat;
@@ -10,10 +10,10 @@ use retrovid::ui;
 use std::path::PathBuf;
 
 fn app_with_real_job() -> Option<AppState> {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() {
+    if !retrovid::test_support::ensure_e2e_assets() {
         return None;
     }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
@@ -199,6 +199,8 @@ fn detail_subtitle_source_combo_interaction() {
     harness.run_steps(3);
     // 点开所有 combobox 找Subtitles源选项
     let ncombos = harness.query_all_by_role(egui::accesskit::Role::ComboBox).count();
+    // 最小断言（v1.0.12 P2）：详情面板必须真实渲染出 ComboBox 才谈得上交互覆盖
+    assert!(ncombos > 0, "详情面板未渲染任何 ComboBox——交互测试空转");
     for i in 0..ncombos {
         {
             let combos: Vec<_> = harness.query_all_by_role(egui::accesskit::Role::ComboBox).collect();
@@ -348,8 +350,8 @@ fn worker_output_exists_triggers_dedupe_rename() {
     std::fs::create_dir_all(&out_dir).unwrap();
     let existing = out_dir.join("hsbs_3ds-sbs.mkv");
     std::fs::write(&existing, b"fake").unwrap();
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
@@ -373,8 +375,8 @@ fn worker_output_exists_triggers_dedupe_rename() {
 
 #[test]
 fn app_probe_cache_reuse() {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
@@ -392,7 +394,8 @@ fn app_status_summary_variants() {
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let s1 = app.status_summary();
     assert!(!s1.is_empty());
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     if asset.exists() {
         app.add_files(vec![asset]);
         let s2 = app.status_summary();
@@ -404,8 +407,8 @@ fn app_status_summary_variants() {
 
 #[test]
 fn probe_result_accessors() {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     let bins = retrovid::ffmpeg::locate(None).unwrap();
     let pr = retrovid::ffmpeg::probe::probe(&bins.ffprobe, &asset).unwrap();
     // label/访问器路径
@@ -420,8 +423,8 @@ fn probe_result_accessors() {
 
 #[test]
 fn probe_duration_fast_path() {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/hsbs.mkv");
-    if !asset.exists() { return; }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
     let bins = retrovid::ffmpeg::locate(None).unwrap();
     let d = retrovid::ffmpeg::probe::probe_duration(&bins.ffprobe, &asset).unwrap();
     assert!(d > 0.0);

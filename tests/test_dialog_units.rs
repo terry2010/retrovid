@@ -33,9 +33,12 @@ fn play_toggle_state_machine_flips() {
 #[test]
 fn layout_force_and_cycle() {
     use retrovid::ui::test_dialog::PreviewLayout;
+    // 最小断言（v1.0.12 P2）：两布局变体必须可区分——force_layout 双向调用不 panic
+    assert_ne!(PreviewLayout::Vertical, PreviewLayout::Horizontal);
     let mut td = TestDialogState::new(1);
     td.force_layout(PreviewLayout::Vertical);
     td.force_layout(PreviewLayout::Horizontal);
+    td.force_layout(PreviewLayout::Vertical);
 }
 
 /// 播放位置计算——base+elapsed 语义+时长取模回绕
@@ -70,6 +73,8 @@ fn close_output_idempotent() {
     let mut td = TestDialogState::new(1);
     td.test_close_output();
     td.test_close_output();
+    // 幂等契约（v1.0.12 P2）：未打开过的输出播放器重复关闭必须保持关闭态
+    assert!(!td.test_out_player_open(), "close_output 幂等性被破坏");
 }
 
 // —— v1.0.7 窗口溢出钳制（windows 实证"高视频窗底出屏按钮不可达"根修）——

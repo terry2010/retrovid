@@ -56,11 +56,11 @@ fn detect3d_filename_layer() {
 #[test]
 fn detect3d_content_layer_real_video() {
     // 用 e2e 的 sbs 资产复制为中性文件名——强制走内容启发层
-    let src = std::env::temp_dir().join("retrovid-e2e-assets/sbs.mkv");
-    if !src.exists() {
-        eprintln!("跳过：e2e 资产不存在");
+    if !retrovid::test_support::ensure_e2e_assets() {
+        eprintln!("跳过：ffmpeg 不可用，e2e 资产无法生成");
         return;
     }
+    let src = retrovid::test_support::e2e_assets_dir().join("sbs.mkv");
     let dir = std::env::temp_dir().join("retrovid-detect-test");
     std::fs::create_dir_all(&dir).unwrap();
     let neutral = dir.join("plain_video.mkv");
@@ -107,10 +107,8 @@ fn prepare_subtitles_none_source_noop() {
 
 #[test]
 fn prepare_subtitles_external_burn() {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/ext_utf8.srt");
-    if !asset.exists() {
-        return;
-    }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("ext_utf8.srt");
     let conv = Converter::new(bins());
     let reg = PresetRegistry::load().unwrap();
     let preset = reg.get("3ds-sbs").unwrap();
@@ -127,12 +125,12 @@ fn prepare_subtitles_external_burn() {
     assert!(content.contains("Dialogue:"));
 }
 
+// 注：与 coverage_boost7::prepare_subtitles_embedded_extraction 非重复——
+// 本例走 Mux 模式（不产 ASS+抽取落 temp_files），对方走 Burn 模式（产 ASS）
 #[test]
-fn prepare_subtitles_embedded_extraction() {
-    let video = std::env::temp_dir().join("retrovid-e2e-assets/with_subs.mkv");
-    if !video.exists() {
-        return;
-    }
+fn prepare_subtitles_embedded_extraction_mux() {
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let video = retrovid::test_support::e2e_assets_dir().join("with_subs.mkv");
     let conv = Converter::new(bins());
     let reg = PresetRegistry::load().unwrap();
     let preset = reg.get("psvita").unwrap();
@@ -190,10 +188,8 @@ fn probe_invalid_file_error() {
 
 #[test]
 fn app_start_job_full_cycle() {
-    let asset = std::env::temp_dir().join("retrovid-e2e-assets/2d.mkv");
-    if !asset.exists() {
-        return;
-    }
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
     retrovid::test_support::isolate_config(); let mut app = AppState::new();
     app.settings.language = "zh".into();
     // 输出定向到临时目录

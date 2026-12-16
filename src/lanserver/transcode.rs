@@ -2386,7 +2386,7 @@ mod tests {
     fn seek_restart_jump_produces_target_segments() {
         let Some((ff, _fp)) = test_bins() else { return };
         // 60s 合成资产——一次性，已存在即复用
-        let asset = std::env::temp_dir().join("retrovid-e2e-assets").join("long60.mkv");
+        let asset = crate::test_support::e2e_assets_dir().join("long60.mkv");
         if !asset.exists() {
             std::fs::create_dir_all(asset.parent().unwrap()).ok();
             let st = std::process::Command::new(&ff)
@@ -2559,11 +2559,8 @@ mod tests {
     #[test]
     fn live_session_produces_hls() {
         let Some((ff, _probe)) = test_bins() else { return };
-        let dir = std::env::temp_dir().join("retrovid-e2e-assets");
-        let input = dir.join("2d.mkv");
-        if !input.exists() {
-            return; // 资产不在则跳过（e2e 会先生成）
-        }
+        if !crate::test_support::ensure_e2e_assets() { return; }
+        let input = crate::test_support::e2e_assets_dir().join("2d.mkv");
         let m = TranscodeManager::new();
         let sess = m.ensure(999, DeviceKind::Psp, &input, &ff, crate::input3d::Input3DFormat::Flat2D, None, false, 0.0).expect("会话创建");
         // 等 playlist 出现——veryfast 下数秒内
@@ -2879,10 +2876,8 @@ mod tests {
     #[test]
     fn sei_frame_packing_e2e() {
         let Some((ff, _probe)) = test_bins() else { return };
-        let asset = std::env::temp_dir().join("retrovid-e2e-assets").join("hsbs.mkv");
-        if !asset.exists() {
-            return;
-        }
+        if !crate::test_support::ensure_e2e_assets() { return; }
+        let asset = crate::test_support::e2e_assets_dir().join("hsbs.mkv");
         // 隔离输入——缓存 key=路径 hash 唯一化
         use std::sync::atomic::{AtomicU32, Ordering};
         static CNT: AtomicU32 = AtomicU32::new(0);

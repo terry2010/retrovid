@@ -23,6 +23,7 @@ fn locate_custom_valid_path() {
     let b = ffmpeg::locate(Some(abs.to_str().unwrap())).expect("自定义有效路径必须成功");
     assert!(matches!(b.source, ffmpeg::BinSource::Custom));
     assert!(b.ffmpeg.ends_with("ffmpeg"));
+    assert!(b.ffprobe.exists(), "兄弟 ffprobe 应解析（并入自 locate_matrix 去重）");
 }
 
 #[test]
@@ -144,10 +145,11 @@ fn start_with_items(items: Vec<ServeItem>) -> Option<(LanServer, u16)> {
 }
 
 fn test_video_isolated(item: u64) -> PathBuf {
-    let src = std::env::temp_dir().join("retrovid-e2e-assets").join("2d.mkv");
-    if !src.exists() {
-        return src;
+    // ffmpeg 缺失时返回不存在路径——调用方 `!video.exists()` skip 语义不变
+    if !retrovid::test_support::ensure_e2e_assets() {
+        return retrovid::test_support::e2e_assets_dir().join("2d.mkv");
     }
+    let src = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
     use std::sync::atomic::{AtomicU32, Ordering};
     static CNT: AtomicU32 = AtomicU32::new(0);
     let n = CNT.fetch_add(1, Ordering::SeqCst);
@@ -594,7 +596,11 @@ fn build_task_fallback_detects_3d() {
         return;
     }
     // 文件名含 sbs 触发 cheap 检测路径（免抽帧）——资产需真实存在供 probe
-    let dir = std::env::temp_dir().join("retrovid-e2e-assets");
+    if !retrovid::test_support::ensure_e2e_assets() {
+        eprintln!("skip: ffmpeg 不可用，e2e 资产无法生成");
+        return;
+    }
+    let dir = retrovid::test_support::e2e_assets_dir();
     let asset = dir.join("race.sbs.mkv");
     if !asset.exists() {
         // 合成最小有效 mkv——probe 只需可解析容器

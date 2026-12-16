@@ -48,83 +48,10 @@ fn ff(args: &[&str]) -> bool {
 fn ensure_assets() {
     // v0.5.2：顺扫死 PID 遗留输出目录（历史观察到 258MB 堆积）
     let _ = retrovid::tempclean::sweep_temp_dirs();
-    let dir = assets_dir();
-    // 2D 基础视频：testsrc2 + 440Hz 音轨，5s
-    gen_once(&dir.join("2d.mkv"), &[
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=5",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
-        "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
-    ]);
-    // SBS 源：左眼 testsrc2 / 右眼 smptebars（不同图案验串眼）
-    gen_once(&dir.join("sbs.mkv"), &[
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=4",
-        "-f", "lavfi", "-i", "smptebars=size=960x540:rate=24:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-filter_complex", "[0:v][1:v]hstack[out]",
-        "-map", "[out]", "-map", "2:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
-    ]);
-    // HSBS 源：hstack 后横向压缩一半（每眼 480x540 压缩态）
-    gen_once(&dir.join("hsbs.mkv"), &[
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=4",
-        "-f", "lavfi", "-i", "smptebars=size=960x540:rate=24:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-filter_complex", "[0:v][1:v]hstack,scale=iw/2:ih[out]",
-        "-map", "[out]", "-map", "2:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
-    ]);
-    // OU 源：上下排列
-    gen_once(&dir.join("ou.mkv"), &[
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=4",
-        "-f", "lavfi", "-i", "smptebars=size=960x540:rate=24:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-filter_complex", "[0:v][1:v]vstack[out]",
-        "-map", "[out]", "-map", "2:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
-    ]);
-    // 红蓝源：内容是伪红蓝风格即可——转换链对任何输入机械执行，资产只需能跑通
-    gen_once(&dir.join("anaglyph.mkv"), &[
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=960x540:rate=24:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-filter_complex", "[0:v]hue=s=0.6[out]",
-        "-map", "[out]", "-map", "1:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
-    ]);
-    // 多音轨：轨0轻声(0.05) 轨1重声(0.9)
-    gen_once(&dir.join("multi_audio.mkv"), &[
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-filter_complex", "[1:a]volume=0.05[quiet];[2:a]volume=0.9[loud]",
-        "-map", "0:v", "-map", "[quiet]", "-map", "[loud]",
-        "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
-    ]);
-    // 内嵌字幕轨视频
-    let srt_path = dir.join("embedded.srt");
-    if !srt_path.exists() {
-        std::fs::write(&srt_path, "1\n00:00:00,500 --> 00:00:03,500\n内嵌字幕测试\n").unwrap();
-    }
-    gen_once(&dir.join("with_subs.mkv"), &[
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-i", &srt_path.to_string_lossy(),
-        "-map", "0:v", "-map", "1:a", "-map", "2:s",
-        "-c:v", "libx264", "-crf", "23", "-c:a", "aac", "-c:s", "srt",
-    ]);
-    // 外挂字幕：UTF-8 + GBK
-    let utf8 = dir.join("ext_utf8.srt");
-    if !utf8.exists() {
-        std::fs::write(&utf8, "1\n00:00:00,500 --> 00:00:03,500\n外挂字幕测试ABC\n").unwrap();
-    }
-    let gbk = dir.join("ext_gbk.srt");
-    if !gbk.exists() {
-        let text = "1\n00:00:00,500 --> 00:00:03,500\n中文字幕编码\n";
-        let (encoded, _, _) = encoding_rs::GBK.encode(text);
-        std::fs::write(&gbk, encoded).unwrap();
-    }
-    // 窄幅内容（4:3）验证 pad 保底
-    gen_once(&dir.join("narrow43.mkv"), &[
-        "-y", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=24:duration=4",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
-        "-filter_complex", "[0:v]split[a][b];[a][b]hstack[out]",
-        "-map", "[out]", "-map", "1:a", "-c:v", "libx264", "-crf", "23", "-c:a", "aac",
-    ]);
+    // 标准资产集已下沉 test_support::ensure_e2e_assets（v1.0.12 测试治理——
+    // 消除"只在 e2e 生成、他文件 exists 检查静默跳过"的顺序依赖假绿）。
+    // e2e 是资产健康度的权威判定点——生成失败在此 loud fail
+    assert!(retrovid::test_support::ensure_e2e_assets(), "e2e 标准资产生成失败");
 }
 
 fn gen_once(path: &Path, args: &[&str]) {

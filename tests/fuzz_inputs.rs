@@ -46,8 +46,8 @@ fn corrupted_container_probe_clean_failure() {
         assert!(elapsed.as_secs() < 20, "{name} probe 耗时 {elapsed:?}——超时装甲失效？");
     }
     // 截断真 mkv——头部有效尾部缺失
-    let src = std::env::temp_dir().join("retrovid-e2e-assets/2d.mkv");
-    if src.exists() {
+    if retrovid::test_support::ensure_e2e_assets() {
+        let src = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
         let data = std::fs::read(&src).unwrap();
         let truncated = dir.join("truncated.mkv");
         std::fs::write(&truncated, &data[..data.len().min(4096)]).unwrap();

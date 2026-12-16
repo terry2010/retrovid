@@ -1,7 +1,7 @@
 //! UI 交互Test（egui_kittest）——覆盖 ui/* 渲染与事件路径
 //! ⚠ 质量分级 C（2026-12-15 审计标注）：本套件是覆盖率脚手架——执行分支产生行覆盖与
 //! 崩溃冒烟价值，但**不提供行为回归保护**（断言缺失或近永真）。修改代码后本套件绿
-//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 docs/TEST_QUALITY_LEDGER.md）
+//! 不等于行为正确——回归保护仰赖 e2e/lanserver_it/专用回归锁（见 tests/QUALITY.md）
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use retrovid::app::AppState;
@@ -213,8 +213,11 @@ fn topbar_cjk_output_path_no_panic() {
         |ui: &mut egui::Ui, app: &mut AppState| {
             ui::topbar::show(ui, app);
         },
-        app,
+        app
     );
+    harness.run_steps(3);
+    // 最小断言（v1.0.12 P2）：CJK 路径截断渲染后顶栏必须仍完整——不 panic 之外钉渲染契约
+    assert_exists!(harness, "Output:");
     fonts(&mut harness);
     harness.run_steps(3); // panic 即测试失败——render 存活即验证
 }
@@ -287,6 +290,20 @@ fn test_dialog_layout_toggle() {
     harness.run_steps(3);
     click_label!(harness, "Layout");
     harness.run_steps(2);
+    // 时长预设档交互（并入自 coverage_boost5 去重版——"30s" 档）
+    let clicked_30s = harness
+        .query_all_by_label_contains("30s")
+        .next()
+        .map(|n| {
+            n.click();
+            true
+        })
+        .unwrap_or(false);
+    if clicked_30s {
+        harness.run_steps(2);
+    }
+    // 最小断言（v1.0.12 P2）：布局切换+时长档交互后对话框必须仍完整渲染
+    assert_exists!(harness, "Layout");
 }
 
 #[test]

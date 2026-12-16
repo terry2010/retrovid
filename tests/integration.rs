@@ -166,6 +166,8 @@ fn preview_audio_pipe_or_graceful_degrade() {
     let input = make_input(&dir, "audio.mkv", 3);
     let b = bins();
     let stop = Arc::new(AtomicBool::new(false));
+    // 最小断言（v1.0.12 P2）：前置契约——输入素材必须真实存在，否则双分支均空转
+    assert!(input.exists(), "音频管道测试输入缺失: {}", input.display());
     // 无声卡环境应优雅失败（Err），有声卡则管道工作
     match retrovid::preview::audio::AudioPipe::spawn(&b, &input, 0.0, Some(0), stop.clone()) {
         Ok(pipe) => {

@@ -198,7 +198,33 @@ fn stream_window_live_server_states() {
     );
     let ctx = h.ctx.clone();
     retrovid::ui::install_cjk_fonts(&ctx);
-    h.run_steps(5);
+    // 除竞态（2026-12-16 CI 抓获）：harness 帧是瞬时的——真服务器线程的
+    // tokio runtime 构建+bind+状态置位是异步真时间过程，run_steps(5) 在
+    // 拥挤 CI runner 上未必覆盖=Copy 断言变轮盘。真时间轮询等 running+url
+    // 就绪；超时报错带状态诊断（error/running/ip 三字段定界下次故障）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut ready = false;
+    let mut diag = String::new();
+    while std::time::Instant::now() < deadline {
+        h.run_steps(2);
+        {
+            let st: &mut AppState = h.state_mut();
+            if let Some(srv) = &st.lan_server {
+                let status = srv.shared.status.read().unwrap();
+                diag = format!("running={} ip={:?} error={:?}", status.running, status.ip, status.error);
+                if status.error.is_some() {
+                    break; // bind 失败——无需空转，直接落断言带诊断
+                }
+                if status.running && status.url().is_some() {
+                    ready = true;
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(ready, "LAN 服务器 20s 内未进入 running+url 态——{diag}");
+    h.run_steps(2);
     // 最小断言（v1.0.12 P2）：服务器运行态必须渲染出 URL 行——Copy 按钮是其物证
     assert!(
         h.query_all_by_label_contains("Copy").count() > 0,

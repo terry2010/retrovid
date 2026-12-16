@@ -745,6 +745,9 @@ pub fn parse_apply_args(args: &[std::ffi::OsString]) -> Result<ApplyUpdatePlan, 
 /// updater 核心流程——等宿主退出→目录交换→拉起新版→清场。
 /// 任何一步失败都不影响旧版完整性（交换前失败=未动；交换失败=已回滚），
 /// 仅 staging/backup 残留垃圾（下次升级开工自清）
+/// windows-only（2026-12-16 审计修复——曾漏门控：绑定 wait_pid_exit/ulog/
+/// launch_new_instance 全 win-only 依赖，mac/linux 编译断裂 13 错）
+#[cfg(target_os = "windows")]
 pub fn run_apply_update(plan: &ApplyUpdatePlan) -> Result<(), String> {
     ulog(&plan.log, "apply-update start");
     ulog(&plan.log, &format!("waiting for host pid {} to exit", plan.pid));
@@ -1071,6 +1074,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // ———— swap/rollback 跨平台测试（2026-12-16 审计迁移——swap_install_dirs
+    // 本体全平台编译（纯 std fs 无 win 依赖），文档声明"交换逻辑可单测"——
+    // 测试却锁在 windows 门内=mac/linux CI 零覆盖。迁移兑现声明）————
+
+    fn uniq_dir_xplat(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("rv-swap-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn swap_install_dirs_swaps_and_cleans_backup() {
+        let root = uniq_dir_xplat("swap");
+        let parent = root.join("inst.example.com");
+        let dst = parent.join("RetroVid-1.0.0-windows-x64");
+        let payload = root.join("staging/payload");
+        // 旧版安装目录
+        std::fs::create_dir_all(dst.join("bin")).unwrap();
+        std::fs::write(dst.join("retrovid.exe"), b"OLD").unwrap();
+        std::fs::write(dst.join("bin/ffmpeg.exe"), b"oldff").unwrap();
+        // 新版 payload
+        std::fs::create_dir_all(payload.join("bin")).unwrap();
+        std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
+        std::fs::write(payload.join("bin/ffmpeg.exe"), b"newff").unwrap();
+
+        let backup = swap_install_dirs(&dst, &payload).unwrap();
+        assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"NEW");
+        assert_eq!(std::fs::read(dst.join("bin/ffmpeg.exe")).unwrap(), b"newff");
+        assert!(!payload.exists(), "payload 应被整体移走");
+        assert!(backup.exists(), "旧版应在 backup 位待清理");
+        assert_eq!(std::fs::read(backup.join("retrovid.exe")).unwrap(), b"OLD");
+        // 调用方清理路径
+        std::fs::remove_dir_all(&backup).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn swap_install_dirs_rolls_back_when_payload_missing() {
+        let root = uniq_dir_xplat("swaprb");
+        let dst = root.join("RetroVid-old");
+        let ghost_payload = root.join("nonexistent-payload");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("retrovid.exe"), b"OLD").unwrap();
+
+        let err = swap_install_dirs(&dst, &ghost_payload).unwrap_err();
+        assert!(err.contains("rolled back"), "应回滚: {err}");
+        assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"OLD",
+            "回滚后旧版必须归位");
+        assert!(!root.join("RetroVid-old.upd-old").exists(), "回滚后无 backup 残留");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+
     // ———————————— Windows 限定：解压/交换/updater 参数 ————————————
 
     #[cfg(target_os = "windows")]
@@ -1143,48 +1200,6 @@ mod tests {
             // 缺 ffprobe 也算 invalid——发布契约三件缺一不可
             std::fs::remove_file(good.join("bin/ffprobe.exe")).unwrap();
             assert_eq!(verify_payload(&good), Err(SelfUpdateError::PayloadInvalid));
-            let _ = std::fs::remove_dir_all(&root);
-        }
-
-        #[test]
-        fn swap_install_dirs_swaps_and_cleans_backup() {
-            let root = uniq_dir("swap");
-            let parent = root.join("inst.example.com");
-            let dst = parent.join("RetroVid-1.0.0-windows-x64");
-            let payload = root.join("staging/payload");
-            // 旧版安装目录
-            std::fs::create_dir_all(dst.join("bin")).unwrap();
-            std::fs::write(dst.join("retrovid.exe"), b"OLD").unwrap();
-            std::fs::write(dst.join("bin/ffmpeg.exe"), b"oldff").unwrap();
-            // 新版 payload
-            std::fs::create_dir_all(payload.join("bin")).unwrap();
-            std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
-            std::fs::write(payload.join("bin/ffmpeg.exe"), b"newff").unwrap();
-
-            let backup = swap_install_dirs(&dst, &payload).unwrap();
-            assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"NEW");
-            assert_eq!(std::fs::read(dst.join("bin/ffmpeg.exe")).unwrap(), b"newff");
-            assert!(!payload.exists(), "payload 应被整体移走");
-            assert!(backup.exists(), "旧版应在 backup 位待清理");
-            assert_eq!(std::fs::read(backup.join("retrovid.exe")).unwrap(), b"OLD");
-            // 调用方清理路径
-            std::fs::remove_dir_all(&backup).unwrap();
-            let _ = std::fs::remove_dir_all(&root);
-        }
-
-        #[test]
-        fn swap_install_dirs_rolls_back_when_payload_missing() {
-            let root = uniq_dir("swaprb");
-            let dst = root.join("RetroVid-old");
-            let ghost_payload = root.join("nonexistent-payload");
-            std::fs::create_dir_all(&dst).unwrap();
-            std::fs::write(dst.join("retrovid.exe"), b"OLD").unwrap();
-
-            let err = swap_install_dirs(&dst, &ghost_payload).unwrap_err();
-            assert!(err.contains("rolled back"), "应回滚: {err}");
-            assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"OLD",
-                "回滚后旧版必须归位");
-            assert!(!root.join("RetroVid-old.upd-old").exists(), "回滚后无 backup 残留");
             let _ = std::fs::remove_dir_all(&root);
         }
 

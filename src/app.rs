@@ -281,7 +281,8 @@ impl AppState {
         let settings = Settings::load();
         let registry = PresetRegistry::load().unwrap_or_else(|e| {
             tracing::error!("预设加载失败: {e}");
-            PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent")).unwrap()
+            PresetRegistry::load_with_user_dir(PathBuf::from("/nonexistent"))
+                .expect("内置预设解析失败——include_str! 编译期常量不应损坏")
         });
         let (task_tx, task_rx) = mpsc::channel::<ConversionTask>();
         let (event_tx, event_rx) = mpsc::channel::<JobEvent>();

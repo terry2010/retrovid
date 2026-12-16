@@ -251,10 +251,24 @@ fn parse_dialogue_line(line: &str, format_fields: &[String]) -> Option<SubtitleE
 }
 
 /// ASS 时间 "H:MM:SS.cc" → 毫秒
+/// 小数部分语义：≤2 位=厘秒（ASS 规范）；≥3 位按十进制分数解析
+/// （前两位厘秒+第三位起毫秒）——畸形 `.456` 若按整串当厘秒直乘会放大
+/// ~10 倍（456cs=4.56s 而非 456ms，v1.0.12 审计修复）
 pub fn parse_ass_time(ts: &str) -> Option<u64> {
     let mut parts = ts.splitn(2, '.');
     let hms = parts.next()?;
-    let cs: u64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let frac_ms: u64 = parts.next().map(|s| {
+        let digits: String = s.chars().filter(|c| c.is_ascii_digit()).take(6).collect();
+        if digits.is_empty() {
+            return 0;
+        }
+        let n: u64 = digits.parse().unwrap_or(0);
+        if digits.len() <= 2 {
+            n * 10
+        } else {
+            n / 10u64.pow((digits.len() - 3) as u32)
+        }
+    }).unwrap_or(0);
     let segs: Vec<&str> = hms.split(':').collect();
     if segs.len() != 3 {
         return None;
@@ -262,7 +276,7 @@ pub fn parse_ass_time(ts: &str) -> Option<u64> {
     let h: u64 = segs[0].trim().parse().ok()?;
     let m: u64 = segs[1].trim().parse().ok()?;
     let s: u64 = segs[2].trim().parse().ok()?;
-    Some(h * 3_600_000 + m * 60_000 + s * 1_000 + cs * 10)
+    Some(h * 3_600_000 + m * 60_000 + s * 1_000 + frac_ms)
 }
 
 /// 剥离 ASS 覆盖标签 {\pos(100,200)} 等
@@ -388,6 +402,18 @@ Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
         assert_eq!(parse_ass_time("0:00:01.00"), Some(1000));
         assert_eq!(parse_ass_time("1:23:45.67"), Some(5_025_670));
         assert_eq!(parse_ass_time("bad"), None);
+    }
+
+    /// 畸形小数位回归锁（2026-12-17 审计修复）——≥3 位按十进制分数解析，
+    /// 不得按整串当厘秒直乘（.456 曾=4.56s 错位）；≤2 位保持厘秒语义
+    #[test]
+    fn ass_time_fraction_digits() {
+        assert_eq!(parse_ass_time("0:00:01.5"), Some(1050), "1 位=厘秒 5cs=50ms");
+        assert_eq!(parse_ass_time("0:00:01.45"), Some(1450), "2 位=45cs=450ms");
+        assert_eq!(parse_ass_time("0:00:01.456"), Some(1456), "3 位=456ms 非 4.56s");
+        assert_eq!(parse_ass_time("0:00:01.4567"), Some(1456), "4+ 位截断到毫秒");
+        assert_eq!(parse_ass_time("0:00:01.005"), Some(1005), "0.005s=5ms");
+        assert_eq!(parse_ass_time("0:00:01."), Some(1000), "空小数=0");
     }
 
     #[test]

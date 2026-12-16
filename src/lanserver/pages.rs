@@ -170,6 +170,9 @@ pub struct SubTrack {
 pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<SubTrack>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, u32)]) -> String {
     let name_e = esc(name);
     let src = esc(src_url);
+    // beacon 日志的 src 走 JS 字符串上下文——esc() 的 HTML 实体在 <script>
+    // 原始文本不解码=零保护（PL/ST/jumpbar 同款类别，2026-12-17 审计补漏）
+    let src_js = esc_js(src_url);
     // Vita 起播怪癖实证规避：onclick this.play()
     let onclick = if dev == DeviceKind::Vita { " onclick=\"this.play()\"" } else { "" };
     // 字幕 track——3DS 官方规格含 "Video Subtitle"，浏览器原生开关控制（v0.8.2）。
@@ -205,13 +208,13 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
          <script>(function(){{var v=document.getElementById('v');if(!v)return;\
          function beacon(m){{try{{var x=new XMLHttpRequest();x.open('GET','/diag/log?m='+encodeURIComponent(m),true);x.send(null);}}catch(e){{}}}}\
          v.addEventListener('error',function(){{var c=v.error?(v.error.code||0):-1;\
-         beacon('player-error code='+c+' src={src}');\
+         beacon('player-error code='+c+' src={src_js}');\
          var d=document.createElement('div');\
          d.style.cssText='padding:8px;background:#522;color:#faa;font-size:13px';\
          d.innerHTML='playback error code='+c+' — エラー発生 / error';\
          document.body.insertBefore(d,v.parentNode.nextSibling);\
          }},true);\
-         v.addEventListener('stalled',function(){{beacon('player-stalled src={src}');}},true);\
+         v.addEventListener('stalled',function(){{beacon('player-stalled src={src_js}');}},true);\
          v.addEventListener('loadedmetadata',function(){{\
          var r=v.getBoundingClientRect?v.getBoundingClientRect():{{left:0,top:0,width:0,height:0}};\
          beacon('viddim vw='+v.videoWidth+'x'+v.videoHeight\
@@ -221,7 +224,7 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
          +' iw='+(window.innerWidth||0)+'x'+(window.innerHeight||0)\
          +' sw='+(screen.width||0)+'x'+(screen.height||0)\
          +' bsw='+(document.body?document.body.scrollWidth:0)+'x'+(document.body?document.body.scrollHeight:0)\
-         +' dpr='+(window.devicePixelRatio||1)+' src={src}');\
+         +' dpr='+(window.devicePixelRatio||1)+' src={src_js}');\
          }},true);\
          }})();</script>"
     );
@@ -397,6 +400,19 @@ mod tests {
         // 正常名阴性对照——普通文件名不受影响
         let ok = row_html(&row(2, "normal movie"), DeviceKind::N3ds, false);
         assert!(ok.contains("normal movie"));
+    }
+
+    /// beacon src 的 JS 上下文类别锁（2026-12-17 审计补漏）——src 同时进
+    /// HTML 属性（src="/href=" 用 esc）与 <script> JS 串（beacon 用 esc_js）。
+    /// 引号/尖括号入 src_url 时 JS 侧必须反斜杠化/unicode 转义，HTML 侧实体编码
+    #[test]
+    fn player_beacon_src_js_escaped() {
+        let html = player("x", "/f/1'?q='</script>", DeviceKind::N3ds, None, None, false, &[]);
+        // JS 上下文：' 必须 \'、< 必须 \x3c——裸 ' 即串突破、裸 <script> 终结序列
+        assert!(html.contains("src=/f/1\\'?q=\\'\\x3c/script\\x3e"), "beacon src 必须 JS 转义: {html}");
+        assert!(!html.contains("src=/f/1'?q='</script>"), "JS 串内不得存活裸引号/尖括号");
+        // HTML 属性上下文不受影响——esc 实体编码仍在
+        assert!(html.contains("src=\"/f/1'?q='&lt;/script&gt;\""), "video src 属性仍走 esc: {html}");
     }
 
     #[test]

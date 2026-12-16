@@ -109,7 +109,10 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
         // spawn 时 current_dir 设为 ASS 所在目录——路径根本不进入 filtergraph
         let ass = spec.burn_ass_file.as_ref().unwrap();
         let bare = ass.file_name().map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| escape_filter_path(&ass.to_string_lossy()));
+            .unwrap_or_else(|| ass.to_string_lossy().to_string());
+        // 转义单点化（2026-12-16 八轮审计修复）——fallback 曾预转义致此处
+        // 双重转义（\\→\\\\）。实践中不可达（burn 路径恒有文件名）
+        // 但逻辑必须正确：escape 恰一次，无论 bare/全路径
         format!(",subtitles='{}'", escape_filter_path(&bare))
     } else {
         String::new()
@@ -244,7 +247,7 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
         if burn_active {
             let ass = spec.burn_ass_file.as_ref().unwrap();
             let bare = ass.file_name().map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| escape_filter_path(&ass.to_string_lossy()));
+                .unwrap_or_else(|| ass.to_string_lossy().to_string());
             let sub_filter = format!("subtitles='{}'", escape_filter_path(&bare));
             vf = if vf.is_empty() { sub_filter } else { format!("{vf},{sub_filter}") };
         }

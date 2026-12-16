@@ -1327,6 +1327,33 @@ impl TranscodeManager {
         if !sg.done && !sg.failed && cache_complete(&sg.dir) {
             sg.done = true;
         }
+        // 消费端孤儿检测（2026-12-16 八轮审计修复）——消费端会话无 child
+        // 无 monitor，跨实例生产者死亡（强退/崩溃）后 done.flag 永不到来
+        // =无声永卡（修复前唯一脱困是重启 app）。惰性检测点顺手验证所有权
+        // 证据：flag 撤除/老化/pid 死亡则判 failed——可见失败（evict 60s
+        // 自清+重试走冷路径续转）胜过无声永卡。守卫排除：suspended（Windows
+        // kill-suspend 生产者 child=None 是合法态）、cache_complete（产出
+        // 完成的事实胜过所有权证据）
+        if !sg.done && !sg.failed
+            && sg.child.is_none()
+            && !sg.suspended.load(std::sync::atomic::Ordering::Relaxed)
+            && !cache_complete(&sg.dir)
+        {
+            let ipf = sg.dir.join("in-progress.flag");
+            let owner_alive = std::fs::read_to_string(&ipf).ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .map(pid_alive)
+                .unwrap_or(false);
+            let fresh = std::fs::metadata(&ipf).ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.elapsed().ok())
+                .map(|e| e < Duration::from_secs(120))
+                .unwrap_or(false);
+            if !(owner_alive && fresh) {
+                sg.failed = true;
+                slog(&format!("consumer orphaned: {} — 生产者所有权证据消失判 failed 促重试", sg.dir.display()));
+            }
+        }
         Some((sg.done, sg.progress_pct()))
     }
 
@@ -2049,6 +2076,51 @@ mod tests {
         // 二次 ensure——幂等返回同一会话（last_touch 刷新路径）
         let sess2 = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0).expect("二次 ensure");
         assert!(sess2.lock().unwrap().child.is_none(), "幂等共享");
+        tm.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&uniq);
+    }
+
+    /// 消费端孤儿检测回归锁（2026-12-16 八轮审计修复）——消费端会话无
+    /// child 无 monitor，生产者死亡（跨实例强退/崩溃）后 done.flag 永不
+    /// 到来=无声永卡（修复前唯一脱困是重启 app）。progress_of 惰性检测
+    /// 必须将所有权证据消失的消费端判 failed——可见失败促重试续转
+    #[test]
+    fn consumer_orphan_detected_as_failed() {
+        let Some(bins) = crate::ffmpeg::locate(None).ok() else { return };
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let uniq = std::env::temp_dir().join(format!("orphan-test-{}-{}", std::process::id(), CNT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&uniq).unwrap();
+        let input = uniq.join("o.mkv");
+        if !input.exists() {
+            let st = std::process::Command::new(&bins.ffmpeg)
+                .args(["-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24:duration=4",
+                       "-c:v", "libx264", "-crf", "30", input.to_str().unwrap()])
+                .output().expect("gen asset");
+            assert!(st.status.success());
+        }
+        let dev = crate::lanserver::device::DeviceKind::N3ds;
+        let key = cache_key(&input, dev, crate::input3d::Input3DFormat::Flat2D, false);
+        let dir = cache_root().join(&key);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.m3u8"), "#EXTM3U\n#EXTINF:4.0,\nseg00000.ts\n").unwrap();
+        std::fs::write(dir.join("seg00000.ts"), b"x").unwrap();
+        // 活锚——本进程 pid 制造合法消费端
+        std::fs::write(dir.join("in-progress.flag"), format!("{}", std::process::id())).unwrap();
+        let tm = TranscodeManager::new();
+        let sess = tm.ensure(78, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0)
+            .expect("消费端 ensure");
+        assert!(sess.lock().unwrap().child.is_none(), "消费端形态确认");
+        // 对照组——生产者证据健在时不得误判 failed
+        let (done, _) = tm.progress_of(78, dev).expect("progress");
+        assert!(!done);
+        assert!(!sess.lock().unwrap().failed, "生产者证据健在不得误判");
+        // 生产者死亡模拟——死 pid 覆写 flag（unix pid_alive 即时判死）
+        std::fs::write(dir.join("in-progress.flag"), "4000000").unwrap();
+        let _ = tm.progress_of(78, dev);
+        assert!(sess.lock().unwrap().failed, "生产者死亡必须判 failed——无声永卡修复回归锁");
         tm.kill_all();
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&uniq);

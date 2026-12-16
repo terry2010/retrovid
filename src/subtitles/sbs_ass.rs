@@ -176,6 +176,24 @@ pub fn escape_filter_path(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// escape_filter_path 语义锁（2026-12-16 八轮审计）——bare 字符集
+    /// [a-z0-9_.] 恒等；特殊字符恰一次转义（双重应用必产生 \\ 序列=
+    /// 调用侧结构 bug 的探针——command.rs fallback 双重转义修复的锁定）
+    #[test]
+    fn escape_filter_path_single_application_semantics() {
+        use super::escape_filter_path;
+        // bare 文件名字符集恒等（生产可达路径——设计保证无转义需求）
+        assert_eq!(escape_filter_path("burn_12345.ass"), "burn_12345.ass");
+        // 特殊字符恰一层反斜杠
+        assert_eq!(escape_filter_path("a:b"), "a\\:b");
+        assert_eq!(escape_filter_path("it's"), "it\\'s");
+        // 双重应用产生双倍反斜杠——证明不可叠加（结构纪律：调用点单点转义）
+        let once = escape_filter_path("a:b");
+        let twice = escape_filter_path(&once);
+        assert_ne!(once, twice, "转义非幂等——调用点必须恰一次");
+        assert!(twice.contains("\\\\"), "双重应用必含反斜杠倍增");
+    }
+
     #[test]
     fn font_name_sanitized_against_structure_injection() {
         // v1.0.1 审计修复回归锁——用户可编辑字体名含逗号/换行会破坏

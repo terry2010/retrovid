@@ -4,7 +4,7 @@
 
 ```bash
 cargo build --all-targets        # 编译（应零警告）
-cargo test --all-targets         # 全套测试（当前 520+）
+cargo test --all-targets         # 全套测试（当前 530+）
 cargo test --test e2e            # 真实ffmpeg端到端（合成片源→转换→像素反验）
 cargo llvm-cov --all-features --workspace --summary-only   # 覆盖率
 bash scripts/package_macos.sh    # macOS .app+.dmg 打包

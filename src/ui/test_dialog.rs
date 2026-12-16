@@ -970,7 +970,8 @@ impl TestDialogState {
 
         // #7：转换起点=当前播放/暂停位置——play_pos 是实时位置（含自然播放推进），
         // 优先于 seek_secs（仅拖滑条/跳过时的快照）。暂停时 play_pos 也是准确的暂停点。
-        let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(0.0);
+        let probe_ref = state.probes.get(&self.job_id);
+        let duration = probe_ref.map(|p| p.duration_secs).unwrap_or(0.0);
         if duration > 1.0 {
             self.seek_secs = self.play_pos(duration).clamp(0.0, (duration - 1.0).max(0.0));
         }
@@ -1003,6 +1004,7 @@ impl TestDialogState {
             subtitles: job.subtitles.clone(),
             burn_ass_file: None,
             mux_ass_file: None,
+            // 几何填充走共享单点 fill_input_geometry（构造后调用——见下）
             input_width: 0,
             input_height: 0,
             input_rotation: 0,
@@ -1010,6 +1012,12 @@ impl TestDialogState {
             final_style: final_style(&job, &preset),
             overwrite_ok: true, // 试转覆盖语义——重复试转不增殖
         };
+        // probe 几何填充（2026-12-16 六轮审计实证修复）——此前恒 0：
+        // zimg 链无尺寸回退 legacy swscale，而正式转换走 zimg spline36——
+        // **试转预览不代表正式输出**（缩放滤波器画质差异可感知），
+        // 试转的存在意义=WYSIWYG 被架空。去重单点与 build_task 锁步
+        let mut spec = spec;
+        crate::ffmpeg::command::fill_input_geometry(&mut spec, probe_ref);
 
         let (tx, rx) = mpsc::channel::<TestEvent>();
         self.event_rx = Some(rx);

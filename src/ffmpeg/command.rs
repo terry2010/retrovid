@@ -43,6 +43,19 @@ pub struct ConvertSpec {
 }
 
 /// 构建完整 ffmpeg 参数向量（不含 ffmpeg 可执行名本身）
+/// probe 几何填充单点（2026-12-16 六轮审计修复的根因去重）——
+/// input_width/height/rotation/interlaced 四字段决定 zimg/legacy 链分流：
+/// 全 0 回退 legacy swscale，有尺寸走 zimg spline36（topos 画质配方）。
+/// 主队列 build_task 与试转 test_dialog 两处 spec 构造**必须同语义**——
+/// 此前试转恒填 0 导致预览不代表正式输出（保真缺口）；
+/// 去重单点化防再漂移。probe 缺失=保守全 0（legacy 正确兜底）
+pub fn fill_input_geometry(spec: &mut ConvertSpec, probe: Option<&crate::ffmpeg::probe::ProbeResult>) {
+    spec.input_width = probe.map(|p| p.width).unwrap_or(0);
+    spec.input_height = probe.map(|p| p.height).unwrap_or(0);
+    spec.input_rotation = probe.map(|p| p.rotation).unwrap_or(0);
+    spec.input_interlaced = probe.map(|p| p.interlaced).unwrap_or(false);
+}
+
 pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-hide_banner".into(),
@@ -477,6 +490,27 @@ mod tests {
             final_style: AssStyleSpec::default(),
             overwrite_ok: true,
         }
+    }
+
+    /// fill_input_geometry 传播语义回归锁（2026-12-16 六轮审计）——
+    /// 试转/正式转换保真缺口的去重单点：probe 四字段必须全部传播；
+    /// probe 缺失必须全 0 回退（legacy swscale 正确兜底）
+    #[test]
+    fn fill_input_geometry_propagates_probe() {
+        let mut spec = spec_for("3ds-2d");
+        let probe = crate::ffmpeg::probe::ProbeResult {
+            width: 1920, height: 1080, rotation: 90, interlaced: true,
+            ..Default::default()
+        };
+        super::fill_input_geometry(&mut spec, Some(&probe));
+        assert_eq!((spec.input_width, spec.input_height), (1920, 1080), "尺寸必须传播");
+        assert_eq!(spec.input_rotation, 90, "旋转必须传播——90/270 宽高互换是 zimg 几何命根");
+        assert!(spec.input_interlaced, "隔行旗必须传播——yadif 插入点依赖");
+        // None 回退——legacy 兜底语义
+        let mut spec2 = spec_for("3ds-2d");
+        super::fill_input_geometry(&mut spec2, None);
+        assert_eq!((spec2.input_width, spec2.input_height, spec2.input_rotation), (0, 0, 0), "无 probe 必须全 0 回退");
+        assert!(!spec2.input_interlaced);
     }
 
     // —— zimg 链内容与几何断言（topos 配方移植的回归锁）——

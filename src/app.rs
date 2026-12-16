@@ -688,14 +688,17 @@ impl AppState {
             subtitles: job.subtitles.clone(),
             burn_ass_file: None, // worker 准备字幕后填充
             mux_ass_file: None,
-            // zimg 缩放链几何预计算输入——probe 未知则全链回退 legacy swscale
-            input_width: probe_ref.map(|p| p.width).unwrap_or(0),
-            input_height: probe_ref.map(|p| p.height).unwrap_or(0),
-            input_rotation: probe_ref.map(|p| p.rotation).unwrap_or(0),
-            input_interlaced: probe_ref.map(|p| p.interlaced).unwrap_or(false),
+            // 几何填充走共享单点 fill_input_geometry（构造后调用——去重
+            // 单点化：test_dialog 与本处锁步，防再漂移出保真缺口）
+            input_width: 0,
+            input_height: 0,
+            input_rotation: 0,
+            input_interlaced: false,
             final_style: final_style(&job, &preset),
             overwrite_ok: job.is_demo(),
         };
+        let mut spec = spec;
+        crate::ffmpeg::command::fill_input_geometry(&mut spec, probe_ref);
         Some(ConversionTask { job_id, job, preset, spec, work_dir })
     }
 

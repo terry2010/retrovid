@@ -293,8 +293,8 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              if(dn){{bar.style.display='none';}}\
              else if(tot>0){{bar.innerHTML='transcoding '+fmtT(prod)+' / '+fmtT(tot)+' — full timeline, seek freely<br>変換中 '+fmtT(prod)+' / '+fmtT(tot)+'——全長シーク可';}}\
              }}\
-             if(dn&&!doneSeen){{\
-             doneSeen=true;if(!busy)reloadAt(v.currentTime||0);\
+             if(dn&&!doneSeen&&!busy){{\
+             doneSeen=true;reloadAt(v.currentTime||0);\
              }}\
              }}\
              if(!doneSeen)setTimeout(poll,5000);\
@@ -324,7 +324,10 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              setTimeout(refresh,5000);}}\
              setTimeout(refresh,5000);\
              }})();</script>",
-            esc(&u.jumpbar_url)
+            // esc_js 非 esc（2026-12-16 九轮审计补漏）——JS 单引号字符串上下文
+            // 与 PL/ST 同类别：HTML 实体在 script 原始文本不解码=零保护+腐蚀。
+            // 现行 URL 纯数字不可利用，但类别错误必须在册为零
+            esc_js(&u.jumpbar_url)
         ))
         .unwrap_or_default();
 
@@ -419,6 +422,29 @@ mod tests {
         let html = index(DeviceKind::Psp, &[row(1, "a<b>\"’")], "http://x");
         assert!(!html.contains("flex") && !html.contains("grid"), "PSP 页禁现代布局");
         assert!(html.contains("a&lt;b&gt;"), "HTML 转义必须生效");
+    }
+
+    /// 完成重载延期语义结构锁（2026-12-16 九轮审计修复）——doneSeen 曾
+    /// 在 busy 判定**之前**无条件落锁：转码完成瞬间用户在拖动=一次性
+    /// reload 被吞，终版完整播放列表（ENDLIST/全片尾段）永不加载=尾部
+    /// 播放残缺。正确语义：doneSeen 只在真执行 reload 时落锁——busy 期
+    /// 延期而非吞没。结构断言锁定修正后的守卫形状
+    #[test]
+    fn player_done_reload_deferred_not_swallowed() {
+        let u = PlayerUpgrade {
+            playlist_url: "/pl/1".into(),
+            livestat_url: "/st/1".into(),
+            jumpbar_url: "/jb/1".into(),
+        };
+        let html = player("film", "/x.m3u8", DeviceKind::N3ds, None, Some(&u), false, &[]);
+        assert!(
+            html.contains("if(dn&&!doneSeen&&!busy)"),
+            "doneSeen 必须与 !busy 合取同判——吞没型分离判定是回归"
+        );
+        assert!(
+            !html.contains("doneSeen=true;if(!busy)"),
+            "旧吞没语形不得复活"
+        );
     }
 
     /// 字幕守望哨兵（v0.9.17）——无字幕页必须注入轮询 JS（播放中后挂的

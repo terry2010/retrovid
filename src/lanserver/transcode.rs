@@ -7,7 +7,7 @@
 //! - 关键帧对齐分片（4s）——老解码器在分片边界不花屏的前提
 //! - 闲置过期：无访问 5 分钟且转码未完→杀；完成产物 30 分钟清
 
-use crate::procx::HideConsole;
+use crate::procx::{HideConsole, pid_alive};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -25,8 +25,10 @@ pub const SEG_SECS: u32 = 4;
 // unix（mac/linux）：信号语义完整——SIGSTOP 冻结=零 CPU 零写盘，SIGCONT 秒醒。
 // windows：无 unix 信号语义。v1 退化=不挂起（no-op）——行为退回 v0.9.13 前
 //   （无观看也继续转），功能正确只是资源占用；真挂起（NtSuspendProcess）后续迭代。
-// pid_alive：unix=kill(pid,0) 精确判活；windows 无等价轻量原语——恒 true，
-//   实质判据退化给 in-progress.flag 的 mtime<120s 代理（协议本就有此设计）。
+// pid_alive 统一走 procx（v1.0.12 审计根修）：此前 windows 恒 true stub
+// 让所有权判据退化为纯 mtime 代理、消费端孤儿检测形同虚设；procx windows
+// 实装=OpenProcess+WaitForSingleObject(0)，unix=kill(0)+EPERM（顺带修正
+// 旧 unix 版 EPERM 误判死的边角）
 #[cfg(unix)]
 fn proc_suspend(pid: u32) {
     unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
@@ -40,14 +42,6 @@ fn proc_resume(pid: u32) {
 }
 #[cfg(windows)]
 fn proc_resume(_pid: u32) {}
-#[cfg(unix)]
-fn pid_alive(pid: u32) -> bool {
-    unsafe { libc::kill(pid as i32, 0) == 0 }
-}
-#[cfg(windows)]
-fn pid_alive(_pid: u32) -> bool {
-    true
-}
 
 /// 观看门控的冻结原语——平台分裂（2026-12-15 审计根修）：
 /// unix=SIGSTOP 冻结（零成本瞬时恢复）；Windows 无 SIGSTOP 等价物，
@@ -2703,8 +2697,11 @@ mod tests {
         assert!(!vf2d.contains("setsar"), "平面片 SAR 须随源保 DAR: {vf2d}");
     }
 
-    /// 观看优先调度实证——SIGSTOP/SIGCONT 状态机。
-    /// 真进程（sleep 充当 ffmpeg）验证：非活跃挂起+活跃恢复+全局无观看全恢复
+    /// 观看优先调度实证——SIGSTOP/SIGCONT 状态机（unix 限定）。
+    /// 真进程（sleep 充当 ffmpeg）验证：非活跃挂起+活跃恢复+全局无观看全恢复。
+    /// Windows 语义不同构（kill+resume 非冻结）——Windows 等价物见
+    /// reprioritize_kill_suspend_windows；ps T 态在 Windows 不可观测
+    #[cfg(unix)]
     #[test]
     fn reprioritize_suspend_resume() {
         use std::sync::atomic::Ordering;
@@ -2778,6 +2775,102 @@ mod tests {
         assert!(!String::from_utf8_lossy(&st.stdout).trim().contains('T'), "touch 唤醒后进程离开 STOP 态");
         // 清理
         m.kill_all();
+    }
+
+    /// Windows 门控实证（v1.0.12 审计补测）——freeze_or_kill_child 的
+    /// kill 语义契约：非活跃非 remux 会话 suspended 旗立起 + child 真被杀
+    /// （child=None 且 pid 不可复活）；活跃会话不动；remux 豁免不杀；
+    /// 全局无观看保持挂起不自动恢复（v0.9.15 用户裁决）。
+    /// 唤醒侧（childless+suspended→frontier respawn）由
+    /// wake_respawns_childless_suspended_session 平台无关覆盖
+    #[cfg(windows)]
+    #[test]
+    fn reprioritize_kill_suspend_windows() {
+        use std::sync::atomic::Ordering;
+        let m = TranscodeManager::new();
+        let dir = std::env::temp_dir().join(format!("retrovid-prio-win-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // cmd /c ping 充当 ffmpeg——原生 Windows 进程可杀，不依赖 MSYS 工具
+        let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let cmd = Path::new(&sysroot).join("System32").join("cmd.exe");
+        let mk = |item: u64, remux: bool| -> u32 {
+            let child = std::process::Command::new(&cmd)
+                .args(["/c", "ping", "-n", "60", "127.0.0.1"]).spawn().unwrap();
+            let pid = child.id();
+            let sess = std::sync::Arc::new(Mutex::new(Session {
+                dir: dir.clone(),
+                started: Instant::now(),
+                last_touch: Instant::now() - Duration::from_secs(3600),
+                done: false,
+                failed: false,
+                child: Some(child),
+                stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+                input_secs: Some(100.0),
+                generation: 0,
+                input: PathBuf::from("/x"),
+                ffmpeg: PathBuf::from("/bin/true"),
+                layout: crate::input3d::Input3DFormat::Flat2D,
+                interlaced: false,
+                src_fps: 0.0,
+                last_restart: None,
+                dev: DeviceKind::N3ds,
+                remux,
+                suspended: std::sync::atomic::AtomicBool::new(false),
+            }));
+            m.sessions.lock().unwrap().insert((item, DeviceKind::N3ds), sess);
+            pid
+        };
+        let pid2 = mk(2, false);   // 非活跃普通会话——必须被杀
+        let pid3 = mk(3, true);    // 非活跃 remux——豁免不杀
+        // item1 活跃观看中——不得挂起
+        let sess1 = std::sync::Arc::new(Mutex::new(Session {
+            dir: dir.clone(),
+            started: Instant::now(),
+            last_touch: Instant::now(),
+            done: false,
+            failed: false,
+            child: Some(std::process::Command::new(&cmd)
+                .args(["/c", "ping", "-n", "60", "127.0.0.1"]).spawn().unwrap()),
+            stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+            input_secs: Some(100.0),
+            generation: 0,
+            input: PathBuf::from("/x"),
+            ffmpeg: PathBuf::from("/bin/true"),
+            layout: crate::input3d::Input3DFormat::Flat2D,
+            interlaced: false,
+            src_fps: 0.0,
+            last_restart: None,
+            dev: DeviceKind::N3ds,
+            remux: false,
+            suspended: std::sync::atomic::AtomicBool::new(false),
+        }));
+        m.sessions.lock().unwrap().insert((1, DeviceKind::N3ds), sess1);
+        m.reprioritize();
+        {
+            let map = m.sessions.lock().unwrap();
+            let s1 = map[&(1, DeviceKind::N3ds)].lock().unwrap();
+            assert!(!s1.suspended.load(Ordering::Relaxed) && s1.child.is_some(), "活跃会话不得挂起");
+            let s2 = map[&(2, DeviceKind::N3ds)].lock().unwrap();
+            assert!(s2.suspended.load(Ordering::Relaxed), "非活跃会话必须挂起");
+            assert!(s2.child.is_none(), "Windows kill-suspend 必须真杀 child（child=None）");
+            assert!(!crate::procx::pid_alive(pid2), "被杀 pid 必须真死——pid_alive 实证");
+            let s3 = map[&(3, DeviceKind::N3ds)].lock().unwrap();
+            assert!(!s3.suspended.load(Ordering::Relaxed) && s3.child.is_some(),
+                "remux 会话豁免——轻载 copy 不杀");
+            assert!(crate::procx::pid_alive(pid3), "remux 豁免的进程必须仍活");
+        }
+        // 场景 2：全部转非活跃——已挂起的保持挂起不自动恢复（用户裁决）
+        for s in m.sessions.lock().unwrap().values() {
+            s.lock().unwrap().last_touch = Instant::now() - Duration::from_secs(3600);
+        }
+        m.reprioritize();
+        {
+            let map = m.sessions.lock().unwrap();
+            assert!(map[&(2, DeviceKind::N3ds)].lock().unwrap().suspended.load(Ordering::Relaxed),
+                "无观看必须保持挂起——用户禁止后台建设");
+        }
+        m.kill_all();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// SEI 端到端比特级实证——真实转码 hsbs 资产，扫描产出 TS 分片的

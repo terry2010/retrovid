@@ -40,6 +40,12 @@ pub mod test_support {
             std::fs::create_dir_all(&dir).ok();
             unsafe {
                 std::env::set_var("RETROVID_CONFIG_DIR", &dir);
+                // headless 闸（v1.0.12 审计修复）：测试进程绝不弹真实 GUI——
+                // explorer/open 弹的是 OS 级窗口，且目标目录可能先被
+                // tempclean 按死 PID 清扫（retrovid-test-config-<pid> 命中
+                // retrovid* 前缀+pid 后缀规则）→ "位置不可用" 弹窗实证。
+                // open_in_file_manager 见此 env 直接 Ok(()) 不 spawn
+                std::env::set_var("RETROVID_HEADLESS", "1");
             }
         });
     }

@@ -11,21 +11,11 @@
 use std::path::Path;
 use std::time::{SystemTime, Duration};
 
-/// 进程存活检测（unix kill(pid,0)——不实际发信号）
-#[cfg(unix)]
-fn pid_alive(pid: u32) -> bool {
-    // kill 返回 0=存活；-1 且 errno=EPERM 也算存活（无权信号但存在）
-    let r = unsafe { libc::kill(pid as i32, 0) };
-    if r == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(not(unix))]
-fn pid_alive(_pid: u32) -> bool {
-    true // 保守：非 unix 不删活物
-}
+// 进程存活判定统一走 procx（v1.0.12 审计根修）：此前非 unix 恒 true stub
+// 让 PID 后缀目录在 Windows 永不清扫——v0.5.2 泄漏修复在 Windows 完全失效。
+// procx 实现 unix=kill(0)+EPERM / windows=OpenProcess+WaitForSingleObject，
+// 语义与原 unix 版一致且 EPERM 保守判活
+use crate::procx::pid_alive;
 
 /// 清扫一条目的，返回是否删除
 fn sweep_entry(path: &Path) -> bool {

@@ -484,10 +484,20 @@ pub fn staging_dir_next_to(target_dir: &Path, latest: &str) -> PathBuf {
 /// （GUI 进程无控制台，替换阶段唯一可观测通道；app 侧 crash.log 同哲学）
 #[cfg(target_os = "windows")]
 pub fn update_log_path() -> PathBuf {
-    if let Ok(dir) = std::env::var("RETROVID_UPDATE_LOG") && !dir.is_empty() {
+    update_log_path_from(
+        std::env::var_os("RETROVID_UPDATE_LOG").as_deref(),
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+    )
+}
+
+/// 路径决策纯函数核——env 读取与判定分离（find_executable_in_path 同款
+/// 注入式可测纪律：并行测试不碰进程环境）
+#[cfg(target_os = "windows")]
+fn update_log_path_from(env_override: Option<&std::ffi::OsStr>, localappdata: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(dir) = env_override.filter(|s| !s.is_empty()) {
         return PathBuf::from(dir);
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+    if let Some(local) = localappdata {
         return PathBuf::from(local).join("RetroVid").join("update-install.log");
     }
     std::env::temp_dir().join("retrovid-update-install.log")
@@ -744,17 +754,28 @@ pub fn parse_apply_args(args: &[std::ffi::OsString]) -> Result<ApplyUpdatePlan, 
 
 /// updater 核心流程——等宿主退出→目录交换→拉起新版→清场。
 /// 任何一步失败都不影响旧版完整性（交换前失败=未动；交换失败=已回滚），
-/// 仅 staging/backup 残留垃圾（下次升级开工自清）
+/// 仅 staging/backup 残留垃圾（下次升级开工自清）。
 /// windows-only（2026-12-16 审计修复——曾漏门控：绑定 wait_pid_exit/ulog/
-/// launch_new_instance 全 win-only 依赖，mac/linux 编译断裂 13 错）
+/// launch_new_instance 全 win-only 依赖，mac/linux 编译断裂 13 错）。
+/// 每步失败落步骤级日志——本日志是无控制台 updater 的唯一诊断通道，
+/// 裸 `?` 上抛会让日志停在步骤名后无错误原文（审计补记）
 #[cfg(target_os = "windows")]
 pub fn run_apply_update(plan: &ApplyUpdatePlan) -> Result<(), String> {
     ulog(&plan.log, "apply-update start");
     ulog(&plan.log, &format!("waiting for host pid {} to exit", plan.pid));
     // 超时 10min 兜底——宿主卡死不阻塞升级判定太久；超时=放弃（交换未开始）
-    wait_pid_exit(plan.pid, std::time::Duration::from_secs(600), &plan.log)?;
+    if let Err(e) = wait_pid_exit(plan.pid, std::time::Duration::from_secs(600), &plan.log) {
+        ulog(&plan.log, &format!("wait host exit failed: {e}"));
+        return Err(e);
+    }
     ulog(&plan.log, "host exited — exchanging install dir");
-    let backup = swap_install_dirs(&plan.dst, &plan.payload)?;
+    let backup = match swap_install_dirs(&plan.dst, &plan.payload) {
+        Ok(b) => b,
+        Err(e) => {
+            ulog(&plan.log, &format!("exchanging install dir failed: {e}"));
+            return Err(e);
+        }
+    };
     ulog(&plan.log, &format!("swap done — launching {}", plan.dst.join(UPDATE_EXE_NAME).display()));
     // 拉起新版——失败非致命：新版已在位，用户可手动启动（日志留证）
     match launch_new_instance(&plan.dst) {
@@ -1127,8 +1148,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 陈旧 .upd-old 残留（上次升级失败遗留）必须先清再换——
+    /// rename 到已存在目录必败，不清=升级必死（v1.0.12 审计补测，
+    /// 与上方 swap 用例同批跨平台迁移）
+    #[test]
+    fn swap_install_dirs_clears_stale_backup() {
+        let root = uniq_dir_xplat("swap-stale");
+        let dst = root.join("RetroVid-old");
+        let payload = root.join("payload");
+        let stale = root.join("RetroVid-old.upd-old");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("retrovid.exe"), b"OLD").unwrap();
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
+        // 上次失败残留的 backup
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("junk.txt"), b"STALE").unwrap();
 
-    // ———————————— Windows 限定：解压/交换/updater 参数 ————————————
+        let backup = swap_install_dirs(&dst, &payload).unwrap();
+        assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"NEW");
+        assert_eq!(backup, stale, "backup 路径必须是标准 .upd-old 名");
+        assert!(!backup.join("junk.txt").exists(), "陈旧残留必须被清掉");
+        assert_eq!(std::fs::read(backup.join("retrovid.exe")).unwrap(), b"OLD");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// dst 不存在——move aside 必败，错误必须明确且不产生 backup 残留
+    #[test]
+    fn swap_install_dirs_missing_dst_errors() {
+        let root = uniq_dir_xplat("swap-missing");
+        let dst = root.join("ghost-install"); // 从不创建
+        let payload = root.join("payload");
+        std::fs::create_dir_all(&payload).unwrap();
+        let err = swap_install_dirs(&dst, &payload).unwrap_err();
+        assert!(err.contains("move install dir aside failed"), "错误语义: {err}");
+        assert!(payload.exists(), "失败不得吞掉 payload");
+        assert!(!root.join("ghost-install.upd-old").exists(), "不得有 backup 残留");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+
+    // ———————————— Windows 限定：解压/updater 参数 ————————————
 
     #[cfg(target_os = "windows")]
     mod windows {
@@ -1316,6 +1376,247 @@ mod tests {
             assert!(!parent.join("RetroVid-9.9.9-windows-x64.upd-old").exists(), "backup 应被清理");
             let log = std::fs::read_to_string(root.join("apply.log")).unwrap();
             assert!(log.contains("apply-update done"), "日志应记录完成: {log}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// payload 契约：缺 retrovid.exe 本体也必须拒（此前只锁了缺 ffprobe）
+        #[test]
+        fn verify_payload_rejects_missing_exe() {
+            let root = uniq_dir("verify-noexe");
+            let p = root.join("payload");
+            std::fs::create_dir_all(p.join("bin")).unwrap();
+            std::fs::write(p.join("bin/ffmpeg.exe"), b"x").unwrap();
+            std::fs::write(p.join("bin/ffprobe.exe"), b"x").unwrap();
+            assert_eq!(verify_payload(&p), Err(SelfUpdateError::PayloadInvalid),
+                "缺 retrovid.exe 必须拒");
+            // 目录整体不存在同样拒（不 panic）
+            assert_eq!(verify_payload(&root.join("ghost")), Err(SelfUpdateError::PayloadInvalid));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// 解压消毒面补全——enclosed_name 的 Windows 语义逐条钉死：
+        /// ①显式目录项建目录 ②绝对路径前缀剥离后仍落 dest 内（contained
+        ///  非 skipped——zip 9.x 有意行为）③ADS 冒号名/DOS 设备名/反斜杠
+        ///  穿越返回 None 被跳过
+        #[test]
+        fn extract_zip_payload_sanitizes_platform_traps() {
+            let root = uniq_dir("extract-traps");
+            let zip_path = root.join("p.zip");
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            zw.add_directory("emptydir/", opt).unwrap();
+            for (name, data) in [
+                ("retrovid.exe", &b"EXE"[..]),
+                ("/abs_escape.txt", b"ABS"),       // 绝对路径——前缀剥离后落 dest 内
+                ("C:/win_abs.txt", b"WABS"),       // 盘符前缀同上
+                ("ads:file.txt", b"ADS"),          // NTFS ADS 冒号——Windows 拒
+                ("CON.txt", b"DEV"),               // DOS 设备名——Windows 拒
+                ("..\\win_evil.txt", b"BAD"),      // 反斜杠穿越——Utf8WindowsPath 双分隔符解析
+                ("nested/deep/file.txt", b"NEST"),
+            ] {
+                zw.start_file(name, opt).unwrap();
+                use std::io::Write as _;
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+
+            let dest = root.join("payload");
+            extract_zip_payload(&zip_path, &dest).unwrap();
+            // 目录项真实建目录
+            assert!(dest.join("emptydir").is_dir(), "显式目录项必须建目录");
+            // 绝对路径被剥离为 dest 内相对名——contained 而非逃逸也非跳过
+            assert_eq!(std::fs::read(dest.join("abs_escape.txt")).unwrap(), b"ABS");
+            assert_eq!(std::fs::read(dest.join("win_abs.txt")).unwrap(), b"WABS");
+            assert!(!Path::new("/").join("abs_escape.txt").exists()
+                && !Path::new("C:/").join("abs_escape.txt").exists(), "绝对路径不得落到 dest 外");
+            // ADS/设备名/反斜杠穿越全部拒收
+            assert!(!dest.join("ads:file.txt").exists() && !dest.join("ads").exists(), "ADS 名必须跳过");
+            assert!(!dest.join("CON.txt").exists(), "DOS 设备名必须跳过");
+            assert!(!dest.join("win_evil.txt").exists() && !root.join("win_evil.txt").exists(),
+                "反斜杠穿越必须跳过");
+            assert_eq!(std::fs::read(dest.join("nested/deep/file.txt")).unwrap(), b"NEST");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// pid 复用防御实证——活进程但镜像名非 retrovid.exe：
+        /// wait_pid_exit 必须在首个复核周期（~0.5s）判"宿主已退出"放行，
+        /// 而非傻等超时。直接 spawn cmd.exe（不改名）作外来进程
+        #[test]
+        fn wait_pid_exit_foreign_image_returns_early() {
+            let root = uniq_dir("waitpid-foreign");
+            let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let mut child = std::process::Command::new(
+                Path::new(&sysroot).join("System32").join("cmd.exe"))
+                .args(["/c", "ping", "-n", "60", "127.0.0.1"]).spawn().unwrap();
+            let pid = child.id();
+            let log = root.join("u.log");
+            let start = std::time::Instant::now();
+            // 30s 超时——若无镜像名复核会傻等到 Err；正确实现 ~0.5s 即 Ok
+            wait_pid_exit(pid, std::time::Duration::from_secs(30), &log).unwrap();
+            assert!(start.elapsed() < std::time::Duration::from_secs(10),
+                "外来镜像必须早退不得久等: {:?}", start.elapsed());
+            let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(log_text.contains("reused by foreign process"), "日志应记复用判定: {log_text}");
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// launch 成功路径——payload exe 是真实可执行体（whoami.exe 改名
+        /// 充当）：spawn 必须 Ok 且子进程自行退出（不等待——detached 语义）
+        #[test]
+        fn launch_new_instance_spawns_real_exe() {
+            let root = uniq_dir("launch");
+            let dst = root.join("RetroVid-9.9.9-windows-x64");
+            std::fs::create_dir_all(&dst).unwrap();
+            let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let donor = Path::new(&sysroot).join("System32").join("whoami.exe");
+            if !donor.exists() {
+                // 极端精简系统缺 whoami——退 ping.exe（无参也立即退出报用法）
+                std::fs::copy(Path::new(&sysroot).join("System32").join("ping.exe"),
+                    dst.join(UPDATE_EXE_NAME)).unwrap();
+            } else {
+                std::fs::copy(&donor, dst.join(UPDATE_EXE_NAME)).unwrap();
+            }
+            launch_new_instance(&dst).expect("真实 exe 必须 spawn 成功");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// parse_apply_args 边角补全——非 UTF-8 flag/trailing 缺值/--log 默认
+        #[test]
+        fn parse_apply_args_edge_cases() {
+            // 非 UTF-8 flag（孤代理 UTF-16）——必须 Err 而非 panic/误解析
+            #[cfg(windows)]
+            {
+                use std::os::windows::ffi::OsStringExt;
+                let bad_flag = std::ffi::OsString::from_wide(&[0xD800u16]);
+                let args: Vec<std::ffi::OsString> = [
+                    bad_flag,
+                    std::ffi::OsString::from("--pid"), std::ffi::OsString::from("1"),
+                    std::ffi::OsString::from("--dst"), std::ffi::OsString::from("d"),
+                    std::ffi::OsString::from("--payload"), std::ffi::OsString::from("p"),
+                    std::ffi::OsString::from("--staging"), std::ffi::OsString::from("s"),
+                ].into_iter().collect();
+                let err = parse_apply_args(&args).unwrap_err();
+                assert!(err.contains("non-utf8"), "非 UTF-8 flag 错误语义: {err}");
+            }
+            // 尾部 flag 无值——missing value 必须 Err
+            let trailing: Vec<std::ffi::OsString> = [
+                "--apply-update", "--pid", "1", "--dst", "d", "--payload", "p",
+                "--staging", "s", "--log",
+            ].iter().map(std::ffi::OsString::from).collect();
+            assert!(parse_apply_args(&trailing).is_err(), "尾部缺值必须拒");
+            // --log 缺省=update_log_path()——参数契约默认通道
+            let no_log: Vec<std::ffi::OsString> = [
+                "--apply-update", "--pid", "7", "--dst", "d", "--payload", "p", "--staging", "s",
+            ].iter().map(std::ffi::OsString::from).collect();
+            let p = parse_apply_args(&no_log).unwrap();
+            assert_eq!(p.log, update_log_path(), "--log 缺省必须走默认日志路径");
+        }
+
+        /// update_log_path 决策矩阵——override 优先/空 override 回落/
+        /// LOCALAPPDATA 拼合/temp 兜底（纯函数注入不碰 env）
+        #[test]
+        fn update_log_path_decision_matrix() {
+            use std::ffi::OsStr;
+            let ov = OsStr::new(r"D:\logs\custom.log");
+            let la = OsStr::new(r"C:\Users\x\AppData\Local");
+            assert_eq!(update_log_path_from(Some(ov), Some(la)), PathBuf::from(ov),
+                "显式 override 必须胜出");
+            assert_eq!(update_log_path_from(Some(OsStr::new("")), Some(la)),
+                PathBuf::from(la).join("RetroVid").join("update-install.log"),
+                "空 override 必须回落");
+            assert_eq!(update_log_path_from(None, Some(la)),
+                PathBuf::from(la).join("RetroVid").join("update-install.log"));
+            assert_eq!(update_log_path_from(None, None),
+                std::env::temp_dir().join("retrovid-update-install.log"));
+        }
+
+        /// ulog 行为锁——父目录自建+追加写+时间戳前缀
+        #[test]
+        fn ulog_creates_parents_and_appends() {
+            let root = uniq_dir("ulog");
+            let log = root.join("deep/nested/u.log");
+            ulog(&log, "first message");
+            ulog(&log, "second message");
+            let text = std::fs::read_to_string(&log).unwrap();
+            assert!(text.contains("first message") && text.contains("second message"),
+                "两条都必须落盘: {text}");
+            assert_eq!(text.lines().count(), 2, "追加语义不得覆盖: {text}");
+            assert!(text.lines().all(|l| l.starts_with('[')), "行必须带时间戳前缀: {text}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// cleanup_dir_retry——不存在目录立即返回（不空转 6s）；
+        /// 存在目录首轮即清
+        #[test]
+        fn cleanup_dir_retry_semantics() {
+            let root = uniq_dir("cleanup");
+            let log = root.join("u.log");
+            let ghost = root.join("nonexistent");
+            let start = std::time::Instant::now();
+            cleanup_dir_retry(&ghost, &log);
+            assert!(start.elapsed() < std::time::Duration::from_secs(2),
+                "不存在目录必须立即返回不得空转重试");
+            let real = root.join("junk");
+            std::fs::create_dir_all(&real).unwrap();
+            std::fs::write(real.join("x"), b"x").unwrap();
+            cleanup_dir_retry(&real, &log);
+            assert!(!real.exists(), "存在目录必须被清掉");
+            assert!(log.exists(), "清理动作应留日志");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// spawn_installer windows 分支——真实 cmd.exe /c exit 必须 Ok，
+        /// 不存在程序必须 Err（不 panic）
+        #[test]
+        fn spawn_installer_windows_contract() {
+            let root = uniq_dir("spawn-inst");
+            let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let cmd = Path::new(&sysroot).join("System32").join("cmd.exe");
+            let args = vec![
+                std::ffi::OsString::from("/c"),
+                std::ffi::OsString::from("exit"),
+                std::ffi::OsString::from("0"),
+            ];
+            spawn_installer(&cmd, &args).expect("cmd.exe /c exit 必须 spawn 成功");
+            let ghost = root.join("ghost.exe");
+            assert!(spawn_installer(&ghost, &[]).is_err(), "不存在程序必须 Err");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        /// run_apply_update 失败路径不毁目录——宿主 pid 瞬死但 dst 不存在：
+        /// swap 必败→Err 上抛，payload/staging 原样保留，日志记 FAILED
+        #[test]
+        fn run_apply_update_swap_failure_preserves_everything() {
+            let root = uniq_dir("apply-fail");
+            let staging = root.join(".retrovid-update");
+            let payload = staging.join("payload");
+            std::fs::create_dir_all(&payload).unwrap();
+            std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
+            let dst = root.join("ghost-install"); // 不存在——swap 必败
+            let mut host = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+            let pid = host.id();
+            let _ = host.wait();
+            let log = root.join("apply.log");
+            let plan = ApplyUpdatePlan {
+                pid,
+                dst: dst.clone(),
+                payload: payload.clone(),
+                staging: staging.clone(),
+                log: log.clone(),
+            };
+            let err = run_apply_update(&plan).unwrap_err();
+            assert!(err.contains("move install dir aside failed") || err.contains("payload move failed"),
+                "swap 失败错误语义: {err}");
+            assert!(!dst.exists(), "失败不得造出半成品 dst");
+            assert!(payload.exists(), "payload 不得被吞");
+            assert!(staging.exists(), "staging 不得被清（所有权未移交成功）");
+            let log_text = std::fs::read_to_string(&log).unwrap();
+            assert!(log_text.contains("exchanging install dir failed"),
+                "步骤级失败必须落日志（无控制台唯一诊断通道）: {log_text}");
             let _ = std::fs::remove_dir_all(&root);
         }
     }

@@ -94,17 +94,31 @@ impl eframe::App for RetroVidApp {
 }
 
 
-/// 按 pid 直杀 ffmpeg（unix=SIGKILL 瞬杀）。Windows 无 libc::kill——
-/// 退化保留 400ms 宽限由 worker 读循环 observe-kill（平台退化清单同款，
-/// AGENTS.md windows 退化记载一致）
+/// 按 pid 直杀 ffmpeg——unix=SIGKILL / windows=TerminateProcess（v1.0.12
+/// 审计根修：此前 windows no-op 退化，on_exit 只能赌 400ms 宽限内 worker
+/// 观察到 cancel；直杀语义两平台拉齐）。失败静默——pid 可能已退出或被
+/// 复用，退出清理路径自身不可失败（与 unix SIGKILL 同风险面）
 #[cfg(unix)]
 pub(crate) fn kill_pid_gracefully(pid: u32) {
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn kill_pid_gracefully(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !h.is_null() {
+            let _ = TerminateProcess(h, 1);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn kill_pid_gracefully(_pid: u32) {
-    // windows 退化——见上注释
+    // 未知平台退化——无对应原语时保留 worker 宽限观察路径
 }
 
 /// 独立 OS 窗口（原生视口）——三窗统一外壳。

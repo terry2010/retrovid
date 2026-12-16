@@ -449,10 +449,25 @@ impl AppState {
     /// 4. 无空位 → pending 队列（不再互相覆盖丢失）
     fn attach_subtitle(&mut self, sub: PathBuf, multi: bool) {
         let stem = sub.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-        // 1. 文件名匹配
-        let matched_id = self.queue.jobs.iter().find(|j| {
-            j.input.file_stem().map(|s| s.to_string_lossy().to_lowercase()) == Some(stem.clone())
-        }).map(|j| j.id);
+        // 1. 文件名匹配——精确优先；语言标记前缀兜底（2026-12-16 审计实证修复）：
+        // `Ep02.chs.srt` 的 stem 是 `ep02.chs` 永不在精确层命中 `ep02`，
+        // 批量场景落"首个无字幕任务"分支=错挂级联（Ep04.chs 挂 Ep03 头上）。
+        // 正确语义：视频 stem 是字幕 stem 的**点分前缀**即语言标记变体——
+        // 取最长视频 stem（最具体防误中）；边界必须 `.`（Ep01x 不命中 Ep01）
+        let vstem = |j: &crate::queue::Job| j.input.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let exact = self.queue.jobs.iter().find(|j| Some(vstem(j)) == Some(stem.clone())).map(|j| j.id);
+        let matched_id = exact.or_else(|| {
+            self.queue.jobs.iter()
+                .filter(|j| {
+                    let vs = vstem(j);
+                    !vs.is_empty()
+                        && stem.len() > vs.len()
+                        && stem.starts_with(&vs)
+                        && stem.as_bytes()[vs.len()] == b'.'
+                })
+                .max_by_key(|j| vstem(j).len())
+                .map(|j| j.id)
+        });
         // 2/3. 目标选择
         let target = matched_id
             .or(if multi {

@@ -511,6 +511,19 @@ async fn diag_hls_seg(State(shared): State<Arc<Shared>>, Path(seg): Path<String>
     serve_hls_file(&a.hls_dir.join(&seg), false).await
 }
 
+/// 信标消息消毒（2026-12-16 审计修复）——`/diag/log?m=` 是 LAN 无认证写入面：
+/// 修复前原文进 server.log+stderr+访问环三通道——①换行符=日志行伪造/注入
+/// （一条请求任意捏造多行假信标，污染事后取证链）②无界长度=磁盘放大
+/// （server.log append-only，spyware 级刷屏）。
+/// 合法信标是单行短文本（viddim/postseek 实测最长百余字符）——
+/// 512 封顶+控制字符剥离不损任何正当用途
+pub(crate) fn sanitize_beacon(m: &str) -> String {
+    m.chars()
+        .filter(|c| !c.is_control())
+        .take(512)
+        .collect()
+}
+
 /// 诊断信标——3DS 实验结果回传：访问日志环+stderr 双通道
 /// （stderr 给终端盯梢，日志环给串流窗口 UI——用户任选通路发回）
 async fn diag_log(
@@ -518,7 +531,7 @@ async fn diag_log(
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    let m = params.get("m").cloned().unwrap_or_default();
+    let m = sanitize_beacon(&params.get("m").cloned().unwrap_or_default());
     // 容错写——HTTP handler 内 panic 虽被 tokio 隔离但杀任务即断 diag 链；
     // 管道截断/关闭 stderr 场景 eprintln 自身会 panic（v1.0.1 崩溃报告教训）
     {
@@ -895,7 +908,13 @@ pub(crate) fn fullwindow(text: &str, total_secs: f64, min_seq: u32) -> String {
     // 用户点 1:05:00 落在错误分片=“跳转无效”。洞区+尾部统一补占位条目，
     // 时间轴恒线性；占位分片请求走既有挂起/seek_restart 回填链自愈。
     // 占位时长=网格 4s（真值仅回填后可知，期间 ≤分钟级漂移，回填即消失）
-    let mut out = String::with_capacity(text.len() + (n_total - min_seq.min(last)) as usize * 40);
+    // 容量估算必须饱和算术（2026-12-16 审计实证修复）——probe 低估时长时
+    // last 可超 n_total（容器 duration vs 实际流长失配真实存在），用户 seg
+    // 参数抬高 min_seq 后裸减 u32 下溢：debug panic/release 环绕成 43 亿级
+    // 乘 40B 的 with_capacity=alloc abort 进程级死亡——LAN 无认证 craft
+    // 请求杀死整个 app 的 DoS 面（回归锁 fullwindow_survives）
+    let cap_entries = n_total.saturating_sub(min_seq.min(last)) as usize;
+    let mut out = String::with_capacity(text.len() + cap_entries.min(4096) * 40);
     for line in &head {
         if line.starts_with("#EXT-X-ENDLIST") {
             continue;
@@ -1025,8 +1044,50 @@ async fn serve_hls_file(path: &std::path::Path, no_cache: bool) -> Response {
 mod tests {
     // 集成测试走 tests/lanserver_it.rs——真实起服务器+reqwest 断言
 
+    /// fullwindow 容量算术下溢回归锁（2026-12-16 审计实证修复）——
+    /// probe 低估时长（容器 duration vs 实际流长失配是真实存在）时
+    /// last 可超 n_total；用户 seg 参数把 min_seq 抬过 n_total 后
+    /// `n_total - min_seq.min(last)` u32 下溢：debug panic/release 环绕
+    /// 成 ~43 亿×40字节=171GB with_capacity=alloc abort**进程级死亡**。
+    /// LAN 无认证触达面——一个 craft 请求杀死整个 app
+    #[test]
+    fn fullwindow_survives_probe_underestimate() {
+        // 真实分片到 seg100，但 probe 时长只对应 90 片（低估场景）
+        let mut text = String::from("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n");
+        for i in [95, 96, 98, 99, 100] {
+            // 故意缺 97——中洞绕过"连续且尾齐"提前返回，手术路径必达
+            text.push_str(&format!("#EXTINF:4.000000,\nseg{i:05}.ts\n"));
+        }
+        let total_secs = 90.0 * 4.0; // n_total=90 < last=100——probe 低估
+        // 不得 panic/abort——输出合理降级
+        let out = super::fullwindow(&text, total_secs, 95);
+        assert!(out.contains("seg00095.ts"), "实存分片必须保留");
+        // 超产区分片存在照发（注释语义）
+        assert!(out.contains("seg00100.ts"));
+    }
+
     /// playlist 手术文本逻辑——直接合成 playlist 覆盖：
     /// 头部直通/sequence 改写/起点前剔除/ENDLIST 保留/边缘（单分片/越界）
+    /// 信标消毒回归锁（2026-12-16 审计修复）——换行注入+无界写入双面
+    #[test]
+    fn beacon_sanitized_against_injection() {
+        // 换行伪造——一条请求不得写多行（取证链完整性）
+        let dirty = "viddim cw=320\n[3DS-DIAG] forged-line evil";
+        let clean = super::sanitize_beacon(dirty);
+        assert!(!clean.contains('\n'), "换行必须剥离: {clean:?}");
+        assert!(!clean.contains("forged-line evil\n"), "注入行不得成型");
+        // 控制字符全剥离（\r \t \0 同族）
+        assert_eq!(super::sanitize_beacon("a\rb\tc\0d"), "abcd");
+        // 长度封顶——512 字符截断
+        let long = "x".repeat(5000);
+        assert_eq!(super::sanitize_beacon(&long).chars().count(), 512);
+        // 正当信标原文无损——viddim 真实形态（ASCII+空格+等号无控制符）
+        let legit = "viddim cw=320 ch=96 vw=320 vh=240 iw=800 sw=320";
+        assert_eq!(super::sanitize_beacon(legit), legit);
+        // 中文信标保留（非控制符）
+        assert_eq!(super::sanitize_beacon("测试信标"), "测试信标");
+    }
+
     #[test]
     fn embedded_track_label_mapping() {
         // ISO 三字母/两字母同族归一——国人资源内嵌轨实测分布

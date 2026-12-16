@@ -25,6 +25,30 @@ pub(crate) fn esc_pub(s: &str) -> String {
     esc(s)
 }
 
+/// JS 单引号字符串字面量转义（2026-12-16 审计修复）——`<script>` 是 HTML
+/// 原始文本上下文：HTML 实体**不被解码**——esc() 在 JS 字符串里零保护
+/// 反而腐蚀 &。正确语义=JS 层转义：反斜杠/引号/换行反斜杠化，
+/// `<`/`>` 一律 unicode 转义——`</script>` 序列在 JS 字符串内同样终结
+/// script 块（HTML 解析器不识别 JS 字符串边界）——JS-in-HTML 经典突破面
+pub(crate) fn esc_js(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '<' => out.push_str("\\x3c"),
+            '>' => out.push_str("\\x3e"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -279,8 +303,8 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
              x.send(null);}}\
              setTimeout(poll,5000);\
              }})();</script>",
-            pl = esc(&u.playlist_url),
-            st = esc(&u.livestat_url)
+            pl = esc_js(&u.playlist_url),
+            st = esc_js(&u.livestat_url)
         ))
         .unwrap_or_default();
 
@@ -345,6 +369,23 @@ mod tests {
     /// {name} 畸形文件名防腐回归锁（2026-12-16 审计实证）——
     /// format! 内联捕获已替换 {name}，尾随 .replace 是双替换腐蚀面：
     /// 文件名含字面 {name} 时输出 xx{name}yy 畸形（死代码非死害）
+    /// esc_js 类别正确性回归锁（2026-12-16 审计修复）——script 原始文本
+    /// 上下文里 HTML 实体零保护，JS 层转义才是正解
+    #[test]
+    fn esc_js_breakout_resistant() {
+        // 引号突破——' 必须反斜杠化
+        assert_eq!(super::esc_js("x'y"), "x\\'y");
+        // </script> 终结突破——< 必须 unicode 转义（HTML 解析器无视 JS 字符串边界）
+        assert!(!super::esc_js("</script>").contains("</"), "script 终结序列不得存活");
+        assert_eq!(super::esc_js("</script>"), "\\x3c/script\\x3e");
+        // 反斜杠自身——先转义
+        assert_eq!(super::esc_js("a\\b"), "a\\\\b");
+        // 换行——JS 单引号串禁字面换行
+        assert_eq!(super::esc_js("l1\nl2"), "l1\\nl2");
+        // 正常 URL 原文无损（数字+斜杠+问号等号全不在转义集）
+        assert_eq!(super::esc_js("/live/3/3ds/index.m3u8"), "/live/3/3ds/index.m3u8");
+    }
+
     #[test]
     fn row_html_literal_brace_name_not_doubled() {
         let html = row_html(&row(1, "x{name}y"), DeviceKind::N3ds, false);

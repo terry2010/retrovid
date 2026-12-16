@@ -204,6 +204,51 @@ fn subtitle_filename_matching() {
     assert!(matches!(job.subtitles.source, retrovid::subtitles::SubtitleSource::External(_)), "stem 匹配挂载");
 }
 
+/// 语言标记字幕挂载回归锁（2026-12-16 审计实证修复）——修复前 stem 精确
+/// 匹配对 `Movie.chs.srt` 类语言标记字幕永不命中（stem 含 .chs 尾巴），
+/// 批量场景落"首个无字幕任务"分支=错挂级联（Ep04.chs 挂到 Ep03 头上一类）。
+/// 正确语义：视频 stem 是字幕 stem 的点分前缀即命中，最长前缀优先
+#[test]
+fn language_tagged_subtitle_matches_video() {
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.language = "en".into();
+    // 三集连排——Ep02 有字幕 Ep01/03 无（错位陷阱：错逻辑会把 Ep02 的字幕挂 Ep01）
+    let dir = std::env::temp_dir().join(format!("retrovid-submatch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for ep in ["Ep01", "Ep02", "Ep03"] {
+        std::fs::write(dir.join(format!("{ep}.mkv")), b"x").unwrap();
+    }
+    app.add_files(vec![
+        dir.join("Ep01.mkv"), dir.join("Ep02.mkv"), dir.join("Ep03.mkv"),
+    ]);
+    // 语言标记字幕——必须挂 Ep02 不是 Ep01
+    app.add_files_with_subtitle_routing(vec![dir.join("Ep02.chs.srt")]);
+    let ep02 = app.queue.jobs.iter().find(|j| j.input.file_stem().unwrap() == "Ep02").unwrap();
+    assert!(
+        matches!(ep02.subtitles.source, retrovid::subtitles::SubtitleSource::External(_)),
+        "语言标记字幕必须挂同名视频 Ep02（而非落到 Ep01）"
+    );
+    // Ep01/Ep03 不得被染指
+    let ep01 = app.queue.jobs.iter().find(|j| j.input.file_stem().unwrap() == "Ep01").unwrap();
+    assert!(matches!(ep01.subtitles.source, retrovid::subtitles::SubtitleSource::None), "Ep01 不得误挂");
+    // 多段标记 zh-TW 同语义
+    let mut app2 = AppState::new();
+    app2.add_files(vec![dir.join("Ep01.mkv")]);
+    app2.add_files_with_subtitle_routing(vec![dir.join("Ep01.zh-TW.srt")]);
+    assert!(matches!(app2.queue.jobs[0].subtitles.source, retrovid::subtitles::SubtitleSource::External(_)), "多段语言标记同须命中");
+    // 最长前缀优先——Ep01x.chs 必须挂 Ep01x 不是 Ep01（短前缀误中陷阱）
+    std::fs::write(dir.join("Ep01x.mkv"), b"x").unwrap();
+    let mut app3 = AppState::new();
+    app3.add_files(vec![dir.join("Ep01.mkv"), dir.join("Ep01x.mkv")]);
+    app3.add_files_with_subtitle_routing(vec![dir.join("Ep01x.chs.srt")]);
+    let ep01x = app3.queue.jobs.iter().find(|j| j.input.file_stem().unwrap() == "Ep01x").unwrap();
+    assert!(matches!(ep01x.subtitles.source, retrovid::subtitles::SubtitleSource::External(_)),
+        "最长前缀必须胜（Ep01x.chs→Ep01x）");
+    let ep01_in3 = app3.queue.jobs.iter().find(|j| j.input.file_stem().unwrap() == "Ep01").unwrap();
+    assert!(matches!(ep01_in3.subtitles.source, retrovid::subtitles::SubtitleSource::None), "短前缀不得抢挂");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// pending 队列 FIFO：多个 pending 字幕按序挂到后续入队视频
 #[test]
 fn pending_queue_fifo_distribution() {

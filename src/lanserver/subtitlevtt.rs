@@ -17,10 +17,23 @@ fn cache_dir() -> PathBuf {
 
 /// srt→vtt 纯文本转换——srt 与 vtt 时间码只差小数点符号（','→'.'）
 /// 序号行 vtt 允许保留（作为 cue identifier）。字符集上游已保证 utf8
+/// 时间戳行判定（2026-12-16 审计修复）——必须**行首锚定**时间戳形态：
+/// 修复前 `contains(" --> ")` 判据把含箭头的**对话文本行**误当时间轴行，
+/// 行内逗号全被转点=文本腐蚀（"Well, actually --> no"→"Well. actually --> no"）
+fn is_timestamp_line(line: &str) -> bool {
+    // SRT 时间轴行形态：`00:00:01,000 --> 00:00:02,000`（行首数字+冒号结构）
+    let bytes = line.as_bytes();
+    bytes.len() >= 29
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b':'
+        && line.contains(" --> ")
+}
+
 pub fn srt_to_vtt(srt: &str) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for line in srt.lines() {
-        if line.contains(" --> ") {
+        if is_timestamp_line(line) {
             // 时间码行：00:00:01,000 → 00:00:01.000
             out.push_str(&line.replace(',', "."));
             out.push('\n');
@@ -49,7 +62,7 @@ pub fn ensure_vtt(item: &ServeItem, ffmpeg: &Path) -> Option<PathBuf> {
     // 缓存键——源 mtime 参与，内容变重转
     let mtime = std::fs::metadata(&src_path).ok()?.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
     let key = format!("{}-{}-{}-{track}.vtt", item.id, kind, mtime);
-    let out = cache_dir().join(key);
+    let out = cache_dir().join(&key);
     if out.exists() {
         return Some(out);
     }
@@ -61,6 +74,16 @@ pub fn ensure_vtt(item: &ServeItem, ffmpeg: &Path) -> Option<PathBuf> {
     // tmp 唯一性=进程 id+调用计数——pid  alone 不区分同进程并发请求
     // （tokio handler 真实并发形态），双写者各有独立 tmp，rename 最后
     // 胜者完整覆盖（同参数请求产物字节相同，谁胜都正确）
+    // 失败负缓存（2026-12-16 审计修复）——修复前抽取失败每次请求重跑
+    // ffmpeg（最长 120s 超时）：LAN 多客户端轮询/浏览器 track 重试场景
+    // 叠加放大的无谓 CPU。key 含 mtime——文件变更自然失效重试，
+    // 无状态腐烂面。仅记 ffmpeg 路径失败（srt 直转无外部进程成本）
+    static FAIL_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    let fail_cache = FAIL_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    if kind != "srt" && fail_cache.lock().unwrap().contains(&key) {
+        return None;
+    }
+
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = cache_dir().join(format!(".{}-{}-{seq}.tmp", item.id, std::process::id()));
@@ -104,12 +127,33 @@ pub fn ensure_vtt(item: &ServeItem, ffmpeg: &Path) -> Option<PathBuf> {
             if success { Some(()) } else { None }
         }).and_then(|_| std::fs::rename(&tmp, &out).ok())
     };
-    result.and_then(|_| if out.exists() { Some(out) } else { None })
+    let r = result.and_then(|_| if out.exists() { Some(out) } else { None });
+    if r.is_none() && kind != "srt" {
+        // 负缓存防脱界——长期运行多烂文件场景的内存上限（超界清仓重建，
+        // 代价仅是最多一轮重试——正确性不依赖内容）
+        let mut g = fail_cache.lock().unwrap();
+        if g.len() > 256 {
+            g.clear(); // 超界清仓（含本次 key 也无妨——最多一轮重试）
+        }
+        g.insert(key.clone());
+    }
+    r
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 箭头对话腐蚀回归锁（2026-12-16 审计修复）——时间轴判定必须行首锚定
+    #[test]
+    fn arrow_in_dialogue_not_corrupted() {
+        // 对话行含 " --> " +逗号——修复前逗号被误转点=文本腐蚀
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nWell, actually --> no, thanks\n\n";
+        let vtt = srt_to_vtt(srt);
+        assert!(vtt.contains("Well, actually --> no, thanks"), "对话行原文必须保留: {vtt}");
+        // 时间轴行照常转换（行首锚定不误伤正主）
+        assert!(vtt.contains("00:00:01.000 --> 00:00:02.000"), "时间轴行必须转换: {vtt}");
+    }
 
     #[test]
     fn srt_conversion() {

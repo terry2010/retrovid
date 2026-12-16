@@ -55,6 +55,7 @@ open target/release/RetroVid.app # 实机验证打包品
 3. **harness 测试看不见原生 OS 窗口内容**——视口分支执行≠内容渲染。视觉验证只能靠真机 screencapture（先查锁屏！`CGSSessionScreenIsLocked`——锁屏 capture 全黑/could not create image，不是 app bug）。
 4. **诊断方法论教训**：v0.8 的"白屏"证据全部来自首帧 dev hook 人工路径——**用非典型触发路径诊断会得出错误普遍性结论**。对照实验（deferred vs immediate × 首帧 vs 延迟）一次到位，省去两天误判。
 5. **`Layout::centered_and_justified` 会双向拉伸**——cross_justify=true，按钮在垂直方向被撑满全部剩余空间（v0.9.21 精炼事故：英雄按钮 93px 高、次要动作排挤出面板底缘整排消失）。全宽按钮正确姿势=`.min_size(vec2(available_width, h))`（`primary_button_full_width`），回归锁 `detail_action_row_not_clipped`
+7. **egui 0.38 ComboBox 弹层内置 200px 高度帽**——`combo_box.rs` 弹层是 `ScrollArea::vertical().max_height(spacing().combo_height)`，默认 `combo_height=200`：选项内容超高即入滚动，末项"被裁"不是 bug 是默认帽。全显修复=`.height()` 按选项数动态估算覆盖（`ui::preset_combo_height`，视口 60% 上限兜底）。验证方法论教训：**accesskit 布局位置不随滚动裁剪变化**（裁剪只影响 paint 不影响 layout 坐标）——几何断言测不了滚动态，有效锁=实测内容几何对账估算器输出+源码接线扫描双锁；另注意选中项文案会以 Label 节点暴露在面板他处+`"3DS (2D)"⊂"Old 3DS (2D)"` 子串碰撞——弹层几何测量必须 role==Button 过滤
 6. **egui 0.38 `Id::new` 弃用**——需要稳定 id 用 `Id::unique`（egui 自身 viewport 窗同款）。
 
 ## 测试基建要点

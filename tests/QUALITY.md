@@ -26,13 +26,21 @@ C 级套件存在的原因：`tests/coverage_gate.rs` 门禁卡 TOTAL≥85% + wo
 
 ### B 级（有断言的交互覆盖）
 
-- `tests/ui_interactions.rs` / `tests/ui_deep_interactions.rs` / `tests/shell_viewports.rs`
-- `tests/locate_matrix.rs` / `tests/i18n_ui.rs` / `tests/integration.rs`
+- `tests/detail_panel.rs` / `tests/queue_panel.rs` / `tests/topbar.rs` /
+  `tests/settings.rs` / `tests/test_dialog_ui.rs` / `tests/stream_window.rs` /
+  `tests/shell_viewports.rs` —— 各 UI 面板交互/状态变体（自 coverage_boost*/
+  coverage_wave/ui_*_interactions 归位，测试体按 `// ——— 自 X 归位 ———` 分节）
+- `tests/ffmpeg_bins.rs` / `tests/ffmpeg_probe.rs` / `tests/subtitle_pipeline.rs` /
+  `tests/input3d_detect.rs` / `tests/presets.rs` —— ffmpeg locate/probe/字幕/3D 检测/
+  预设注册表（自 coverage_boost*/ui_deep_interactions 归位）
+- `tests/i18n_ui.rs` / `tests/integration.rs`
 - `tests/test_dialog_units.rs` —— test_dialog 纯逻辑单测
 
 ### C 级（覆盖率脚手架——头部已自我标注）
 
-- `tests/coverage_boost.rs` / `coverage_boost2.rs` ~ `coverage_boost7.rs` / `coverage_wave.rs`
+- 原 `coverage_boost*.rs`/`coverage_wave.rs`/`ui_*_interactions.rs` 11 个脚手架文件
+  已于 v1.0.12 全部按语义归位并删除——C 级内容现分布于上述 B 级文件内
+  （面板交互矩阵/状态变体渲染类），共享 helper 下沉 `tests/common/mod.rs`。
 
 ## v1.0.12 测试治理记录
 
@@ -49,3 +57,15 @@ C 级套件存在的原因：`tests/coverage_gate.rs` 门禁卡 TOTAL≥85% + wo
   与 Burn（boost7）覆盖不同模式分支，均保留。
 - **P2 零断言补强**：21 个零断言测试补最小断言（UI 渲染类钉 `assert_exists!`/
   query 计数，逻辑类钉状态契约），见各文件 `v1.0.12 P2` 注释。
+- **P4 脚手架归位（v1.0.12）**：11 个无语义文件名测试文件（`coverage_boost.rs`/
+  `coverage_boost2-8.rs`/`coverage_wave.rs`/`ui_interactions.rs`/
+  `ui_deep_interactions.rs`，共 132 例）全部迁入语义文件——128 例按功能域归位
+  （detail_panel/queue_panel/topbar/settings/test_dialog_ui/ffmpeg_bins/
+  ffmpeg_probe/subtitle_pipeline/input3d_detect/presets/app_state/worker_paths/
+  lanserver_it/stream_window/shell_viewports），4 例真重复丢弃
+  （locate 三例=boost7/ffmpeg_bins 更强版、binary_version_smoke=binary_version.rs
+  更强版）。私有 helper 去重下沉 `tests/common/mod.rs`（app_with_real_job/
+  app_with_job/sample_probe/ui_harness/new_harness!/assert_exists!/click_label!/
+  click_if_exists/ffmpeg_bins/unique_dir）；`new_harness!` 宏分 plain/sized
+  两变体保持原视口行为。归位时顺带修正：boost4/5/6 定尺寸宏统一走
+  `new_harness_sized!`（1000x950）。

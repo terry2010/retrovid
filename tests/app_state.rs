@@ -1,4 +1,8 @@
 //! AppState 无头状态机测试——UI 逻辑的覆盖核心（§13.0 架构约束的红利）
+
+#[macro_use]
+mod common;
+use common::*;
 use retrovid::app::{human_duration, human_size, is_video_file, AppState};
 use retrovid::queue::JobStatus;
 use std::path::PathBuf;
@@ -259,4 +263,266 @@ fn pending_queue_fifo_distribution() {
     assert_eq!(app.pending_subtitles.len(), 2, "两个字幕都保留");
     assert!(app.pending_subtitles[0].to_string_lossy().contains("first.srt"), "FIFO 顺序");
     assert!(app.pending_subtitles[1].to_string_lossy().contains("second.srt"));
+}
+
+use retrovid::queue::Job;
+
+// ——— 自 coverage_boost.rs 归位 ———
+
+
+// ——— app 状态机扩展 ———
+
+#[test]
+fn app_clear_finished_logic() {
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let id1 = app.queue.add(PathBuf::from("/a.mkv"), "3ds-sbs");
+    let id2 = app.queue.add(PathBuf::from("/b.mkv"), "psp");
+    if let Some(j) = app.queue.get_mut(id1) {
+        j.status = JobStatus::Done;
+    }
+    if let Some(j) = app.queue.get_mut(id2) {
+        j.status = JobStatus::Queued;
+    }
+    app.clear_finished();
+    assert_eq!(app.queue.jobs.len(), 1, "仅清除完成态");
+    assert_eq!(app.queue.jobs[0].id, id2);
+}
+
+
+
+#[test]
+fn app_remove_running_rejected() {
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let id = app.queue.add(PathBuf::from("/a.mkv"), "3ds-sbs");
+    if let Some(j) = app.queue.get_mut(id) {
+        j.status = JobStatus::Running;
+    }
+    app.remove_job(id);
+    // 模型层铁律实证钉死（2026-12-16 七轮审计——原为 println 两可的 vacuous
+    // 测试）：queue.remove 的 retain 条件+UI 双层门控=运行中拒绝删除是
+    // 故意行为——worker 簿记完整性依赖（删了运行中任务=转换完成事件无处
+    // 投递+取消语义蒸发）
+    assert!(app.queue.get(id).is_some(), "运行中任务必须拒绝删除");
+    // 对照组——非运行态可删（防矫枉过正成全禁删）
+    if let Some(j) = app.queue.get_mut(id) {
+        j.status = JobStatus::Queued;
+    }
+    app.remove_job(id);
+    assert!(app.queue.get(id).is_none(), "排队中任务必须可删");
+}
+
+
+
+#[test]
+fn app_log_ring_buffer() {
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    for i in 0..600 {
+        app.log(format!("消息{i}"));
+    }
+    assert!(app.logs.len() <= 500, "日志环形缓冲上限 500");
+}
+
+
+
+#[test]
+fn job_demo_output_paths() {
+    let job = Job::new(1, PathBuf::from("/movies/film name.mkv"), "3ds-sbs".into());
+    assert!(!job.is_demo());
+    assert_eq!(job.file_name(), "film name.mkv");
+}
+
+// ——— 自 coverage_boost2.rs 归位 ———
+
+
+// ——— app 状态机真实转换流程 ———
+
+#[test]
+fn app_start_job_full_cycle() {
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.language = "zh".into();
+    // 输出定向到临时目录
+    app.settings.output_dir = std::env::temp_dir().join("retrovid-appstate-out");
+    std::fs::create_dir_all(&app.settings.output_dir).unwrap();
+    app.add_files(vec![asset]);
+    let id = app.queue.jobs[0].id;
+    // 试转 3s 快速验证流程
+    app.start_job(id, Some(3));
+    // 事件循环等待完成（最多 30s）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        app.handle_events();
+        let status = app.queue.get(id).map(|j| j.status);
+        if matches!(status, Some(retrovid::queue::JobStatus::Done) | Some(retrovid::queue::JobStatus::Failed)) {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            panic!("转换超时未完成: {:?}", status);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let job = app.queue.get(id).unwrap();
+    assert_eq!(job.status, retrovid::queue::JobStatus::Done, "试转完成: {:?}", job.error);
+    assert!(job.output_path.is_some(), "输出路径记录");
+    assert!(job.output_path.as_ref().unwrap().exists(), "输出文件存在");
+    // demo 输出在 demo/ 子目录
+    assert!(job.output_path.as_ref().unwrap().to_string_lossy().contains("demo"), "试转输出进 demo 目录");
+}
+
+
+
+#[test]
+fn app_start_all_dispatch() {
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.language = "zh".into();
+    app.queue.add(PathBuf::from("/nonexistent/a.mkv"), "3ds-sbs");
+    app.queue.add(PathBuf::from("/nonexistent/b.mkv"), "psp");
+    app.start_all();
+    // 任务派发（worker 会失败——文件不存在——但派发逻辑覆盖）
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    app.handle_events();
+    assert!(app.logs.iter().any(|l| l.contains("派发")), "派发日志记录");
+}
+
+
+
+#[test]
+fn app_cancel_running() {
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.language = "zh".into();
+    app.cancel_running(); // 无运行任务也不 panic
+    assert!(app.logs.iter().any(|l| l.contains("取消")));
+}
+
+// ——— 自 coverage_boost4.rs 归位 ———
+
+
+#[test]
+fn app_probe_cache_reuse() {
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
+    app.add_files(vec![asset.clone()]);
+    let first_count = app.probes.len();
+    // 同文件再入队——probe 逻辑路径覆盖
+    app.add_files(vec![asset]);
+    assert!(app.probes.len() >= first_count);
+}
+
+
+
+#[test]
+fn app_status_summary_variants() {
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
+    let s1 = app.status_summary();
+    assert!(!s1.is_empty());
+    if !retrovid::test_support::ensure_e2e_assets() { return; }
+    let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
+    if asset.exists() {
+        app.add_files(vec![asset]);
+        let s2 = app.status_summary();
+        assert!(!s2.is_empty());
+    }
+}
+
+// ——— 自 coverage_boost5.rs 归位 ———
+
+
+// ——— app/worker 缝隙 ———
+
+
+#[test]
+fn app_add_nonexistent_file_graceful() {
+    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    app.settings.language = "en".into();
+    app.add_files(vec![PathBuf::from("/nonexistent/video-xyz.mkv")]);
+    // 探测失败路径覆盖——job 存在但无 probe 或标记失败
+    assert!(!app.queue.jobs.is_empty());
+}
+
+// ——— 自 coverage_boost7.rs 归位 ———
+
+
+/// v1.0.1 审计修复回归锁——文件夹拖入递归展开。
+/// 修复前整季番剧文件夹拖入全部"Skipped non-video"静默死亡
+#[test]
+fn folder_drop_expands_recursively_sorted() {
+    let base = std::env::temp_dir().join(format!("retrovid-foldtest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let season = base.join("Season01");
+    let nested = season.join("Extra");
+    std::fs::create_dir_all(&nested).unwrap();
+    // 乱序创建——排序必须独立于文件系统序
+    std::fs::write(season.join("E03.mkv"), b"x").unwrap();
+    std::fs::write(season.join("E01.mkv"), b"x").unwrap();
+    std::fs::write(season.join("E02.mkv"), b"x").unwrap();
+    std::fs::write(season.join("E01.srt"), b"x").unwrap();
+    std::fs::write(nested.join("SP01.mkv"), b"x").unwrap();
+    std::fs::write(season.join("notes.txt"), b"x").unwrap(); // 非媒体也应带出（下游过滤）
+    let out = retrovid::app::expand_drop_paths(vec![season.clone()]);
+    let names: Vec<String> = out.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+    // 递归命中嵌套+排序正确（E01.srt<E01.mkv 字典序细节不关键——相对序稳定即可）
+    assert!(names.iter().any(|n| n == "SP01.mkv"), "嵌套层必须展开: {names:?}");
+    assert_eq!(names.iter().filter(|n| n.ends_with(".mkv")).count(), 4, "全部 mkv 命中: {names:?}");
+    let e1 = names.iter().position(|n| n == "E01.mkv").unwrap();
+    let e2 = names.iter().position(|n| n == "E02.mkv").unwrap();
+    let e3 = names.iter().position(|n| n == "E03.mkv").unwrap();
+    assert!(e1 < e2 && e2 < e3, "集序必须排序: {names:?}");
+    // 自然排序（v1.0.1）——非零填充集数命名 E2 必须在 E10 前
+    let mut nat = vec!["E10".to_string(), "E1".to_string(), "E2".to_string(), "E11".to_string()];
+    nat.sort_by(|a, b| retrovid::app::natural_cmp(a, b));
+    assert_eq!(nat, vec!["E1", "E2", "E10", "E11"], "自然序非字典序");
+    use std::cmp::Ordering;
+    assert_eq!(retrovid::app::natural_cmp("episode 3.mkv", "Episode 10.mkv"), Ordering::Less, "大小写不敏感+数值");
+    assert_eq!(retrovid::app::natural_cmp("E01", "E1"), Ordering::Greater, "零填充同值短者优先——确定性");
+    // 散文件原样透传
+    let single = base.join("solo.mkv");
+    std::fs::write(&single, b"x").unwrap();
+    let out2 = retrovid::app::expand_drop_paths(vec![single.clone()]);
+    assert_eq!(out2, vec![single]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+// ——— 自 coverage_boost8.rs 归位 ———
+
+
+/// demo/资产输出路径决策分支——v1.0.1 修复（demo 覆盖写）的行为锁：
+/// demo 重复试转**必须命中同一路径**（覆盖语义），完整转换在占用下必须 dedupe
+#[test]
+fn resolve_output_path_demo_overwrites_assets_dedupe() {
+    use retrovid::app::resolve_output_path;
+    use retrovid::presets::PresetRegistry;
+    use retrovid::queue::{Job, JobStatus};
+    let dir = unique_dir("outpath");
+    let registry = PresetRegistry::load().expect("presets");
+    let preset = registry.get("3ds-sbs").or_else(|| registry.get("3ds-2d")).expect("preset 存在").clone();
+    let input = dir.join("Movie.mkv");
+    std::fs::write(&input, b"x").unwrap();
+    let mkjob = |demo: Option<u64>| {
+        let mut j = Job::new(1, input.clone(), "3ds-sbs".into());
+        j.demo_secs = demo;
+        j.status = JobStatus::Queued;
+        j
+    };
+    // demo 分支——路径无占用时与 dedupe 结果一致（裸路径）
+    let job_demo = mkjob(Some(10));
+    let p1 = resolve_output_path(&job_demo, &preset, &dir);
+    // 占位后 demo 必须**仍命中同一路径**（覆盖写语义——不增殖）
+    std::fs::create_dir_all(p1.parent().unwrap()).unwrap();
+    std::fs::write(&p1, b"old demo").unwrap();
+    let p2 = resolve_output_path(&job_demo, &preset, &dir);
+    assert_eq!(p1, p2, "demo 重复试转必须同路径覆盖——不增殖编号副本");
+    // 完整转换对照——同条件下必须 dedupe 出让
+    let job_real = mkjob(None);
+    let r1 = resolve_output_path(&job_real, &preset, &dir);
+    std::fs::create_dir_all(r1.parent().unwrap()).unwrap();
+    std::fs::write(&r1, b"existing asset").unwrap();
+    let r2 = resolve_output_path(&job_real, &preset, &dir);
+    assert_ne!(r1, r2, "完整转换在占用下必须 dedupe——用户资产不可覆盖");
+    assert!(r2.to_string_lossy().contains("_1"), "dedupe 编号后缀: {}", r2.display());
 }

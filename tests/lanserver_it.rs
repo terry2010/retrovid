@@ -1,4 +1,7 @@
 //! LAN 服务器集成测试——真实起服务器，raw TCP HTTP 断言（无新依赖）
+
+#[macro_use]
+mod common;
 use retrovid::ffmpeg::locate;
 use retrovid::lanserver::{LanServer, ServeItem};
 use std::io::{Read, Write};
@@ -759,4 +762,259 @@ fn jumpbar_endpoint_grows_with_progress() {
     assert!(phtml.contains("id=\"jumpbar\""), "jumpbar 容器必须在: {phtml}");
     assert!(phtml.contains("/jumpbar/61/3ds"), "轮询端点必须在脚本里: {phtml}");
     srv.stop();
+}
+
+use retrovid::lanserver::{StereoKind, SubtitleProjection};
+
+// ——— 自 coverage_boost7.rs 归位 ———
+
+
+#[test]
+fn endpoint_matrix_devices_and_items() {
+    let video = test_video_isolated(1);
+    if !video.exists() {
+        return;
+    }
+    let ext_sub = video.with_extension("srt");
+    std::fs::write(&ext_sub, "1\n00:00:01,000 --> 00:00:02,000\nhi\n").unwrap();
+    let items = vec![
+        ServeItem { id: 1, name: "平面无字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+        ServeItem { id: 2, name: "外挂字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::External(ext_sub.clone()), stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+        ServeItem { id: 3, name: "立体片".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::Embedded(0), stereo: StereoKind::Sbs, input3d: retrovid::input3d::Input3DFormat::Sbs, output3d: retrovid::input3d::Output3DFormat::Sbs },
+    ];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // 设备族索引页矩阵
+    for (ua, path) in [
+        ("Mozilla/5.0 (Nintendo 3DS; U; ; en)", "/"),
+        ("Mozilla/5.0 (PlayStation Vita)", "/"),
+        ("tilefinch", "/"),
+        ("Mozilla/5.0", "/"),
+        ("x", "/3ds"), ("x", "/vita"), ("x", "/psp"), ("x", "/pc"),
+    ] {
+        eprintln!("idx {ua} {path}");
+        let (st, _, _) = http_get(port, path, ua);
+        assert_eq!(st, 200, "{ua} {path}");
+    }
+    // player 页矩阵——字幕投影分支全覆盖
+    for id in [1u64, 2, 3] {
+        eprintln!("player {id}");
+        let (st, _, body) = http_get(port, &format!("/player/{id}"), "Nintendo 3DS");
+        assert_eq!(st, 200, "player {id}");
+        assert!(body.len() > 500, "player 页体量: {}", body.len());
+    }
+    // 轻量端点群
+    for path in [
+        "/substatus/1", "/substatus/2", "/substatus/99",
+        "/jumpbar/1/3ds", "/livestat/1/3ds", "/vodstatus/1/3ds",
+        "/sub/2", "/diag", "/diag/log?m=testbeacon",
+    ] {
+        eprintln!("hit {path}");
+        let (st, _, _) = http_get(port, path, "x");
+        assert!(st == 200 || st == 404 || st == 503, "{path} 状态: {st}");
+    }
+    // sub/2 应是 vtt 内容（外挂 srt 转换）
+    let (st, hd, body) = http_get(port, "/sub/2", "x");
+    if st == 200 {
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("WEBVTT") || text.contains("hi"), "vtt 内容: {text} {hd}");
+    }
+    srv.stop();
+}
+
+
+
+// ——— probe 纯函数 ———
+
+#[test]
+fn subtitle_stream_label_composition() {
+    use retrovid::ffmpeg::probe::SubtitleStreamInfo;
+    let s = SubtitleStreamInfo {
+        index: 2, codec: "subrip".into(), language: Some("chi".into()),
+        title: None, is_image: false,
+    };
+    let l = s.label();
+    assert!(l.contains("subrip") && l.contains("chi") && l.contains("2"), "label 全要素: {l}");
+    let img = SubtitleStreamInfo {
+        index: 0, codec: "hdmv_pgs_subtitle".into(), language: None,
+        title: None, is_image: true,
+    };
+    let l2 = img.label();
+    assert!(l2.contains("und"), "无语言=und: {l2}");
+    assert!(l2.contains("图片"), "图像轨标注: {l2}");
+}
+
+
+
+/// 转码活跃期富状态端点矩阵（v1.0.1 攻坚——http.rs 状态分支簇）：
+/// playlist 触发真转码后，jumpbar/livestat/vodstatus/substatus/progress
+/// 必须反映存活会话的非平凡状态
+#[test]
+fn rich_state_endpoints_during_transcode() {
+    let video = test_video_isolated(88);
+    if !video.exists() {
+        return;
+    }
+    let items = vec![
+        ServeItem { id: 88, name: "富状态".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+    ];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // 触发转码
+    let (st, _, body) = http_get(port, "/live/88/3ds/index.m3u8", "Mozilla/5.0 (New Nintendo 3DS)");
+    assert_eq!(st, 200, "playlist: {}", String::from_utf8_lossy(&body));
+    // 分片访问→播放状态记录（infer_playback 数据原料）
+    let (st, _, _) = http_get(port, "/live/88/3ds/seg00000.ts", "Mozilla/5.0 (New Nintendo 3DS)");
+    assert_eq!(st, 200, "seg0");
+    // 富状态端点群——转码会话存活期间
+    for path in [
+        "/jumpbar/88/3ds", "/livestat/88/3ds", "/vodstatus/88/3ds", "/substatus/88",
+    ] {
+        let (st, _, body) = http_get(port, path, "x");
+        assert_eq!(st, 200, "{path} 存活期必须 200: {st} {}", String::from_utf8_lossy(&body));
+        assert!(!body.is_empty(), "{path} 非空响应");
+    }
+    // jumpbar 必须含跳转刻度链路（全长架构——刻度分布全片）
+    let (_, _, jb) = http_get(port, "/jumpbar/88/3ds", "x");
+    let html = String::from_utf8_lossy(&jb);
+    assert!(html.contains("start=") || html.contains("seg") || html.len() > 200, "jumpbar 跳转结构: {}", &html[..html.len().min(200)]);
+    // 播放状态推断——seg 访问后客户端必须有条目
+    let plays = retrovid::lanserver::infer_playback(&srv.shared);
+    assert!(plays.iter().any(|p| p.item == 88), "item88 播放态: {plays:?}");
+    srv.stop();
+}
+
+
+
+/// 端点错误分支矩阵（v1.0.1 收尾——404/错误路径是用户可见的正确性，
+/// 不是覆盖率游戏：错误 item/无字幕/非法设备必须各自正确拒绝）
+#[test]
+fn endpoint_error_branches() {
+    let video = test_video_isolated(555);
+    if !video.exists() {
+        return;
+    }
+    let items = vec![
+        ServeItem { id: 55, name: "无字幕item".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+    ];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // 严格资源端点——显式 item 查找，不存在必须 404
+    for path in ["/file/99", "/player/99", "/sub/99"] {
+        let (st, _, _) = http_get(port, path, "x");
+        assert_eq!(st, 404, "{path} 不存在 item 必须 404: {st}");
+    }
+    // 状态碎片端点（jumpbar/livestat/vodstatus/substatus）——轮询性渐进增强，
+    // 不存在 item 的合法契约是优雅降级（200空/404均可），唯一非法是 500/panic
+    for path in ["/jumpbar/99/3ds", "/livestat/99/3ds", "/vodstatus/99/3ds", "/substatus/99"] {
+        let (st, _, _) = http_get(port, path, "x");
+        assert!(st == 200 || st == 404, "{path} 碎片端点必须受控降级: {st}");
+        assert!(st < 500, "{path} 绝不可 5xx");
+    }
+    // 无字幕 item 的 sub 端点——"no subtitle" 分支
+    let (st, _, _) = http_get(port, "/sub/55", "x");
+    assert_eq!(st, 404, "无字幕 item 必须 404: {st}");
+    // 非法设备键——不得 panic
+    for path in ["/player/55?dev=bogus", "/jumpbar/55/bogusdev"] {
+        let (st, _, _) = http_get(port, path, "x");
+        assert!(st == 404 || st == 400 || st == 200, "{path} 非法设备键必须受控: {st}");
+    }
+    srv.stop();
+}
+
+
+
+
+/// vod/diag 资产链端点（v1.0.1 90% 攻坚收尾）——/vod 直发决策、
+/// diag 资产自举生成+hls 样本服务（3DS 平台实证通道的基础设施本体）
+#[test]
+fn vod_and_diag_asset_endpoints() {
+    let video = test_video_isolated(777);
+    if !video.exists() {
+        return;
+    }
+    let items = vec![
+        ServeItem { id: 77, name: "vod测试".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+    ];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // /vod——无 remux 产物时的行为（404/受控）与存在 item 的决策路径
+    let (st, _, _) = http_get(port, "/vod/77/3ds", "x");
+    assert!(st == 404 || st == 200 || st == 302, "/vod 受控响应: {st}");
+    let (st, _, _) = http_get(port, "/vod/99/3ds", "x");
+    assert!(st == 404 || st == 200, "/vod 不存在 item 受控: {st}");
+    // diag 资产链——自举生成真实 mp4（首次可能慢——服务器内部生成）
+    let (st, _, body) = http_get(port, "/diag/asset.mp4", "x");
+    assert_eq!(st, 200, "diag asset 必须可用（3DS 实证通道依赖）: {st}");
+    assert!(body.len() > 1000, "diag asset 体量: {}", body.len());
+    // ftyp 魔数——合法 mp4
+    assert!(body.len() > 8 && &body[4..8] == b"ftyp", "mp4 魔数");
+    // diag hls 链
+    let (st, _, body) = http_get(port, "/diag/hls/index.m3u8", "x");
+    assert_eq!(st, 200, "diag hls playlist: {st}");
+    let pl = String::from_utf8_lossy(&body);
+    assert!(pl.contains("#EXTM3U"), "合法 m3u8: {pl}");
+    // 分片引用存在则可下载
+    if let Some(seg) = pl.lines().find(|l| l.starts_with("seg")) {
+        let (st, _, body) = http_get(port, &format!("/diag/hls/{seg}"), "x");
+        assert_eq!(st, 200, "diag seg: {st}");
+        assert!(!body.is_empty(), "diag seg 非空");
+    }
+    // live playlist 不存在 item——404 不得 panic
+    let (st, _, _) = http_get(port, "/live/99/3ds/index.m3u8", "x");
+    assert!(st == 404 || st == 400, "不存在 item 的 live 必须 4xx: {st}");
+    srv.stop();
+}
+
+
+
+// ——— mp4fast 边缘（用真实/伪造文件） ———
+
+#[test]
+fn mp4fast_edge_cases() {
+    use retrovid::lanserver::mp4fast::is_faststart;
+    let dir = std::env::temp_dir().join(format!("mp4f-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 不存在文件
+    assert!(!is_faststart(&dir.join("nope.mp4")));
+    // 空文件——read_exact 失败路径
+    let empty = dir.join("empty.mp4");
+    std::fs::write(&empty, b"").unwrap();
+    assert!(!is_faststart(&empty));
+    // 畸形 size < header_len
+    let bad = dir.join("bad.mp4");
+    let mut v = Vec::new();
+    v.extend_from_slice(&4u32.to_be_bytes()); // size=4 < 8
+    v.extend_from_slice(b"free");
+    std::fs::write(&bad, &v).unwrap();
+    assert!(!is_faststart(&bad));
+    // size==1 扩展长度路径（moov 在前）
+    let ext = dir.join("ext.mp4");
+    let mut v = Vec::new();
+    v.extend_from_slice(&1u32.to_be_bytes());
+    v.extend_from_slice(b"moov");
+    v.extend_from_slice(&16u64.to_be_bytes()); // 扩展 size=16=header 长
+    std::fs::write(&ext, &v).unwrap();
+    assert!(is_faststart(&ext), "扩展长度 moov 首box=faststart");
+    // size==0 延伸尾（moov 未出）=false
+    let z = dir.join("zero.mp4");
+    let mut v = Vec::new();
+    v.extend_from_slice(&0u32.to_be_bytes());
+    v.extend_from_slice(b"mdat");
+    std::fs::write(&z, &v).unwrap();
+    assert!(!is_faststart(&z));
+    // mdat 先行=false
+    let m = dir.join("mdat.mp4");
+    let mut v = Vec::new();
+    v.extend_from_slice(&8u32.to_be_bytes());
+    v.extend_from_slice(b"mdat");
+    std::fs::write(&m, &v).unwrap();
+    assert!(!is_faststart(&m));
+    // free→moov 跳过 box 体=true
+    let s = dir.join("skip.mp4");
+    let mut v = Vec::new();
+    v.extend_from_slice(&16u32.to_be_bytes()); // free box size16（8 体）
+    v.extend_from_slice(b"free");
+    v.extend_from_slice(&[0u8; 8]);
+    v.extend_from_slice(&8u32.to_be_bytes()); // moov size8
+    v.extend_from_slice(b"moov");
+    std::fs::write(&s, &v).unwrap();
+    assert!(is_faststart(&s), "跳过 free 见 moov");
+    let _ = std::fs::remove_dir_all(&dir);
 }

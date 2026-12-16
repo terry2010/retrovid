@@ -1,4 +1,8 @@
 //! 串流窗口 UI 测试——状态渲染/交互/视觉快照
+
+#[macro_use]
+mod common;
+use common::*;
 use egui_kittest::Harness;
 use retrovid::app::AppState;
 use retrovid::ui::stream_window;
@@ -142,4 +146,86 @@ fn topbar_button_opens_embedded_stream_window() {
     assert!(h.query_all_by_label_contains("embedded-test-video").count() > 0, "文件列表应含入队文件");
     // 注：Now playing 区在 ScrollArea 内可能被可视裁剪出 accesskit 树——
     // 文件列表（布局在其后）可见已证明全链渲染；此处不再对标题做脆弱断言
+}
+
+use egui_kittest::kittest::Queryable;
+
+// ——— 自 coverage_wave.rs 归位 ———
+
+
+/// 串流窗状态变体——运行中/失败/诊断信标渲染分支
+#[test]
+fn stream_window_state_variants() {
+    retrovid::test_support::isolate_config();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
+    let mut h = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::stream_window::ui_content(ui, app);
+        },
+        app,
+    );
+    let ctx = h.ctx.clone();
+    retrovid::ui::install_cjk_fonts(&ctx);
+    h.run_steps(4);
+    // 启动/停止按钮点击链
+    click_if_exists(&h, "Start");
+    h.run_steps(3);
+    click_if_exists(&h, "Stop");
+    h.run_steps(3);
+    // 最小断言（v1.0.12 P2）：串流窗必须渲染出启停按钮（Start/Stop 互斥标签之一恒在）
+    assert!(
+        h.query_all_by_label_contains("Start").count() + h.query_all_by_label_contains("Stop").count() > 0,
+        "串流窗未渲染启停按钮"
+    );
+}
+
+
+
+/// 串流窗深状态——真启动服务器后错误注入/运行渲染/复制链
+#[test]
+fn stream_window_live_server_states() {
+    retrovid::test_support::isolate_config();
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
+    // 真启动——localhost 服务器（toggle 覆盖+运行态渲染）
+    app.toggle_lan_server();
+    let mut h = Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::stream_window::ui_content(ui, app);
+        },
+        app,
+    );
+    let ctx = h.ctx.clone();
+    retrovid::ui::install_cjk_fonts(&ctx);
+    h.run_steps(5);
+    // 最小断言（v1.0.12 P2）：服务器运行态必须渲染出 URL 行——Copy 按钮是其物证
+    assert!(
+        h.query_all_by_label_contains("Copy").count() > 0,
+        "LAN 服务器运行中未渲染 Copy 按钮——URL 行缺失？"
+    );
+    // 复制按钮（URL 存在时渲染）——copy_text 分支
+    click_if_exists(&h, "Copy");
+    h.run_steps(2);
+    // 错误注入渲染分支——直接写 shared status
+    {
+        let state: &mut AppState = h.state_mut();
+        if let Some(srv) = &state.lan_server
+            && let Ok(mut st) = srv.shared.status.write()
+        {
+            st.error = Some("injected test error".into());
+        }
+    }
+    h.run_steps(3);
+    // 停止——回到停止态渲染
+    {
+        let state: &mut AppState = h.state_mut();
+        if let Some(srv) = &state.lan_server
+            && let Ok(mut st) = srv.shared.status.write()
+        {
+            st.error = None;
+        }
+        state.toggle_lan_server();
+    }
+    h.run_steps(3);
 }

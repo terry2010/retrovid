@@ -22,6 +22,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     let current = state.settings.default_preset.clone();
                     let ids = state.registry.ids();
                     egui::ComboBox::from_id_salt("default_preset")
+                        .height(crate::ui::preset_combo_height(ui, ids.len()))
                         .selected_text(
                             state.registry.get(&current).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(current.clone()),
                         )

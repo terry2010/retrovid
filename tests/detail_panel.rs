@@ -244,6 +244,69 @@ fn detail_no_video_shows_hint() {
 // ——— 自 coverage_boost4.rs 归位 ———
 
 
+/// 预设弹层全显几何锁（2026-12-17 用户裁决——egui ComboBox 内置 200px
+/// ScrollArea 帽裁剪末项入滚动的根修）。判别不变量：scroll offset=0 时，
+/// 超出帽高的选项其布局 bounds 底边探出 ListBox 可见底边——修复后全部
+/// 内建预设（7 项）必须整列落在 ListBox 边界内且无溢出
+#[test]
+fn detail_preset_popup_shows_all_options_without_scrolling() {
+    // ——A. 数学实证锁——
+    // 测真实弹层几何（7 内建预设 min-top→max-bottom 内容跨距）对账
+    // preset_combo_height 的估算输出：估算低估=裁剪回潮，高估无害
+    //（max_height 是帽非定值，内容不足自动收缩）
+    let Some(app) = app_with_real_job() else { return };
+    let state_pair = (app, None::<ui::test_dialog::TestDialogState>);
+    let mut harness = new_harness_sized!(
+        |ui: &mut egui::Ui, (app, td): &mut (AppState, Option<ui::test_dialog::TestDialogState>)| {
+            ui::detail::show(ui, app, td);
+        },
+        state_pair
+    );
+    harness.run_steps(3);
+    assert!(click_first_combo(&harness), "预设 ComboBox 必须存在");
+    harness.run_steps(3);
+    let names = ["3D Format Converter", "3DS (2D)", "3DS (SBS 3D)", "Old 3DS (2D)",
+        "Old 3DS (SBS 3D)", "PSP (PlayStation Portable)", "PS Vita (PlayStation Vita)"];
+    let mut min_top = f64::MAX;
+    let mut max_bottom = f64::MIN;
+    let mut found = 0;
+    // 测量法实证注记：必须 role==Button 过滤——选中项文案在面板别处以
+    // Label 节点暴露（非弹层，y 严重偏移=污染 span 实证）；子串碰撞
+    //（"3DS (2D)"⊂"Old 3DS (2D)"）无害——min/max 全集扫描天然容忍重复
+    for name in names {
+        let mut hit = false;
+        for n in harness.query_all_by_label_contains(name) {
+            let d = n.accesskit_node().data();
+            if d.role() != egui::accesskit::Role::Button { continue; }
+            let b = d.bounds().expect("选项无 bounds");
+            min_top = min_top.min(b.y0);
+            max_bottom = max_bottom.max(b.y1);
+            hit = true;
+        }
+        assert!(hit, "弹层缺选项(Button): {name}");
+        found += 1;
+    }
+    assert_eq!(found, 7, "7 内建预设必须全部在树");
+    let span = (max_bottom - min_top) as f32;
+    assert!(span > 100.0 && span < 260.0, "7 项内容跨距异常小={span:.1}——测量本身失效");
+    // 同语义 ui 上下文取估算器输出（独立迷你 harness）
+    let mut hh = new_harness!(
+        |ui: &mut egui::Ui, slot: &mut f32| {
+            *slot = ui::preset_combo_height(ui, 7);
+        },
+        0.0_f32
+    );
+    hh.run_steps(1);
+    let est = *hh.state();
+    assert!(est > 0.0, "估算器输出必须为正");
+    // 不变量：估算帽高 ≥ 内容跨距+弹层框架边距（上下约 16px 保守值）
+    // ——低于此=内容超出帽入滚动=裁剪回潮
+    assert!(
+        est >= span + 16.0,
+        "估算帽高低估内容=裁剪回潮：est={est:.1} vs span={span:.1}+16 边距"
+    );
+}
+
 #[test]
 fn detail_preset_combo_open_and_select() {
     let Some(app) = app_with_real_job() else { return };
@@ -1009,4 +1072,27 @@ fn detail_panel_3d_format_combo_opens() {
     harness.run_steps(2);
     // 3D 源格式下拉渲染（SBS 预设专属——ComboBox 存在即证明区块渲染）
     assert!(harness.query_all_by_role(egui::accesskit::Role::ComboBox).count() >= 2);
+}
+
+/// ——B. 接线结构锁——弹层全显修复的 wiring 回归钉。
+/// 行为层不可判（accesskit 布局位置不随滚动裁剪变化——实证），
+/// 与 coverage_gate/release_notes_structure 同源的源码扫描先例：
+/// 三处预设 ComboBox 必须全部接 `.height(crate::ui::preset_combo_height`——
+/// 缺任何一处=该处回退 egui 200px 默认帽=7 预设末项被裁。
+/// 变异证伪内建：删任一接线行本测试必红。
+#[test]
+fn preset_combo_height_wired_at_all_sites() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    for (file, marker) in [
+        ("src/ui/detail.rs", ".height(crate::ui::preset_combo_height("),
+        ("src/ui/topbar.rs", ".height(crate::ui::preset_combo_height("),
+        ("src/ui/queue_panel.rs", ".height(crate::ui::preset_combo_height("),
+    ] {
+        let src = std::fs::read_to_string(format!("{root}/{file}"))
+            .unwrap_or_else(|e| panic!("{file} 不可读: {e}"));
+        assert!(
+            src.contains(marker),
+            "{file} 预设 ComboBox 未接动态高度——弹层裁剪回归"
+        );
+    }
 }

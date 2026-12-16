@@ -297,6 +297,7 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
         section_icon(ui, t!(lang, "Output"));
         egui::ComboBox::from_id_salt("detail_preset")
             .width(ctrl_w)
+            .height(crate::ui::preset_combo_height(ui, state.registry.ids().len()))
             .truncate()
             .selected_text(&preset_name)
             .show_ui(ui, |ui| {

@@ -37,3 +37,17 @@ fn preset_registry_all_builtin_valid() {
     assert!(sbs.video.filter_complex.as_deref().unwrap_or("").contains("{SPLIT_TO_EYES}"), "SBS 预设含拆分占位符");
     assert!(sbs.video.filter_complex.as_deref().unwrap_or("").contains("{SUBS}"), "SBS 预设含字幕占位符");
 }
+
+/// 陈列顺序回归锁（2026-12-17 用户裁决）——下拉展示序=builtin::ALL 顺序：
+/// 通用转换器打头，每族 3D 在前 2D 在后，掌机殿后。
+/// 用户自定义预设追加于内建之后不改内建相对序
+#[test]
+fn builtin_preset_display_order_locked() {
+    let reg = PresetRegistry::load_with_user_dir(std::path::PathBuf::from("/nonexistent-dir")).unwrap();
+    let ids = reg.ids();
+    let expect = ["3d-convert", "3ds-sbs", "3ds-2d", "o3ds-sbs", "o3ds-2d", "psp", "psvita"];
+    assert_eq!(
+        &ids[..expect.len()], &expect,
+        "内建预设陈列序偏离用户裁决"
+    );
+}

@@ -121,6 +121,18 @@ pub(crate) fn kill_pid_gracefully(_pid: u32) {
     // 未知平台退化——无对应原语时保留 worker 宽限观察路径
 }
 
+/// 预设下拉弹层全显高度（2026-12-17 用户裁决）——egui 0.38 ComboBox
+/// 弹层内置 `ScrollArea::max_height(combo_height=200px)` 默认帽：7 个内建
+/// 预设（行高 26+间距≈30/项）已超帽=末项被裁入滚动区，用户自定义预设
+/// 更多时更甚。按选项数估算内容高全部展开无滚动；视口 60% 上限防超长
+/// 自定义列表撑爆窗口（超出仍滚动兜底）
+pub fn preset_combo_height(ui: &egui::Ui, n_items: usize) -> f32 {
+    let per_item = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let est = n_items as f32 * per_item + 20.0; // 20=弹层框架内边距
+    let cap = ui.ctx().input(|i| i.viewport().inner_rect.map(|r| r.height() * 0.6)).unwrap_or(500.0);
+    est.min(cap)
+}
+
 /// 独立 OS 窗口（原生视口）——三窗统一外壳。
 /// 注意：绝不能在应用首帧开窗——egui 0.38/macOS 首帧建 surface 会永久空白
 /// （dev 钩子因此延迟 2s 触发）；运行期开窗渲染正常（deferred/immediate 双实证）

@@ -150,6 +150,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                     let cur = job.preset_id.clone();
                                     egui::ComboBox::from_id_salt(("preset", id))
                                         .width(150.0)
+                                        .height(crate::ui::preset_combo_height(ui, ids.len()))
                                         .selected_text(egui::RichText::new(state.registry.get(&cur).map(|p| crate::i18n::localized_preset_name(state.lang(), &p.meta.name)).unwrap_or(cur.clone())).size(metrics::FONT_SMALL).color(colors::text_dim()))
                                         .show_ui(ui, |ui| {
                                             for pid in ids {

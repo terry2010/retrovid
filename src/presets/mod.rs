@@ -153,7 +153,9 @@ pub mod builtin {
     pub const O3DS_2D: &str = include_str!("../../presets/o3ds-2d.toml");
     pub const O3DS_SBS: &str = include_str!("../../presets/o3ds-sbs.toml");
 
-    pub const ALL: &[&str] = &[P3DS_SBS, P3DS_2D, PSP, PSVITA, P3DCONV, O3DS_2D, O3DS_SBS];
+    // 陈列顺序=下拉展示序（2026-12-17 用户裁决）：通用转换器打头，
+    // 每族 3D 在前 2D 在后，掌机殿后
+    pub const ALL: &[&str] = &[P3DCONV, P3DS_SBS, P3DS_2D, O3DS_SBS, O3DS_2D, PSP, PSVITA];
 }
 
 #[derive(Debug, Clone)]

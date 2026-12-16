@@ -864,13 +864,29 @@ fn rich_state_endpoints_during_transcode() {
     // 分片访问→播放状态记录（infer_playback 数据原料）
     let (st, _, _) = http_get(port, "/live/88/3ds/seg00000.ts", "Mozilla/5.0 (New Nintendo 3DS)");
     assert_eq!(st, 200, "seg0");
-    // 富状态端点群——转码会话存活期间
+    // 富状态端点群——转码会话存活期间。
+    // 并行负载下 ffmpeg 首片段产出有延迟：200+空体是合法瞬态（段文件未落盘），
+    // 轮询至内容落地再断言——语义不变（存活期必须最终给出非空响应），
+    // 真正转码未启动则 15s 后 loud fail 而非瞬时空体误报（v1.0.12 flake 根修）
     for path in [
         "/jumpbar/88/3ds", "/livestat/88/3ds", "/vodstatus/88/3ds", "/substatus/88",
     ] {
-        let (st, _, body) = http_get(port, path, "x");
-        assert_eq!(st, 200, "{path} 存活期必须 200: {st} {}", String::from_utf8_lossy(&body));
-        assert!(!body.is_empty(), "{path} 非空响应");
+        // jumpbar 特有语义：jumps.len()<=1 时合法返回空体（v0.9.5 设计——
+        // ES5 轮询 fragment 等分片够格才填充）。5s 资产<8s 探针阈值走分段支，
+        // 需 seg_count>=2（≈8s 转码量）才出内容——并行负载下放宽到 30s
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let (st, _, body) = http_get(port, path, "x");
+            assert_eq!(st, 200, "{path} 存活期必须 200: {st} {}", String::from_utf8_lossy(&body));
+            if !body.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{path} 30s 内未产出内容——转码会话疑似未启动"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     }
     // jumpbar 必须含跳转刻度链路（全长架构——刻度分布全片）
     let (_, _, jb) = http_get(port, "/jumpbar/88/3ds", "x");

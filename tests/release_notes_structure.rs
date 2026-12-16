@@ -11,6 +11,9 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+mod common;
+use common::python_cmd;
+
 fn notes_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("release-notes")
 }
@@ -64,14 +67,14 @@ fn extractor_accepts_every_governed_file() {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/extract_announcement.py");
     for f in governed_files() {
         // --check 模式：契约校验的活体执行（标记配对/非空/预算三重判定）
-        let out = Command::new("python3")
+        let out = Command::new(python_cmd())
             .arg(&script).arg("--check").arg(&f)
-            .output().expect("python3 应可用（提取器依赖）");
+            .output().expect("python 解释器应可用（提取器依赖）");
         assert!(out.status.success(),
                 "{}: extract_announcement --check 失败: {}",
                 f.display(), String::from_utf8_lossy(&out.stderr));
         // --json 模式：产出必须是含 en/zh/ja 三键的可解析 JSON（publish 载荷直通）
-        let out = Command::new("python3")
+        let out = Command::new(python_cmd())
             .arg(&script).arg("--json").arg(&f)
             .output().unwrap();
         assert!(out.status.success());
@@ -93,7 +96,7 @@ fn extractor_rejects_broken_contract() {
     let broken = dir.join("v9.9.9.md");
     std::fs::write(&broken, "## English\n\n<!-- announcement:en:start -->\n- x\n<!-- announcement:en:end -->\n").unwrap();
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/extract_announcement.py");
-    let out = Command::new("python3").arg(&script).arg("--check").arg(&broken).output().unwrap();
+    let out = Command::new(python_cmd()).arg(&script).arg("--check").arg(&broken).output().unwrap();
     assert!(!out.status.success(), "缺 zh/ja 标记的文件必须被拒");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -105,7 +108,7 @@ fn extractor_rejects_broken_contract() {
 fn extracted_segments_contain_no_markdown_residue() {
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/extract_announcement.py");
     for f in governed_files() {
-        let out = Command::new("python3").arg(&script).arg("--json").arg(&f).output().unwrap();
+        let out = Command::new(python_cmd()).arg(&script).arg("--json").arg(&f).output().unwrap();
         assert!(out.status.success());
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         for (lang, body) in v.as_object().unwrap() {
@@ -137,7 +140,7 @@ fn markdown_normalization_end_to_end() {
     std::fs::write(&fixture, &text).unwrap();
 
     let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/extract_announcement.py");
-    let out = Command::new("python3").arg(&script).arg("--json").arg(&fixture).output().unwrap();
+    let out = Command::new(python_cmd()).arg(&script).arg("--json").arg(&fixture).output().unwrap();
     assert!(out.status.success(), "提取失败: {}", String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let en_out = v["en"].as_str().unwrap();

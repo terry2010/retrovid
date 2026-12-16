@@ -6,6 +6,9 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+mod common;
+use common::python_cmd;
+
 fn script() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/check_coverage.py")
 }
@@ -31,7 +34,7 @@ fn fixture(dir: &std::path::Path, total_lines: &str, worker_lines: &str) -> Path
 }
 
 fn run(f: &std::path::Path) -> std::process::Output {
-    Command::new("python3").arg(script()).arg(f).output().expect("python3 应可用")
+    Command::new(python_cmd()).arg(script()).arg(f).output().expect("python 解释器应可用（python3/python/py 任一）")
 }
 
 #[test]

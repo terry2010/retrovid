@@ -784,6 +784,8 @@ fn e2e_o3ds_2d_conversion() {
         .output()
         .expect("ffprobe");
     let codec = String::from_utf8_lossy(&codec.stdout).trim().to_string();
+    // ffmpeg 8.x csv 写入器会给含 side_data 的流行追加空列（尾逗号）——取首字段归一化
+    let codec = codec.split(',').next().unwrap_or("").trim().to_string();
     assert_eq!(codec, "mpeg4", "编码器必须 mpeg4（软解经济账——H.264 老3DS放不动）");
 }
 

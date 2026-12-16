@@ -12,6 +12,14 @@
 import re
 import sys
 
+# Windows GBK 控制台默认编码会让 ✅/❌/全角符 print 崩 UnicodeEncodeError
+# （CI 在 macOS/Linux UTF-8 下从未暴露）——强制 UTF-8 输出，errors=replace 兜底
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 TOTAL_MIN = 85.0
 KEY_MIN = 88.0
 KEY_MODULES = [

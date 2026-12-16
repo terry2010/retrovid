@@ -132,10 +132,18 @@ fn ffmpeg_helpers_pure_logic() {
 #[test]
 fn locate_custom_with_fake_ffprobe_alongside() {
     // 构造假 ffmpeg/ffprobe 覆盖自定义路径+兄弟 ffprobe 分支
+    // Windows 侧兄弟查找按 exe_name() 拼 "ffprobe.exe"——假文件名必须带平台后缀，
+    // 否则落 PATH 找到真 ffprobe（chocolatey 抢占实证）
     let dir = std::env::temp_dir().join(format!("rv-fakeff-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let ff = dir.join("ffmpeg");
-    let fp = dir.join("ffprobe");
+    let exe = |b: &str| {
+        #[cfg(target_os = "windows")]
+        { format!("{b}.exe") }
+        #[cfg(not(target_os = "windows"))]
+        { b.to_string() }
+    };
+    let ff = dir.join(exe("ffmpeg"));
+    let fp = dir.join(exe("ffprobe"));
     std::fs::write(&ff, "#!/bin/sh\necho ffmpeg fake\n").unwrap();
     std::fs::write(&fp, "#!/bin/sh\necho ffprobe fake\n").unwrap();
     #[cfg(unix)]
@@ -147,7 +155,7 @@ fn locate_custom_with_fake_ffprobe_alongside() {
     let bins = retrovid::ffmpeg::locate(Some(ff.to_str().unwrap())).unwrap();
     assert!(matches!(bins.source, retrovid::ffmpeg::BinSource::Custom));
     assert_eq!(bins.ffprobe, fp, "兄弟 ffprobe 配对");
-    // libass 检测在假二进制上 → false（覆盖解析分支）
+    // libass 检测在假二进制上 → false（覆盖解析分支；Windows 下 spawn 非 PE 直接失败同 false）
     assert!(!bins.has_libass);
 }
 

@@ -139,9 +139,17 @@ fn app_remove_running_rejected() {
         j.status = JobStatus::Running;
     }
     app.remove_job(id);
-    // 运行中是否可删取决于实现——验证不 panic 且状态一致
-    let still_exists = app.queue.get(id).is_some();
-    println!("运行中删除结果: still_exists={still_exists}");
+    // 模型层铁律实证钉死（2026-12-16 七轮审计——原为 println 两可的 vacuous
+    // 测试）：queue.remove 的 retain 条件+UI 双层门控=运行中拒绝删除是
+    // 故意行为——worker 簿记完整性依赖（删了运行中任务=转换完成事件无处
+    // 投递+取消语义蒸发）
+    assert!(app.queue.get(id).is_some(), "运行中任务必须拒绝删除");
+    // 对照组——非运行态可删（防矫枉过正成全禁删）
+    if let Some(j) = app.queue.get_mut(id) {
+        j.status = JobStatus::Queued;
+    }
+    app.remove_job(id);
+    assert!(app.queue.get(id).is_none(), "排队中任务必须可删");
 }
 
 #[test]

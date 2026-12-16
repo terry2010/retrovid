@@ -891,8 +891,9 @@ impl AppState {
         self.selfupdate_open = true;
     }
 
-    /// 用户裁决"立即升级"——spawn worker：下载→核验→挂载→预检→写脚本。
-    /// macOS 独享（用户裁决平台范围）；其他平台 UI 层只给浏览器下载兜底不进此
+    /// 用户裁决"立即升级"——spawn worker：下载→核验→平台替换准备→拉起
+    /// updater。macOS=sh 安装脚本；Windows=payload exe --apply-update 自举；
+    /// 其他平台 UI 层只给浏览器下载兜底不进此
     pub fn begin_selfupdate(&mut self) {
         let Some(info) = self.update_available().cloned() else { return };
         if self.selfupdate_rx.is_some() {
@@ -940,8 +941,9 @@ impl AppState {
     }
 
     /// 轮询自升级 worker 事件。返回是否有变更。
-    /// ReadyToRelaunch=安装脚本 spawn+置 pending_relaunch_quit——UI 层下一帧
-    /// 走正常关 app 链（on_exit ffmpeg 清扫），脚本等 pid 死透后替换重启
+    /// ReadyToRelaunch=updater spawn（macOS=安装脚本/Windows=--apply-update
+    /// 自举 exe）+置 pending_relaunch_quit——UI 层下一帧走正常关 app 链
+    /// （on_exit ffmpeg 清扫），updater 等 pid 死透后替换重启
     fn poll_selfupdate(&mut self) -> bool {
         let Some(rx) = &self.selfupdate_rx else { return false };
         match rx.try_recv() {
@@ -955,11 +957,11 @@ impl AppState {
                 self.selfupdate_stage = Some(SelfUpdateStage::Preparing);
                 true
             }
-            Ok(crate::selfupdate::SelfUpdateEvent::ReadyToRelaunch { script }) => {
+            Ok(crate::selfupdate::SelfUpdateEvent::ReadyToRelaunch { program, args }) => {
                 self.selfupdate_rx = None;
                 // 取消语义归属 worker——挂载/清场生命周期只有那里有完整知识；
                 // 此处到手即装（worker 已终审 cancel 旗，见 run_inner 尾部检查）
-                match crate::selfupdate::spawn_installer(&script) {
+                match crate::selfupdate::spawn_installer(&program, &args) {
                     Ok(()) => {
                         self.pending_relaunch_quit = true;
                         let _ = self.settings.save();

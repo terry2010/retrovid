@@ -37,6 +37,17 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 wgpu = "30.0"
+# 自升级 zip 解包——default-features 关：发布资产只需 deflate 解压
+# （bsdtar 产物），aes/zstd/lzma 等解码面零需求不进依赖树
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(windows)'.dependencies]
+# 自升级 updater 的宿主 pid 等待——OpenProcess+WaitForSingleObject
+# （tasklist 轮询的本地化输出不可靠；0.61 与 eframe/tokio 传递依赖同版本合一）
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 egui_kittest = "0.38.0"

@@ -159,6 +159,7 @@ fn shutdown_direct_kill_lifecycle() {
     assert!(registered, "转换运行期 pid 必须注册");
     // 复刻 on_exit 顺序：cancel 置位+直杀（不等 worker 观察）
     app.cancel_running();
+    #[cfg(unix)]
     let pid = app.worker_pid.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(unix)]
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };

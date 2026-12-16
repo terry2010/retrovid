@@ -1,18 +1,22 @@
-//! macOS 应用内自升级——发现新版→用户裁决→下载→sha256 核验→dmg 挂载→
-//! 辅助脚本替换 bundle→重启 的无头核心（v1.0.4）。
+//! 应用内自升级——发现新版→用户裁决→下载→sha256 核验→平台替换→
+//! 重启 的无头核心（v1.0.4 macOS / v1.0.12 Windows 扩展）。
 //!
 //! 安全模型（与 updatecheck 同口径）：
 //! - 资产 sha256 由验签 HTTPS 端点供给，下载字节流式核验，不符即拒装
 //! - GitHub 直链下载（redirect 到 CDN 是正常路径）；URL 由服务端 url 字段
 //!   `/tag/`→`/download/` 变换推导，非 https 拒用
-//! - 替换语义=mv 旧 bundle  aside + ditto 新入位，失败回滚——绝不留无 app 态
+//! - 替换语义=旧版 aside + 新版入位，失败回滚——绝不留无 app 态
 //!
-//! 平台范围（用户裁决 v1.0.4）：仅 macOS。windows 无法覆盖运行中 exe
-//! 需辅助进程方案，linux 形态分散——两者暂走浏览器手动下载兜底。
+//! 平台实现：
+//! - macOS：dmg 挂载→ditto 换 .app bundle→sh 安装脚本等 pid 死透（v1.0.4）
+//! - Windows：zip 解压→payload\retrovid.exe `--apply-update` 自举替换——
+//!   运行中 exe 不可覆盖/删除是 Windows 文件锁语义，解法=新二进制自身
+//!   兼任 updater（等宿主 pid 死透→rename 目录交换→拉起新版→清场），
+//!   交换逻辑全在 Rust 可单测，无脚本语言面（无 PS 执行策略/引号坑）
+//! - linux：形态分散仍走浏览器手动下载兜底
 //!
-//! 重启为何用辅助脚本而非进程内替换：app 退出→`open` 之间的竞态
-//! （同 bundle id 时 macOS 可能只激活旧实例而非启动新副本）与
-//! "运行中 bundle 被改写"的窗口都由脚本串行化消除——脚本等 pid 死透再动手。
+//! 重启为何用辅助进程而非进程内替换：app 退出→重启之间的竞态
+//! 与"运行中安装体被改写"的窗口都由"等 pid 死透再动手"串行化消除。
 
 use std::io::Read as _;
 use std::io::Write as _;
@@ -29,6 +33,8 @@ const PROGRESS_STRIDE: u64 = 256 * 1024;
 /// 下载全局超时兜底——连接健康但半途 stall 的 TCP 极罕见，真卡住用户
 /// 有 Cancel 逃生门；此闸只防"线程泄漏到永远"（30 分钟≈50KB/s 慢速链路下限）
 const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+// 仅 not(windows) run_inner 使用——windows 构建下不引用故 cfg 门掉防 dead_code
+#[cfg(not(target_os = "windows"))]
 const HDIUTIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 自升级错误——结构化枚举，UI 映射三语文案；detail 附技术原文不译
@@ -54,6 +60,13 @@ pub enum SelfUpdateError {
     TargetNotWritable(String),
     /// 安装脚本 spawn 失败——下载已就绪但无法进入替换流程
     SpawnFailed(String),
+    /// zip 解压失败（windows 专属实发——detail=zip/io 原文）
+    ExtractFailed(String),
+    /// zip 内缺 retrovid.exe/bin 侧车——包结构不符发布契约
+    PayloadInvalid,
+    /// 当前副本运行于压缩包直跑临时目录（%TEMP% 树内）——升级换掉的是
+    /// 会消失的临时文件，毫无意义。UI 门禁之外的 worker 侧纵深防御
+    TempArchiveRun,
     /// 用户取消
     Cancelled,
 }
@@ -65,8 +78,11 @@ pub enum SelfUpdateEvent {
     Progress { downloaded: u64, total: u64 },
     /// 下载流尽——进入核验/挂载/预检阶段（88MB sha256+hdiutil≈1-2s，UI 转圈）
     Preparing,
-    /// 下载+核验+挂载+预检+脚本全部就绪——主线程应立即 spawn 安装脚本并关 app
-    ReadyToRelaunch { script: PathBuf },
+    /// 下载+核验+替换准备+辅助进程全部就绪——主线程应立即 spawn
+    /// program(args) 并关 app。macOS=sh 安装脚本；Windows=payload exe
+    /// 的 --apply-update 自举模式（args 携带 pid/dst/payload/staging）。
+    /// args 用 OsString——安装路径允许非 UTF-8，String 会截断
+    ReadyToRelaunch { program: PathBuf, args: Vec<std::ffi::OsString> },
     Failed(SelfUpdateError),
 }
 
@@ -77,12 +93,42 @@ pub fn select_macos_asset(assets: &[(String, String)]) -> Option<(String, String
         .cloned()
 }
 
-/// 平台资产+URL 双备才能自动升级——否则 UI 只给浏览器下载兜底
-pub fn auto_upgrade_possible(info: &UpdateInfo) -> bool {
-    cfg!(target_os = "macos")
-        && select_macos_asset(&info.assets).is_some()
-        && info.url.as_deref().and_then(|u| download_url(u, "x.dmg")).is_some()
+/// 从资产表选 Windows zip 条目——命名契约 `-windows-x64` + `.zip`
+pub fn select_windows_asset(assets: &[(String, String)]) -> Option<(String, String)> {
+    assets.iter()
+        .find(|(name, _)| name.contains("-windows-x64") && name.ends_with(".zip"))
+        .cloned()
 }
+
+/// 平台资产+URL 双备才能自动升级——否则 UI 只给浏览器下载兜底。
+/// 纯构建能力判定（资产表+URL 形状）——运行时条件（windows zip 直跑
+/// 副本）由 UI 层 update_archive_warning 叠加门禁，worker 侧另有纵深防御
+pub fn auto_upgrade_possible(info: &UpdateInfo) -> bool {
+    platform_upgrade_supported()
+        && select_platform_asset(&info.assets).is_some()
+        && info.url.as_deref().and_then(|u| download_url(u, platform_probe_name())).is_some()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_upgrade_supported() -> bool { true }
+#[cfg(target_os = "windows")]
+fn platform_upgrade_supported() -> bool { true }
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn platform_upgrade_supported() -> bool { false }
+
+#[cfg(target_os = "macos")]
+fn select_platform_asset(assets: &[(String, String)]) -> Option<(String, String)> { select_macos_asset(assets) }
+#[cfg(target_os = "windows")]
+fn select_platform_asset(assets: &[(String, String)]) -> Option<(String, String)> { select_windows_asset(assets) }
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn select_platform_asset(_: &[(String, String)]) -> Option<(String, String)> { None }
+
+#[cfg(target_os = "macos")]
+fn platform_probe_name() -> &'static str { "x.dmg" }
+#[cfg(target_os = "windows")]
+fn platform_probe_name() -> &'static str { "x.zip" }
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn platform_probe_name() -> &'static str { "x" }
 
 /// release 页 URL→资产下载 URL：`…/releases/tag/vX` → `…/releases/download/vX/<name>`
 /// GitHub 资产路径契约：tag 是 download 段的必经路径组件
@@ -228,8 +274,8 @@ pub fn install_script(pid: u32, src_app: &Path, dst_app: &Path, mountpoint: &Pat
     )
 }
 
-/// worker 主流程——下载→核验→挂载→预检→写脚本，全程事件上报。
-/// target_override 仅测试注入（实机=None=从 current_exe 推导）
+/// worker 主流程——下载→核验→平台替换准备，全程事件上报。
+/// target_override 仅测试注入（实机=None=从 current_exe 推导目标）
 pub fn run(
     info: &UpdateInfo,
     target_override: Option<PathBuf>,
@@ -240,19 +286,22 @@ pub fn run(
         let _ = tx.send(SelfUpdateEvent::Failed(e));
     };
     match run_inner(info, target_override, &cancel, &tx) {
-        Ok(script) => {
-            let _ = tx.send(SelfUpdateEvent::ReadyToRelaunch { script });
+        Ok((program, args)) => {
+            let _ = tx.send(SelfUpdateEvent::ReadyToRelaunch { program, args });
         }
         Err(e) => fail(e),
     }
 }
 
+/// macOS/Linux 共用路径（linux 实际不可达——auto_upgrade_possible 恒 false；
+/// 保留原实现形态使 macOS 行为零回归）。返回 (安装脚本, 无参)
+#[cfg(not(target_os = "windows"))]
 fn run_inner(
     info: &UpdateInfo,
     target_override: Option<PathBuf>,
     cancel: &Arc<AtomicBool>,
     tx: &Sender<SelfUpdateEvent>,
-) -> Result<PathBuf, SelfUpdateError> {
+) -> Result<(PathBuf, Vec<std::ffi::OsString>), SelfUpdateError> {
     let (asset_name, expected_hash) = select_macos_asset(&info.assets).ok_or(SelfUpdateError::NoAsset)?;
     let page = info.url.as_deref().ok_or(SelfUpdateError::NoDownloadUrl)?;
     let url = download_url(page, &asset_name).ok_or(SelfUpdateError::NoDownloadUrl)?;
@@ -327,7 +376,162 @@ fn run_inner(
         .map_err(|e| SelfUpdateError::Download(e.to_string()))?;
     // 就绪——staging 保留给脚本消费，撤防自清
     guard.disarm();
-    Ok(script)
+    Ok((script, Vec::new()))
+}
+
+// ———————————————————— Windows 实现 ————————————————————
+
+/// Windows 升级目标=安装目录（retrovid.exe 的父目录——zip 绿色软件布局，
+/// 目录即安装单元）。返回 (updater exe, apply-update 参数)
+#[cfg(target_os = "windows")]
+fn run_inner(
+    info: &UpdateInfo,
+    target_override: Option<PathBuf>,
+    cancel: &Arc<AtomicBool>,
+    tx: &Sender<SelfUpdateEvent>,
+) -> Result<(PathBuf, Vec<std::ffi::OsString>), SelfUpdateError> {
+    let (asset_name, expected_hash) = select_windows_asset(&info.assets).ok_or(SelfUpdateError::NoAsset)?;
+    let page = info.url.as_deref().ok_or(SelfUpdateError::NoDownloadUrl)?;
+    let url = download_url(page, &asset_name).ok_or(SelfUpdateError::NoDownloadUrl)?;
+
+    // —— 升级目标：override 或 current_exe 父目录 ———
+    let is_test_override = target_override.is_some();
+    let target = match target_override {
+        Some(t) => t,
+        None => {
+            let exe = std::env::current_exe().map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+            exe.parent().map(Path::to_path_buf).ok_or(SelfUpdateError::NotInAppBundle)?
+        }
+    };
+    // temp 直跑副本纵深防御（UI 已用 update_archive_warning 门禁——此处是
+    // worker 侧闸，防未来调用面绕过）。override 注入的测试目标豁免
+    if !is_test_override && running_from_temp_archive() {
+        return Err(SelfUpdateError::TempArchiveRun);
+    }
+
+    // —— 退出前预检安装目录可写：probe 文件真写真删（同 macOS 语义——
+    // Program Files/只读目录在此拦截，进了替换阶段失败用户无反馈）——
+    let probe = target.join(format!(".retrovid-wtest-{}", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+        }
+        Err(e) => return Err(SelfUpdateError::TargetNotWritable(format!("{}: {e}", target.display()))),
+    }
+
+    // —— staging=安装目录同级 .retrovid-update-<latest>——同卷保证
+    // rename 交换无跨卷 EXDEV 面（便携软件装 D:/U 盘是现实场景）；
+    // 版本号入名防并行互踩，开工全清自愈崩溃残留 ———
+    let staging = staging_dir_next_to(&target, &info.latest);
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    let zip_path = staging.join(&asset_name);
+    let guard = StagingGuard { dir: staging.clone(), mount: None, armed: true };
+
+    download_streaming(&url, &zip_path, cancel, tx)?;
+    let _ = tx.send(SelfUpdateEvent::Preparing);
+
+    // —— sha256 核验：一字节不符即拒装 ——
+    let actual = sha256_file(&zip_path).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    if !actual.eq_ignore_ascii_case(&expected_hash) {
+        return Err(SelfUpdateError::HashMismatch);
+    }
+
+    // —— 解压+payload 契约验证（全在退出前——失败还能在 UI 报错）——
+    let payload = staging.join("payload");
+    extract_zip_payload(&zip_path, &payload)?;
+    verify_payload(&payload)?;
+
+    // —— 取消终审：核验/解压窗口用户关窗取消不得落空 ——
+    if cancel.load(Ordering::Relaxed) {
+        return Err(SelfUpdateError::Cancelled);
+    }
+
+    // —— updater=payload 内新二进制 --apply-update 自举：等宿主 pid 死透
+    // →rename 交换安装目录→拉起新版→清场。参数全显式传递（updater 的
+    // current_exe 在交换后路径已变，不能自推导）——
+    let exe = payload.join(UPDATE_EXE_NAME);
+    let pid = std::process::id();
+    let args = vec![
+        std::ffi::OsString::from("--apply-update"),
+        std::ffi::OsString::from("--pid"), std::ffi::OsString::from(pid.to_string()),
+        std::ffi::OsString::from("--dst"), target.clone().into_os_string(),
+        std::ffi::OsString::from("--payload"), payload.clone().into_os_string(),
+        std::ffi::OsString::from("--staging"), staging.clone().into_os_string(),
+        std::ffi::OsString::from("--log"), update_log_path().into_os_string(),
+    ];
+    // 就绪——staging+payload 所有权移交 updater，撤防自清
+    guard.disarm();
+    Ok((exe, args))
+}
+
+/// zip 内 exe 文件名——发布契约（package_windows.sh 固定名）
+#[cfg(target_os = "windows")]
+const UPDATE_EXE_NAME: &str = "retrovid.exe";
+
+/// staging 根=安装目录同级 `.retrovid-update-<latest>`（见 run_inner 注释
+/// ——同卷 rename 交换的前提）。latest 已过 updatecheck sanitize 字符集
+/// （[0-9a-zA-Z.-]）路径安全。target 无父目录的极端退化落 temp
+#[cfg(target_os = "windows")]
+pub fn staging_dir_next_to(target_dir: &Path, latest: &str) -> PathBuf {
+    target_dir.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join(format!(".retrovid-update-{latest}")))
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("retrovid-update-{latest}")))
+}
+
+/// updater 诊断日志——%LOCALAPPDATA%\RetroVid\update-install.log
+/// （GUI 进程无控制台，替换阶段唯一可观测通道；app 侧 crash.log 同哲学）
+#[cfg(target_os = "windows")]
+pub fn update_log_path() -> PathBuf {
+    if let Ok(dir) = std::env::var("RETROVID_UPDATE_LOG") && !dir.is_empty() {
+        return PathBuf::from(dir);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        return PathBuf::from(local).join("RetroVid").join("update-install.log");
+    }
+    std::env::temp_dir().join("retrovid-update-install.log")
+}
+
+/// zip→目录解压——enclosed_name 消毒拒绝对路径/`..` 穿越（defense in
+/// depth：资产 hash 已验真，但 zip 解析面不假设输入良构）。目录项建目录，
+/// 文件项流式落盘；symlink/非常规项跳过（发布 zip 只有常规文件+目录）
+#[cfg(target_os = "windows")]
+fn extract_zip_payload(zip_path: &Path, dest: &Path) -> Result<(), SelfUpdateError> {
+    let file = std::fs::File::open(zip_path).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+        let Some(rel) = entry.enclosed_name() else { continue }; // 穿越项跳过不拒整包
+        let out = dest.join(&rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+            continue;
+        }
+        if !entry.is_file() {
+            continue; // symlink 等非常规项——发布契约外，跳过
+        }
+        if let Some(parent) = out.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+        }
+        let mut w = std::fs::File::create(&out).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+        std::io::copy(&mut entry, &mut w).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// payload 契约验证——zip 解开了不代表结构对（发布管线变更/资产错配）：
+/// retrovid.exe + bin/ffmpeg.exe + bin/ffprobe.exe 缺一即拒
+#[cfg(target_os = "windows")]
+fn verify_payload(payload: &Path) -> Result<(), SelfUpdateError> {
+    let exe_ok = payload.join(UPDATE_EXE_NAME).is_file();
+    let ff_ok = payload.join("bin").join("ffmpeg.exe").is_file()
+        && payload.join("bin").join("ffprobe.exe").is_file();
+    if exe_ok && ff_ok {
+        Ok(())
+    } else {
+        Err(SelfUpdateError::PayloadInvalid)
+    }
 }
 
 /// 下载失败/取消时 staging 自清——半成品 dmg 无续传价值，88MB 级垃圾不能留。
@@ -427,17 +631,296 @@ fn caches_root() -> PathBuf {
     }
 }
 
-/// spawn 安装脚本——detached 三 null stdio。GUI app 无终端无 SIGHUP 面；
-/// 父退子存是 unix 进程语义（脚本使命就是活过宿主）
-pub fn spawn_installer(script: &Path) -> std::io::Result<()> {
+/// spawn 升级辅助进程——detached 三 null stdio。GUI app 无终端；
+/// unix 走 /bin/sh 跑安装脚本（父退子存是 unix 进程语义——脚本使命
+/// 就是活过宿主）；windows 直接拉起 payload exe 的 --apply-update
+/// 自举模式（args=OsString——安装路径允许非 UTF-8，String 会截断）
+pub fn spawn_installer(program: &Path, args: &[std::ffi::OsString]) -> std::io::Result<()> {
     use std::process::Stdio;
-    std::process::Command::new("/bin/sh")
-        .arg(script)
+    #[cfg(windows)]
+    {
+        use crate::procx::HideConsole;
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .hide_console();
+        cmd.spawn().map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.arg(program)
+            .args(args.iter().map(|a| a.to_string_lossy().into_owned()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn().map(|_| ())
+    }
+}
+
+// ———————————————————— Windows apply-update updater ————————————————————
+// payload 里的新二进制以 --apply-update 自举执行替换流程：等宿主 pid
+// 死透→安装目录 rename 交换→拉起新版→清场。全部逻辑在 Rust——可单测、
+// 无脚本语言面；诊断走 update_log_path 文件日志（无控制台的唯一通道）
+
+/// apply-update 参数集——worker 显式传递（updater 的 current_exe 在
+/// 目录交换后路径已漂移，不能自推导目标）
+#[cfg(target_os = "windows")]
+#[derive(Debug)]
+pub struct ApplyUpdatePlan {
+    /// 宿主 RetroVid 进程 pid——等其退出后才动安装目录
+    pub pid: u32,
+    /// 安装目录（被替换方——retrovid.exe 的父目录）
+    pub dst: PathBuf,
+    /// 解压好的新版目录（zip 根=安装目录内容，含 retrovid.exe/bin/）
+    pub payload: PathBuf,
+    /// .retrovid-update staging 根——成功后连同 zip 一并清除
+    pub staging: PathBuf,
+    /// 诊断日志路径
+    pub log: PathBuf,
+}
+
+/// `--apply-update` 入口（main.rs 早期钩子）——参数解析+执行。
+/// 退出码仅诊断参考（无控制台）：0=成功 1=执行失败 2=参数错
+#[cfg(target_os = "windows")]
+pub fn apply_update_main() -> i32 {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let plan = match parse_apply_args(&args) {
+        Ok(p) => p,
+        Err(e) => {
+            ulog(&update_log_path(), &format!("apply-update arg error: {e}"));
+            return 2;
+        }
+    };
+    match run_apply_update(&plan) {
+        Ok(()) => 0,
+        Err(e) => {
+            ulog(&plan.log, &format!("apply-update FAILED: {e}"));
+            1
+        }
+    }
+}
+
+/// 解析 `--apply-update --pid N --dst P --payload P --staging P [--log P]`。
+/// flag 为 ASCII 字面量比较；值保留 OsString（路径可非 UTF-8）
+#[cfg(target_os = "windows")]
+pub fn parse_apply_args(args: &[std::ffi::OsString]) -> Result<ApplyUpdatePlan, String> {
+    let mut pid = None;
+    let mut dst = None;
+    let mut payload = None;
+    let mut staging = None;
+    let mut log = None;
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].to_str().ok_or_else(|| format!("non-utf8 flag at arg {i}"))?;
+        if flag == "--apply-update" {
+            i += 1;
+            continue;
+        }
+        let val = args.get(i + 1).ok_or_else(|| format!("missing value for {flag}"))?;
+        match flag {
+            "--pid" => {
+                pid = Some(val.to_str().and_then(|s| s.parse::<u32>().ok())
+                    .ok_or_else(|| "--pid not a u32".to_string())?);
+            }
+            "--dst" => dst = Some(PathBuf::from(val)),
+            "--payload" => payload = Some(PathBuf::from(val)),
+            "--staging" => staging = Some(PathBuf::from(val)),
+            "--log" => log = Some(PathBuf::from(val)),
+            other => return Err(format!("unknown arg {other}")),
+        }
+        i += 2;
+    }
+    Ok(ApplyUpdatePlan {
+        pid: pid.ok_or("--pid required")?,
+        dst: dst.ok_or("--dst required")?,
+        payload: payload.ok_or("--payload required")?,
+        staging: staging.ok_or("--staging required")?,
+        log: log.unwrap_or_else(update_log_path),
+    })
+}
+
+/// updater 核心流程——等宿主退出→目录交换→拉起新版→清场。
+/// 任何一步失败都不影响旧版完整性（交换前失败=未动；交换失败=已回滚），
+/// 仅 staging/backup 残留垃圾（下次升级开工自清）
+pub fn run_apply_update(plan: &ApplyUpdatePlan) -> Result<(), String> {
+    ulog(&plan.log, "apply-update start");
+    ulog(&plan.log, &format!("waiting for host pid {} to exit", plan.pid));
+    // 超时 10min 兜底——宿主卡死不阻塞升级判定太久；超时=放弃（交换未开始）
+    wait_pid_exit(plan.pid, std::time::Duration::from_secs(600), &plan.log)?;
+    ulog(&plan.log, "host exited — exchanging install dir");
+    let backup = swap_install_dirs(&plan.dst, &plan.payload)?;
+    ulog(&plan.log, &format!("swap done — launching {}", plan.dst.join(UPDATE_EXE_NAME).display()));
+    // 拉起新版——失败非致命：新版已在位，用户可手动启动（日志留证）
+    match launch_new_instance(&plan.dst) {
+        Ok(()) => ulog(&plan.log, "new instance launched"),
+        Err(e) => ulog(&plan.log, &format!("launch failed (non-fatal): {e}")),
+    }
+    // 清场——旧版 backup + staging（zip 残余）：重试容忍 AV/索引器瞬锁，
+    // 失败仅留垃圾目录不致命
+    cleanup_dir_retry(&backup, &plan.log);
+    cleanup_dir_retry(&plan.staging, &plan.log);
+    ulog(&plan.log, "apply-update done");
+    Ok(())
+}
+
+/// 目录交换：dst→`<name>.upd-old` aside，payload→dst 入位。
+/// payload 移动失败自动回滚 backup→dst——绝不留无 app 态。
+/// 成功返回 backup 路径（旧版残骸，调用方负责清理）。
+/// staging 与 dst 同级设计保证同卷——rename 直达无 EXDEV 面
+pub fn swap_install_dirs(dst: &Path, payload: &Path) -> Result<PathBuf, String> {
+    let parent = dst.parent().ok_or("dst has no parent dir")?;
+    let name = dst.file_name().and_then(|n| n.to_str()).ok_or("dst dir name not utf-8")?;
+    let backup = parent.join(format!("{name}.upd-old"));
+    // 上次失败残留的 backup 先清——rename 到已存在目录必败
+    if backup.exists() {
+        let _ = std::fs::remove_dir_all(&backup);
+    }
+    move_dir_retry(dst, &backup).map_err(|e| format!("move install dir aside failed: {e}"))?;
+    match move_dir_retry(payload, dst) {
+        Ok(()) => Ok(backup),
+        Err(e) => {
+            match move_dir_retry(&backup, dst) {
+                Ok(()) => Err(format!("payload move failed, rolled back: {e}")),
+                Err(re) => Err(format!(
+                    "payload move failed: {e}; rollback failed: {re}; old version preserved at {}",
+                    backup.display()
+                )),
+            }
+        }
+    }
+}
+
+/// rename 带瞬锁重试——AV 扫描/索引器短暂持锁是 Windows 常态，
+/// 10×300ms 覆盖绝大多数窗口；永久性错误（跨卷等）重试无意义但代价仅 3s
+fn move_dir_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let mut last = None;
+    for _ in 0..10 {
+        match std::fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("rename retry exhausted")))
+}
+
+/// 拉起新版实例——detached spawn（updater 随即退出，Windows 无父死子随语义，
+/// 新进程独立存活）。工作目录钉到安装目录（与手动双击等价的启动形态）
+#[cfg(target_os = "windows")]
+fn launch_new_instance(dst: &Path) -> std::io::Result<()> {
+    use crate::procx::HideConsole;
+    use std::process::Stdio;
+    std::process::Command::new(dst.join(UPDATE_EXE_NAME))
+        .current_dir(dst)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .hide_console()
         .spawn()
         .map(|_| ())
+}
+
+/// 等宿主进程退出——OpenProcess(SYNCHRONIZE|QUERY_LIMITED)+
+/// WaitForSingleObject 分片等待。每 ~2s 复核镜像名防 pid 复用误判
+/// （宿主死后 pid 被无关进程复用→等它死可能等到天荒地老）；
+/// 镜像名查询失败保守继续等（安全方向）。超时返回 Err——调用方放弃，
+/// 交换尚未开始旧版完好
+#[cfg(target_os = "windows")]
+pub fn wait_pid_exit(pid: u32, timeout: std::time::Duration, log: &Path) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return Ok(()); // 进程不存在=已退出
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let mut last_check = std::time::Instant::now() - std::time::Duration::from_secs(10);
+        loop {
+            let wait = WaitForSingleObject(handle, 500);
+            if wait == WAIT_OBJECT_0 {
+                CloseHandle(handle);
+                return Ok(());
+            }
+            if wait != WAIT_TIMEOUT {
+                ulog(log, &format!("WaitForSingleObject abnormal result {wait:#x} — continuing"));
+            }
+            if last_check.elapsed() >= std::time::Duration::from_secs(2) {
+                last_check = std::time::Instant::now();
+                if !process_image_is_retrovid(handle) {
+                    CloseHandle(handle);
+                    ulog(log, &format!("pid {pid} reused by foreign process — treating host as exited"));
+                    return Ok(());
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                CloseHandle(handle);
+                return Err(format!("host pid {pid} still alive after {}s", timeout.as_secs()));
+            }
+        }
+    }
+}
+
+/// 进程镜像名是否 retrovid.exe——pid 复用检测核。查询失败返回 true
+/// （保守：不误判复用，继续等——错误方向是多等不是误换）
+#[cfg(target_os = "windows")]
+fn process_image_is_retrovid(handle: windows_sys::Win32::Foundation::HANDLE) -> bool {
+    use windows_sys::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+    unsafe {
+        // 4096 u16 覆盖 \\?\ 前缀长路径；仍不够→API 报错→保守 true
+        let mut buf = [0u16; 4096];
+        let mut size = buf.len() as u32;
+        if QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size) == 0 {
+            return true;
+        }
+        let image = String::from_utf16_lossy(&buf[..size as usize]);
+        Path::new(&image)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case(UPDATE_EXE_NAME))
+            .unwrap_or(false)
+    }
+}
+
+/// 目录清理重试——AV/索引器瞬锁下 20×300ms≈6s 窗口；
+/// 失败仅记日志（残留=.upd-old 或 .retrovid-update 垃圾目录，下次升级自清）
+#[cfg(target_os = "windows")]
+fn cleanup_dir_retry(dir: &Path, log: &Path) {
+    for _ in 0..20 {
+        if !dir.exists() {
+            return;
+        }
+        if std::fs::remove_dir_all(dir).is_ok() {
+            ulog(log, &format!("cleaned {}", dir.display()));
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    ulog(log, &format!("cleanup incomplete (possibly locked): {}", dir.display()));
+}
+
+/// updater 诊断日志追加——父目录自建；写失败静默（诊断通道自身不可失败，
+/// 同 write_crash 哲学）
+#[cfg(target_os = "windows")]
+fn ulog(log: &Path, msg: &str) {
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+        use std::io::Write as _;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
 }
 
 #[cfg(test)]
@@ -507,14 +990,30 @@ mod tests {
     }
 
     #[test]
+    fn select_windows_asset_matches_naming_contract() {
+        let a = vec![
+            ("RetroVid-1.0.3-macos.dmg".to_string(), "m".to_string()),
+            ("RetroVid-1.0.3-windows-x64.zip".to_string(), "w".to_string()),
+            ("RetroVid-1.0.3-linux-x64.tar.gz".to_string(), "l".to_string()),
+        ];
+        assert_eq!(select_windows_asset(&a), Some(("RetroVid-1.0.3-windows-x64.zip".to_string(), "w".to_string())));
+        assert_eq!(select_windows_asset(&a[..1]), None);
+        assert!(select_windows_asset(&[]).is_none());
+    }
+
+    #[test]
     fn auto_upgrade_possible_gates() {
         let h = "a".repeat(64);
-        let full = info_with(vec![("RetroVid-9.9.9-macos.dmg", &h)], Some("https://github.com/x/releases/tag/v9.9.9"));
-        assert_eq!(auto_upgrade_possible(&full), cfg!(target_os = "macos"));
-        // 缺资产/缺 url/缺 hash 任一即否
-        assert!(!auto_upgrade_possible(&info_with(vec![], full.url.as_deref())));
+        let url = Some("https://github.com/x/releases/tag/v9.9.9");
+        let dmg = info_with(vec![("RetroVid-9.9.9-macos.dmg", &h)], url);
+        let zip = info_with(vec![("RetroVid-9.9.9-windows-x64.zip", &h)], url);
+        // 平台资产匹配：dmg 仅 macOS 真、zip 仅 Windows 真、linux 恒假
+        assert_eq!(auto_upgrade_possible(&dmg), cfg!(target_os = "macos"));
+        assert_eq!(auto_upgrade_possible(&zip), cfg!(target_os = "windows"));
+        // 缺资产/缺 url 任一即否
+        assert!(!auto_upgrade_possible(&info_with(vec![], url)));
         assert!(!auto_upgrade_possible(&info_with(vec![("RetroVid-9.9.9-macos.dmg", &h)], None)));
-        assert!(!auto_upgrade_possible(&info_with(vec![("RetroVid-9.9.9-windows-x64.zip", &h)], full.url.as_deref())));
+        assert!(!auto_upgrade_possible(&info_with(vec![("RetroVid-9.9.9-windows-x64.zip", &h)], None)));
     }
 
     #[test]
@@ -570,5 +1069,239 @@ mod tests {
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ———————————— Windows 限定：解压/交换/updater 参数 ————————————
+
+    #[cfg(target_os = "windows")]
+    mod windows {
+        use super::*;
+
+        /// 造测试 zip——files=(归档内路径, 内容)；name 用于 zip 文件名
+        fn make_zip(path: &Path, files: &[(&str, &[u8])]) {
+            let f = std::fs::File::create(path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, data) in files {
+                zw.start_file(*name, opt).unwrap();
+                use std::io::Write as _;
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+
+        fn uniq_dir(tag: &str) -> PathBuf {
+            let d = std::env::temp_dir().join(format!("rv-win-selfupdate-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        #[test]
+        fn extract_zip_payload_writes_files_and_skips_traversal() {
+            let root = uniq_dir("extract");
+            let zip_path = root.join("p.zip");
+            make_zip(&zip_path, &[
+                ("retrovid.exe", b"EXE"),
+                ("bin/ffmpeg.exe", b"FF"),
+                ("bin/ffprobe.exe", b"FP"),
+                ("licenses/OFL.txt", b"lic"),
+                ("../evil.txt", b"BAD"),       // 穿越项——必须被 enclosed_name 拒
+            ]);
+            let dest = root.join("payload");
+            extract_zip_payload(&zip_path, &dest).unwrap();
+            assert_eq!(std::fs::read(dest.join("retrovid.exe")).unwrap(), b"EXE");
+            assert_eq!(std::fs::read(dest.join("bin/ffmpeg.exe")).unwrap(), b"FF");
+            assert_eq!(std::fs::read(dest.join("licenses/OFL.txt")).unwrap(), b"lic");
+            assert!(!root.join("evil.txt").exists(), "穿越项不得逃逸 dest");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn extract_zip_payload_rejects_non_zip() {
+            let root = uniq_dir("badzip");
+            let zip_path = root.join("bad.zip");
+            std::fs::write(&zip_path, b"not a zip at all").unwrap();
+            let dest = root.join("payload");
+            assert!(matches!(
+                extract_zip_payload(&zip_path, &dest),
+                Err(SelfUpdateError::ExtractFailed(_))
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn verify_payload_requires_exe_and_sidecars() {
+            let root = uniq_dir("verify");
+            let good = root.join("good");
+            std::fs::create_dir_all(good.join("bin")).unwrap();
+            std::fs::write(good.join("retrovid.exe"), b"x").unwrap();
+            std::fs::write(good.join("bin/ffmpeg.exe"), b"x").unwrap();
+            std::fs::write(good.join("bin/ffprobe.exe"), b"x").unwrap();
+            assert!(verify_payload(&good).is_ok());
+            // 缺 ffprobe 也算 invalid——发布契约三件缺一不可
+            std::fs::remove_file(good.join("bin/ffprobe.exe")).unwrap();
+            assert_eq!(verify_payload(&good), Err(SelfUpdateError::PayloadInvalid));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn swap_install_dirs_swaps_and_cleans_backup() {
+            let root = uniq_dir("swap");
+            let parent = root.join("inst.example.com");
+            let dst = parent.join("RetroVid-1.0.0-windows-x64");
+            let payload = root.join("staging/payload");
+            // 旧版安装目录
+            std::fs::create_dir_all(dst.join("bin")).unwrap();
+            std::fs::write(dst.join("retrovid.exe"), b"OLD").unwrap();
+            std::fs::write(dst.join("bin/ffmpeg.exe"), b"oldff").unwrap();
+            // 新版 payload
+            std::fs::create_dir_all(payload.join("bin")).unwrap();
+            std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
+            std::fs::write(payload.join("bin/ffmpeg.exe"), b"newff").unwrap();
+
+            let backup = swap_install_dirs(&dst, &payload).unwrap();
+            assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"NEW");
+            assert_eq!(std::fs::read(dst.join("bin/ffmpeg.exe")).unwrap(), b"newff");
+            assert!(!payload.exists(), "payload 应被整体移走");
+            assert!(backup.exists(), "旧版应在 backup 位待清理");
+            assert_eq!(std::fs::read(backup.join("retrovid.exe")).unwrap(), b"OLD");
+            // 调用方清理路径
+            std::fs::remove_dir_all(&backup).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn swap_install_dirs_rolls_back_when_payload_missing() {
+            let root = uniq_dir("swaprb");
+            let dst = root.join("RetroVid-old");
+            let ghost_payload = root.join("nonexistent-payload");
+            std::fs::create_dir_all(&dst).unwrap();
+            std::fs::write(dst.join("retrovid.exe"), b"OLD").unwrap();
+
+            let err = swap_install_dirs(&dst, &ghost_payload).unwrap_err();
+            assert!(err.contains("rolled back"), "应回滚: {err}");
+            assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"OLD",
+                "回滚后旧版必须归位");
+            assert!(!root.join("RetroVid-old.upd-old").exists(), "回滚后无 backup 残留");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn parse_apply_args_accepts_full_shape() {
+            let args: Vec<std::ffi::OsString> = [
+                "--apply-update", "--pid", "1234", "--dst", r"C:\Tools\RetroVid",
+                "--payload", r"C:\Tools\.retrovid-update\payload",
+                "--staging", r"C:\Tools\.retrovid-update", "--log", r"C:\Temp\u.log",
+            ].iter().map(std::ffi::OsString::from).collect();
+            let p = parse_apply_args(&args).unwrap();
+            assert_eq!(p.pid, 1234);
+            assert_eq!(p.dst, PathBuf::from(r"C:\Tools\RetroVid"));
+            assert_eq!(p.payload, PathBuf::from(r"C:\Tools\.retrovid-update\payload"));
+            assert_eq!(p.staging, PathBuf::from(r"C:\Tools\.retrovid-update"));
+            assert_eq!(p.log, PathBuf::from(r"C:\Temp\u.log"));
+        }
+
+        #[test]
+        fn parse_apply_args_rejects_missing_and_unknown() {
+            let miss: Vec<std::ffi::OsString> = ["--apply-update", "--pid", "1"].iter()
+                .map(std::ffi::OsString::from).collect();
+            assert!(parse_apply_args(&miss).is_err(), "缺 --dst 必须拒");
+            let bad_pid: Vec<std::ffi::OsString> = ["--apply-update", "--pid", "abc", "--dst", "x",
+                "--payload", "y", "--staging", "z"].iter().map(std::ffi::OsString::from).collect();
+            assert!(parse_apply_args(&bad_pid).is_err(), "pid 非数字必须拒");
+            let unknown: Vec<std::ffi::OsString> = ["--apply-update", "--bogus", "x", "--pid", "1",
+                "--dst", "d", "--payload", "p", "--staging", "s"].iter().map(std::ffi::OsString::from).collect();
+            assert!(parse_apply_args(&unknown).is_err(), "未知 flag 必须拒");
+        }
+
+        #[test]
+        fn staging_dir_next_to_is_sibling() {
+            assert_eq!(
+                staging_dir_next_to(Path::new(r"C:\Tools\RetroVid-1.0.0"), "1.0.1"),
+                PathBuf::from(r"C:\Tools\.retrovid-update-1.0.1")
+            );
+            // 相对路径无父目录→退化 temp 绝对路径——不 panic
+            assert!(staging_dir_next_to(Path::new("relative-dir"), "9.9.9").is_absolute());
+        }
+
+        #[test]
+        fn wait_pid_exit_returns_for_dead_pid() {
+            // 已死 pid——OpenProcess 失败或句柄已 signal，必须快速 Ok
+            let mut child = std::process::Command::new("cmd")
+                .args(["/c", "exit", "0"]).spawn().unwrap();
+            let pid = child.id();
+            let _ = child.wait(); // 立即 reap——Windows 无僵尸但纪律一致
+            let root = uniq_dir("waitpid");
+            let log = root.join("u.log");
+            let start = std::time::Instant::now();
+            wait_pid_exit(pid, std::time::Duration::from_secs(10), &log).unwrap();
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "死 pid 不得久等");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn wait_pid_exit_times_out_for_live_pid() {
+            // 活 pid+短超时——必须 Err 而非挂死（防 updater 变永久僵尸）。
+            // 镜像名复核要求宿主名=retrovid.exe——复制 cmd.exe 改名伪装
+            // （直接 spawn cmd 会被 pid-reuse 检查当成"宿主已死"提前放行）
+            let root = uniq_dir("waitpid-live");
+            let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let fake_exe = root.join("retrovid.exe");
+            std::fs::copy(Path::new(&sysroot).join("System32").join("cmd.exe"), &fake_exe).unwrap();
+            let mut child = std::process::Command::new(&fake_exe)
+                .args(["/c", "ping", "-n", "60", "127.0.0.1"]).spawn().unwrap();
+            let pid = child.id();
+            let log = root.join("u.log");
+            let start = std::time::Instant::now();
+            let err = wait_pid_exit(pid, std::time::Duration::from_millis(800), &log).unwrap_err();
+            assert!(err.contains("still alive"), "超时错误语义: {err}");
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn run_apply_update_full_swap_with_dummy_exe() {
+            // 全链 updater 核心：假宿主 pid（瞬死）+真假安装目录+payload
+            // launch 步会因 dummy exe 不可执行而非致命失败——交换/清理仍应完成
+            let root = uniq_dir("apply");
+            let parent = root.join("inst");
+            let dst = parent.join("RetroVid-9.9.9-windows-x64");
+            let staging = parent.join(".retrovid-update");
+            let payload = staging.join("payload");
+            // 旧版
+            std::fs::create_dir_all(dst.join("bin")).unwrap();
+            std::fs::write(dst.join("retrovid.exe"), b"OLD-EXE").unwrap();
+            std::fs::write(dst.join("bin/ffmpeg.exe"), b"old-ff").unwrap();
+            // staging+payload 新版
+            std::fs::create_dir_all(payload.join("bin")).unwrap();
+            std::fs::write(staging.join("RetroVid-9.9.9-windows-x64.zip"), b"ZIP").unwrap();
+            std::fs::write(payload.join("retrovid.exe"), b"NEW-EXE").unwrap();
+            std::fs::write(payload.join("bin/ffmpeg.exe"), b"new-ff").unwrap();
+            // 瞬死宿主 pid
+            let mut host = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+            let pid = host.id();
+            let _ = host.wait();
+
+            let plan = ApplyUpdatePlan {
+                pid,
+                dst: dst.clone(),
+                payload: payload.clone(),
+                staging: staging.clone(),
+                log: root.join("apply.log"),
+            };
+            run_apply_update(&plan).unwrap();
+
+            assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"NEW-EXE");
+            assert_eq!(std::fs::read(dst.join("bin/ffmpeg.exe")).unwrap(), b"new-ff");
+            assert!(!staging.exists(), "staging 应被清理");
+            assert!(!parent.join("RetroVid-9.9.9-windows-x64.upd-old").exists(), "backup 应被清理");
+            let log = std::fs::read_to_string(root.join("apply.log")).unwrap();
+            assert!(log.contains("apply-update done"), "日志应记录完成: {log}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 }

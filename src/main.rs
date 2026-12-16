@@ -168,6 +168,13 @@ fn main() -> eframe::Result<()> {
         )
         .with_writer(|| TolerantStderr)
         .init();
+    // Windows 自升级 updater 模式（--apply-update 隐藏入口）——payload 新
+    // 二进制自举执行：等宿主退出→目录交换→拉起新版。必须在 GPU 探针/
+    // tempclean/eframe 之前早退——updater 无 GUI 无探测面
+    #[cfg(target_os = "windows")]
+    if std::env::args_os().any(|a| a == "--apply-update") {
+        std::process::exit(retrovid::selfupdate::apply_update_main());
+    }
     resolve_gpu_backend();
 
     // v0.5.2：启动清扫历史遗留临时目录（死 PID 的试转输出/字幕缓存）

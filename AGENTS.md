@@ -19,13 +19,14 @@ open target/release/RetroVid.app # 实机验证打包品
 
 ## 自升级管道实证（v1.0.4——发现新版→问询→自动走完）
 
-- 全链：updatecheck 发现新版→`maybe_autoprompt` 弹窗（skip 版本抑制；**主界面无升级入口**——用户裁决，顶栏徽标已移除；手动"检查更新"=显式意图绕过一次性门闩直弹）→`begin_selfupdate` worker（`src/selfupdate.rs`）→流式下载+sha256 核验（哈希=验签端点 assets 表供给）→hdiutil 挂载+预检可写→写安装脚本→spawn+关 app→脚本等 pid 死透→mv-aside+ditto 入位（失败回滚）→open 重启。**平台范围用户裁决=仅 macOS**，其他平台回退浏览器下载
+- 全链：updatecheck 发现新版→`maybe_autoprompt` 弹窗（skip 版本抑制；**主界面无升级入口**——用户裁决，顶栏徽标已移除；手动"检查更新"=显式意图绕过一次性门闩直弹）→`begin_selfupdate` worker（`src/selfupdate.rs`）→流式下载+sha256 核验（哈希=验签端点 assets 表供给）→hdiutil 挂载+预检可写→写安装脚本→spawn+关 app→脚本等 pid 死透→mv-aside+ditto 入位（失败回滚）→open 重启。**平台范围=macOS+Windows**（Windows v1.0.12 扩展，见下条），linux 回退浏览器下载
 - **GitHub 资产 URL 契约**：`releases/download/<tag>/<asset>`——**tag 是路径必经组件**。`download_url` 曾漏 tag 必然 404，单测把错误形状编码成预期（编写单测时实现即真相的陷阱）——真机 e2e 预备复盘抓获。任何 URL 构造逻辑的正确性锚=对真实资产 HEAD/GET 实证而非文档记忆
 - **僵尸 pid 陷阱**：`kill -0` 对**僵尸子进程仍返回成功**——安装脚本等待循环对未 reap 的 pid 永不退出（集成测试首轮真实挂死实证）。生产无害（app 非脚本子进程，死后 launchd 即收）但测试 spawn 的占位进程必须立即后台 wait
 - **`latest` 版本字符串是安全边界**——进 staging 路径拼接+`remove_dir_all` 清理，`1/../../x` 穿越=任意目录删除面。sanitize 必须严格字符集 `[0-9a-zA-Z.-]`+数字开头+限长（服务器 hijack 场景正是 sanitize 存在意义）
 - **并行测试 settings 污染**：`isolate_config` 是**进程级单目录**——skip 持久化用例写盘后经 `AppState::new()` load 泄漏到他例（门禁真实抓获）。修法=构造后显式清零内存态字段，与磁盘态解耦。同类：env var 在并行同进程只能 OnceLock 设一次
 - **e2e 实证架构**（可复用）：mock 端点（任意路径回固定 JSON）+`RETROVID_UPDATE_ENDPOINT` 指向+`RETROVID_CONFIG_DIR` 隔离 fresh 配置绕日检闸+`RETROVID_DEV_AUTO_UPGRADE=1` 自动裁决升级+沙盒 .app 副本作目标——全程免手点，字节级验证=替换后二进制与官方 dmg 内二进制 shasum 一致。**ureq+rustls 对 GitHub TLS/302→CDN 链已实证**（一次性探针测试法：写完跑完即删，不落库）
 - hdiutil 全链集成测试在 `tests/selfupdate_it.rs`（macOS 限定）：真 dmg 现场造+脚本实执行替换/回滚双路径。**挂载/staging 所有权在 ReadyToRelaunch 后移交安装脚本**——不写脚本执行的测试必须代行 detach+rm 否则泄漏挂载污染 hdiutil info（实证抓获）；断言挂载不泄漏必须按版本字符串收窄，泛匹配被他例合法在途挂载污染
+- **Windows 自升级（v1.0.12）**：zip 资产→sha256→zip crate 解压（`enclosed_name` 防穿越）→payload 契约验证（retrovid.exe+bin/ffmpeg+ffprobe）→可写预检→spawn **payload 内新 exe 自举 `--apply-update`**（main.rs 早期钩子，参数全显式传递：--pid/--dst/--payload/--staging/--log）→`wait_pid_exit`（OpenProcess+WaitForSingleObject 分片，**每 2s 复核镜像名防 pid 复用误判**）→`swap_install_dirs`（dst→`.upd-old` aside+payload 入位，失败自动回滚）→拉起新版→清场。staging=`.retrovid-update-<ver>` 与安装目录同级保同卷。**实证真相**：①同卷 rename 含运行中 exe 的目录**成功**（镜像锁不阻塞目录元数据操作——updater 自身就在被移动的 payload 里跑，e2e 实证）；②跨卷 payload 移动必败走回滚（Z: 网络盘注入实证，旧版完好零残留）；③诊断日志=`%LOCALAPPDATA%\RetroVid\update-install.log`（`RETROVID_UPDATE_LOG` 可重定向）——GUI 无控制台这是唯一观测通道；④`running_from_temp_archive` 是 zip 直跑门禁，temp 里跑的副本弹 Download 不弹 Upgrade。Windows 下 `cargo test` **本就非全绿**（预存在：python3 不在 PATH 炸 coverage_gate/release_notes、chocolatey ffprobe 抢占 locate 夹具、pid_alive stub 恒 true 炸 lanserver/tempclean 5 例）——CI 只在 macOS 跑测试，Windows 侧只盯 selfupdate 相关用例
 
 ## 调研存档索引（docs/ 本地文档，未立项≠已否决）
 

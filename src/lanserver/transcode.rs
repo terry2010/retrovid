@@ -32,6 +32,7 @@ fn proc_suspend(pid: u32) {
     unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
 }
 #[cfg(windows)]
+#[allow(dead_code)] // 占位——windows freeze 走 kill-suspend，真挂起（NtSuspendProcess）后续迭代启用
 fn proc_suspend(_pid: u32) {}
 #[cfg(unix)]
 fn proc_resume(pid: u32) {

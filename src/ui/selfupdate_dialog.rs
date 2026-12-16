@@ -21,10 +21,13 @@ fn error_text(lang: Lang, err: &crate::selfupdate::SelfUpdateError) -> (String, 
         E::Translocated => "RetroVid is running translocated — move it to Applications first",
         E::TargetNotWritable(_) => "The app location is not writable",
         E::SpawnFailed(_) => "The installer could not be launched",
+        E::ExtractFailed(_) => "The update package could not be unpacked",
+        E::PayloadInvalid => "The update package is incomplete or invalid",
+        E::TempArchiveRun => "This copy is running from a temporary archive and cannot update itself",
         E::Cancelled => "Cancelled",
     };
     let detail = match err {
-        E::Download(d) | E::MountFailed(d) | E::TargetNotWritable(d) | E::SpawnFailed(d) if !d.is_empty() => Some(d.clone()),
+        E::Download(d) | E::MountFailed(d) | E::TargetNotWritable(d) | E::SpawnFailed(d) | E::ExtractFailed(d) if !d.is_empty() => Some(d.clone()),
         _ => None,
     };
     (tr(lang, tkey).to_string(), detail)
@@ -82,7 +85,10 @@ pub fn ui(ui: &mut egui::Ui, state: &mut AppState) {
                     }
                     ui.add_space(metrics::SPACE_SM);
                     ui.horizontal(|ui| {
-                        if crate::selfupdate::auto_upgrade_possible(&info) {
+                        // update_archive_warning 叠加门禁（v1.0.12 windows）：
+                        // zip 直跑副本升级无意义——auto_upgrade_possible 只判
+                        // 构建能力，运行时副本形态由此旗标拦截回退 Download
+                        if crate::selfupdate::auto_upgrade_possible(&info) && !state.update_archive_warning {
                             if ui.button(t!(lang, "Upgrade now")).clicked() {
                                 state.begin_selfupdate();
                             }

@@ -108,6 +108,10 @@ fn spawn_run(info: UpdateInfo, target: PathBuf, cancel: Arc<AtomicBool>) -> (mps
     (rx, h)
 }
 
+// 通用下载链测试（v1.0.12 起非 windows 限定）：资产名是 macos.dmg——
+// windows run_inner 走 select_windows_asset 会 NoAsset 早退，语义不再成立；
+// windows 侧等价覆盖在下方 mod windows（zip 资产+真实 zip 夹具）
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn download_happy_path_progress_then_mount_failure() {
     // 垃圾 bytes 正确 hash——下载+核验走通后死于挂载（非真 dmg），
@@ -135,6 +139,7 @@ fn download_happy_path_progress_then_mount_failure() {
     assert!(first_progress < events.len() - 1, "进度须在终态之前");
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn hash_mismatch_rejects_and_cleans_staging() {
     let payload = vec![1u8; 100_000];
@@ -153,6 +158,7 @@ fn hash_mismatch_rejects_and_cleans_staging() {
     assert!(!staging.exists(), "拒装后 staging 应自清: {}", staging.display());
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn cancel_pre_set_aborts_before_first_byte() {
     let payload = vec![2u8; 500_000];
@@ -167,6 +173,7 @@ fn cancel_pre_set_aborts_before_first_byte() {
             "预置取消必须中止: {:?}", events.last());
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn http_error_status_fails_download() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -189,6 +196,7 @@ fn http_error_status_fails_download() {
             "404 必须 Download 失败: {:?}", events.last());
 }
 
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn no_https_remote_url_rejected() {
     // 非回环 http 拒用——传输降级防线（loopback 豁免唯一）
@@ -254,11 +262,11 @@ mod macos {
         let events = drain_events(&rx, std::time::Duration::from_secs(60));
         h.join().unwrap();
 
-        let script = events.iter().find_map(|e| match e {
-            SelfUpdateEvent::ReadyToRelaunch { script } => Some(script.clone()),
+        let relaunch = events.iter().find_map(|e| match e {
+            SelfUpdateEvent::ReadyToRelaunch { program, .. } => Some(program.clone()),
             _ => None,
         });
-        let Some(script) = script else {
+        let Some(script) = relaunch else {
             panic!("全链应达 ReadyToRelaunch，实得: {:?}", events.last());
         };
         assert!(script.exists(), "安装脚本应落盘");
@@ -387,5 +395,185 @@ mod macos {
 
         let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("OLD-VERSION"), "ditto 失败必须回滚归位: {plist}");
+    }
+}
+
+// ———————————— Windows 限定：zip 资产全链 + updater 参数契约 ————————————
+// v1.0.12 自升级 Windows 扩展：下载→sha256→zip 解压→payload 验证→
+// ReadyToRelaunch 携带 payload exe + --apply-update 参数（updater 本体
+// 语义由 src/selfupdate.rs 单测覆盖——swap/wait/launch 全真目录实跑）
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    /// 造发布形态 zip 字节——retrovid.exe+bin/ffmpeg.exe+bin/ffprobe.exe
+    /// 平铺根布局（与 package_windows.sh 产物一致）。include_ffprobe=false
+    /// 时故意缺 ffprobe 制造 PayloadInvalid 场景
+    fn make_release_zip(include_ffprobe: bool) -> Vec<u8> {
+        let cursor = std::io::Cursor::new(Vec::new());
+        let mut zw = zip::ZipWriter::new(cursor);
+        let opt = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        use std::io::Write as _;
+        for (name, data) in [
+            ("retrovid.exe", &b"FAKE-EXE"[..]),
+            ("bin/ffmpeg.exe", &b"FAKE-FF"[..]),
+            ("bin/ffprobe.exe", &b"FAKE-FP"[..]),
+            ("licenses/OFL.txt", &b"lic"[..]),
+        ] {
+            if name == "bin/ffprobe.exe" && !include_ffprobe {
+                continue;
+            }
+            zw.start_file(name, opt).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        let cursor = zw.finish().unwrap();
+        cursor.into_inner()
+    }
+
+    /// windows staging 位置——fake_target 的父目录（test_root）下的
+    /// .retrovid-update-<ver>（staging_dir_next_to 契约）
+    fn staging_of(target: &Path, ver: &str) -> PathBuf {
+        target.parent().unwrap().join(format!(".retrovid-update-{ver}"))
+    }
+
+    /// ReadyToRelaunch 事件解包——(program, args-as-stringvec)
+    fn take_relaunch(events: &[SelfUpdateEvent]) -> Option<(PathBuf, Vec<String>)> {
+        events.iter().find_map(|e| match e {
+            SelfUpdateEvent::ReadyToRelaunch { program, args } => {
+                Some((program.clone(), args.iter().map(|a| a.to_string_lossy().into_owned()).collect()))
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn full_chain_zip_ready_to_relaunch() {
+        let payload = make_release_zip(true);
+        let hash = sha256_hex(&payload);
+        let port = serve_payload(payload);
+        let _ = test_root();
+        let ver = "9.9.9-winfull";
+        let asset = "RetroVid-9.9.9-windows-x64.zip";
+        let info = info_for(port, ver, asset, &hash);
+        let target = fake_target("winfull");
+        let (rx, h) = spawn_run(info, target.clone(), Arc::new(AtomicBool::new(false)));
+        let events = drain_events(&rx, std::time::Duration::from_secs(60));
+        h.join().unwrap();
+
+        // 进度事件必须在场（下载链活着）
+        assert!(events.iter().any(|e| matches!(e, SelfUpdateEvent::Progress { downloaded, .. } if *downloaded > 0)),
+                "应有进度事件: {events:?}");
+        let Some((program, args)) = take_relaunch(&events) else {
+            panic!("全链应达 ReadyToRelaunch，实得: {:?}", events.last());
+        };
+        // program=payload 内新二进制——已解压落盘
+        assert!(program.ends_with("retrovid.exe"), "updater 应是 payload exe: {}", program.display());
+        assert!(program.exists(), "payload exe 应已解压: {}", program.display());
+        // args 契约：--apply-update + --pid/--dst/--payload/--staging/--log 成对
+        assert!(args.contains(&"--apply-update".to_string()), "缺 --apply-update: {args:?}");
+        for flag in ["--pid", "--dst", "--payload", "--staging", "--log"] {
+            assert!(args.iter().any(|a| a == flag), "缺 flag {flag}: {args:?}");
+        }
+        let val_of = |flag: &str| -> String {
+            let i = args.iter().position(|a| a == flag).unwrap();
+            args[i + 1].clone()
+        };
+        assert_eq!(PathBuf::from(val_of("--dst")), target, "--dst 必须是安装目录");
+        let payload_dir = PathBuf::from(val_of("--payload"));
+        assert!(payload_dir.join("retrovid.exe").exists(), "payload 应已解压验证");
+        assert!(payload_dir.join("bin").join("ffmpeg.exe").exists());
+        assert_eq!(PathBuf::from(val_of("--staging")), staging_of(&target, ver), "--staging 必须是同级目录");
+        // Preparing 事件序：下载后发出
+        assert!(events.iter().any(|e| matches!(e, SelfUpdateEvent::Preparing)), "缺 Preparing");
+
+        // 测试不执行 updater——staging 所有权已移交，代行清理（同 macOS 纪律）
+        let _ = std::fs::remove_dir_all(staging_of(&target, ver));
+    }
+
+    #[test]
+    fn hash_mismatch_rejects_and_cleans_staging() {
+        let payload = make_release_zip(true);
+        let port = serve_payload(payload);
+        let _ = test_root();
+        let ver = "9.9.9-winhash";
+        let info = info_for(port, ver, "RetroVid-9.9.9-windows-x64.zip", &"0".repeat(64));
+        let target = fake_target("winhash");
+        let staging = staging_of(&target, ver);
+        let (rx, h) = spawn_run(info, target, Arc::new(AtomicBool::new(false)));
+        let events = drain_events(&rx, std::time::Duration::from_secs(60));
+        h.join().unwrap();
+
+        assert!(matches!(events.last(), Some(SelfUpdateEvent::Failed(SelfUpdateError::HashMismatch))),
+                "hash 不符必须拒装: {:?}", events.last());
+        assert!(!staging.exists(), "拒装后 staging 应自清: {}", staging.display());
+    }
+
+    #[test]
+    fn payload_invalid_rejects_when_sidecar_missing() {
+        // zip 缺 ffprobe——解压成功但契约验证必须拒（PayloadInvalid）
+        let payload = make_release_zip(false);
+        let hash = sha256_hex(&payload);
+        let port = serve_payload(payload);
+        let _ = test_root();
+        let ver = "9.9.9-wininvalid";
+        let info = info_for(port, ver, "RetroVid-9.9.9-windows-x64.zip", &hash);
+        let target = fake_target("wininvalid");
+        let staging = staging_of(&target, ver);
+        let (rx, h) = spawn_run(info, target, Arc::new(AtomicBool::new(false)));
+        let events = drain_events(&rx, std::time::Duration::from_secs(60));
+        h.join().unwrap();
+
+        assert!(matches!(events.last(), Some(SelfUpdateEvent::Failed(SelfUpdateError::PayloadInvalid))),
+                "缺侧车必须 PayloadInvalid: {:?}", events.last());
+        assert!(!staging.exists(), "拒装后 staging 应自清");
+    }
+
+    #[test]
+    fn corrupt_zip_rejected_as_extract_failed() {
+        // hash 正确但内容非 zip——核验过关后死于解压（ExtractFailed）
+        let payload = vec![9u8; 50_000];
+        let hash = sha256_hex(&payload);
+        let port = serve_payload(payload);
+        let _ = test_root();
+        let ver = "9.9.9-wincorrupt";
+        let info = info_for(port, ver, "RetroVid-9.9.9-windows-x64.zip", &hash);
+        let target = fake_target("wincorrupt");
+        let staging = staging_of(&target, ver);
+        let (rx, h) = spawn_run(info, target, Arc::new(AtomicBool::new(false)));
+        let events = drain_events(&rx, std::time::Duration::from_secs(60));
+        h.join().unwrap();
+
+        assert!(matches!(events.last(), Some(SelfUpdateEvent::Failed(SelfUpdateError::ExtractFailed(_)))),
+                "非 zip 必须 ExtractFailed: {:?}", events.last());
+        assert!(!staging.exists(), "拒装后 staging 应自清");
+    }
+
+    #[test]
+    fn cancel_pre_set_aborts_before_first_byte() {
+        let payload = make_release_zip(true);
+        let hash = sha256_hex(&payload);
+        let port = serve_payload(payload);
+        let _ = test_root();
+        let info = info_for(port, "9.9.9-wincancel", "RetroVid-9.9.9-windows-x64.zip", &hash);
+        let (rx, h) = spawn_run(info, fake_target("wincancel"), Arc::new(AtomicBool::new(true)));
+        let events = drain_events(&rx, std::time::Duration::from_secs(60));
+        h.join().unwrap();
+        assert!(matches!(events.last(), Some(SelfUpdateEvent::Failed(SelfUpdateError::Cancelled))),
+                "预置取消必须中止: {:?}", events.last());
+    }
+
+    #[test]
+    fn no_https_remote_url_rejected() {
+        let _ = test_root();
+        let mut info = info_for(1, "9.9.9-winntls", "RetroVid-9.9.9-windows-x64.zip", &"a".repeat(64));
+        info.url = Some("http://evil.example.com/releases/tag/v9.9.9".into());
+        let (rx, h) = spawn_run(info, fake_target("winntls"), Arc::new(AtomicBool::new(false)));
+        let events = drain_events(&rx, std::time::Duration::from_secs(10));
+        h.join().unwrap();
+        assert!(matches!(events.last(), Some(SelfUpdateEvent::Failed(SelfUpdateError::NoDownloadUrl))),
+                "非回环 http 必须拒绝: {:?}", events.last());
     }
 }

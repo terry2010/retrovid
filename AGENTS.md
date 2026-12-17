@@ -143,6 +143,9 @@ open target/release/RetroVid.app # 实机验证打包品
 
 - **GitHub 会退役 runner 标签且故障签名极具迷惑性**：`macos-14` 于 2026-11-05 退役后，pin 它的 job 在**创建 1 秒内被取消、runner 字段为空、零步骤执行**，注解 `The configuration 'macos-14-arm64-us-default' is not supported`——表象酷似"被人为取消/并发链吃掉"，本仓曾误判两周。识别签名=**同 run 内 windows/linux 正常而 mac 腿秒死无 runner**。正解=迁移受支持标签（本仓已迁 macos-15）。排查第一动作：`gh api repos/{o}/{r}/actions/runs/{id}/attempts/{n}/jobs` 看 runner_name 空+started==completed
 - 标签纪律：ci/release 两 workflow 保持同代际——release.yml 用 macos-latest 成功而 ci.yml 用 macos-14 全灭的同仓对照曾天然存在却被忽视
+- **gyan.dev 封锁 GitHub Actions runner IP**（2026-12-17 v1.0.17 实证）：数据中心 IP 硬返 503 秒拒，本机同时同 URL 200 正常——表象酷似网络抽风实为源站封锁，重试/续传类修复全部无效。windows ffmpeg 已换源 BtbN FFmpeg-Builds（GitHub releases 自家 CDN，24MB/s vs gyan 378KB/s；n9.1 分支 gpl 静态版=x264 必需）。**判断下载类 CI 失败第一动作：区分 503 秒拒（源站封锁=换源）vs 超时慢死（吞吐=续传）**——两者修复路径互不相通
+- **curl --retry 无续传=死亡螺旋**：吞吐不足时单次 max-time 内下不完大包，从零重启的重试数学上永远不可能完成。下载封装必须 `download_resumable`（-C - 断点续传+stall 检测，两 fetch 脚本已实装+本地断点续传 sha256 对账实证）
+- **macOS arm64 runner 高峰容量抽签无备选池**：macos-13=intel 错架构、macos-14 已退役——15 分钟 acquisition 窗口连死六轮（美东正午峰值）后第七轮中签是正常形态，`gh run rerun --failed` 持续重抽是唯一路径（已绿腿保留不重跑）
 
 ## 发布流程（v0.9.19 起——CI 接管三平台）
 

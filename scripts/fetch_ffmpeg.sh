@@ -10,6 +10,27 @@ mkdir -p bin
 TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT
 
+# 续传重试下载（v1.0.17 死亡螺旋根修）——curl --retry 的重试每次从零开始：
+# 吞吐不足时单次 max-time 内下不完大包=数学上永远不可能完成（windows 腿
+# 两轮烧穿实证）。-C - 断点续传让进度单调累积（gyan/martin-riedl 均实测
+# 支持 Range 206）；--speed-limit/--speed-time 杀"连接活着但零吞吐"的假进展
+download_resumable() {
+  local url="$1" out="$2" maxtime="$3"
+  local attempt
+  for attempt in 1 2 3 4 5 6; do
+    if curl -fsSL -C - --max-time "$maxtime" --speed-limit 10240 --speed-time 30 "$url" -o "$out"; then
+      return 0
+    fi
+    echo "    download attempt $attempt incomplete — 断点续传重试"
+    if [ "$attempt" = 6 ]; then
+      echo "FATAL: download failed after 6 attempts: $url"
+      return 1
+    fi
+    sleep 5
+  done
+}
+
+
 # sha256 核验工具——mac 无 sha256sum 用 shasum（跨平台）
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}';
@@ -30,7 +51,7 @@ for tool in ffmpeg ffprobe; do
   # 截获（curl 自动解相对 location 为绝对 URL，免手工拼主机）
   vurl="$(curl -s -o /dev/null -r 0-0 -w '%{redirect_url}' --max-time 60 "$url")"
   [ -n "$vurl" ] || { echo "FATAL: redirect resolution failed for $url"; exit 1; }
-  curl -fsSL --retry 3 --max-time 300 "$vurl" -o "$TMPD/$tool.zip"
+  download_resumable "$vurl" "$TMPD/$tool.zip" 300
   curl -fsSL --retry 3 --max-time 60 "$vurl.sha256" -o "$TMPD/$tool.zip.sha256" \
     || { echo "FATAL: sha256 sidecar unavailable for $tool"; exit 1; }
   expected="$(awk '{print $1}' "$TMPD/$tool.zip.sha256")"

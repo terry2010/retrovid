@@ -6,9 +6,30 @@ set -euo pipefail
 TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT
 
+# 续传重试下载（v1.0.17 死亡螺旋根修）——curl --retry 的重试每次从零开始：
+# 吞吐不足时单次 max-time 内下不完大包=数学上永远不可能完成（windows 腿
+# 两轮烧穿实证）。-C - 断点续传让进度单调累积（gyan/martin-riedl 均实测
+# 支持 Range 206）；--speed-limit/--speed-time 杀"连接活着但零吞吐"的假进展
+download_resumable() {
+  local url="$1" out="$2" maxtime="$3"
+  local attempt
+  for attempt in 1 2 3 4 5 6; do
+    if curl -fsSL -C - --max-time "$maxtime" --speed-limit 10240 --speed-time 30 "$url" -o "$out"; then
+      return 0
+    fi
+    echo "    download attempt $attempt incomplete — 断点续传重试"
+    if [ "$attempt" = 6 ]; then
+      echo "FATAL: download failed after 6 attempts: $url"
+      return 1
+    fi
+    sleep 5
+  done
+}
+
+
 url="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 echo "==> $url"
-curl -fsSL --retry 3 --max-time 600 "$url" -o "$TMPD/ffwin.zip"
+download_resumable "$url" "$TMPD/ffwin.zip" 600
 # 完整性核验（2026-12-16 五轮审计修复）——gyan.dev 提供 sha256 侧车
 # （纯哈希格式）。覆盖 CDN/镜像/损坏；同源攻陷为固有残余（哈希同源）
 curl -fsSL --retry 3 --max-time 60 "$url.sha256" -o "$TMPD/ffwin.zip.sha256" \

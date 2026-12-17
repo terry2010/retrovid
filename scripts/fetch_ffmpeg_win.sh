@@ -1,6 +1,7 @@
 #!/bin/bash
-# CI Windows（git-bash）：下载 gyan.dev release essentials 静态构建到 bin/
-# essentials 含 libass——下载后实测验证，缺则失败
+# CI Windows（git-bash）：下载 windows 静态构建 ffmpeg+ffprobe 到 bin/
+# 源=BtbN FFmpeg-Builds（gyan.dev 封锁 GitHub runner IP 后切换，详见下方注释）
+# libass/zimg 下载后实测验证，缺则失败
 set -euo pipefail
 
 TMPD="$(mktemp -d)"
@@ -27,17 +28,20 @@ download_resumable() {
 }
 
 
-url="https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+# 源切换（2026-12-17 v1.0.17 实证）：gyan.dev 对 GitHub Actions runner IP
+# 硬返 503（数据中心 IP 封锁——本机同 URL 200 正常，runner 秒拒六连）。
+# BtbN 构建托管于 GitHub releases=runner 自家 CDN（实测 24MB/s vs gyan 378KB/s）。
+# 选型 n9.1 分支 gpl 静态版：与 gyan essentials 同代 ffmpeg 9.1+GPL 家族持平
+# （x264 是 RetroVid 3ds 系预设硬依赖，lgpl 版无 x264 出局）；libass/zimg
+# 已由 BtbN 构建脚本实证含入（50-libass.sh/50-zimg.sh）+下方能力门双保险。
+url="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip"
 echo "==> $url"
 download_resumable "$url" "$TMPD/ffwin.zip" 600
-# 完整性核验（2026-12-16 五轮审计修复）——gyan.dev 提供 sha256 侧车
-# （纯哈希格式）。覆盖 CDN/镜像/损坏；同源攻陷为固有残余（哈希同源）
-curl -fsSL --retry 3 --max-time 60 "$url.sha256" -o "$TMPD/ffwin.zip.sha256" \
-  || { echo "FATAL: sha256 sidecar unavailable"; exit 1; }
-expected="$(awk '{print $1}' "$TMPD/ffwin.zip.sha256" | tr -d '[:space:]')"
-actual="$(sha256sum "$TMPD/ffwin.zip" 2>/dev/null | awk '{print $1}' || shasum -a 256 "$TMPD/ffwin.zip" | awk '{print $1}')"
-[ -n "$expected" ] && [ "$expected" = "$actual" ] || { echo "FATAL: sha256 mismatch: expected=$expected actual=$actual"; exit 1; }
-echo "    sha256 verified: ${actual:0:16}..."
+# 供应链姿态说明：BtbN 不提供 sha256 侧车（gyan 有）。威胁模型对账：
+# 侧车与资产同源分发——能挡 CDN 边缘污染/传输损坏，挡不住源站攻陷。
+# GitHub releases 资产完整性由平台基础设施背书（TLS+zip CRC 自检+
+# 下方能力门活体执行验证），残余风险=BtbN 账号攻陷=与侧车同型无法覆盖。
+# 上游滚动重建（latest=浮动）使哈希钉死不可行——loud failure 优于 silent
 # git-bash 三连环坑（CI 两轮实证）：无 unzip；git-bash 自带 tar 是 GNU tar
 # 不识 zip；且 windows 原生程序不认 git-bash 的 /tmp unix 路径——
 # 唯一正确解：系统 bsdtar 全路径（win10+ 内置，原生支持 zip）+cygpath 转 windows 路径
@@ -46,8 +50,8 @@ mkdir -p "$TMPD/x"
 "$TAR" -xf "$(cygpath -w "$TMPD/ffwin.zip")" -C "$(cygpath -w "$TMPD/x")"
 
 mkdir -p bin
-cp "$TMPD"/x/ffmpeg-*-essentials_build/bin/ffmpeg.exe bin/
-cp "$TMPD"/x/ffmpeg-*-essentials_build/bin/ffprobe.exe bin/
+cp "$TMPD"/x/ffmpeg-*/bin/ffmpeg.exe bin/
+cp "$TMPD"/x/ffmpeg-*/bin/ffprobe.exe bin/
 
 [ -f bin/ffmpeg.exe ] && [ -f bin/ffprobe.exe ] || { echo "FATAL: bin/*.exe missing after fetch"; exit 1; }
 

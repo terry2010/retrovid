@@ -148,6 +148,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - 标签纪律：ci/release 两 workflow 保持同代际——release.yml 用 macos-latest 成功而 ci.yml 用 macos-14 全灭的同仓对照曾天然存在却被忽视
 - **gyan.dev 封锁 GitHub Actions runner IP**（2026-12-17 v1.0.17 实证）：数据中心 IP 硬返 503 秒拒，本机同时同 URL 200 正常——表象酷似网络抽风实为源站封锁，重试/续传类修复全部无效。windows ffmpeg 已换源 FFmpeg-Builds org（原 BtbN 仓库已迁移；GitHub releases 自家 CDN，24MB/s vs gyan 378KB/s；n9.1 分支 gpl 静态版=x264 必需）。**判断下载类 CI 失败第一动作：区分 503 秒拒（源站封锁=换源）vs 超时慢死（吞吐=续传）**——两者修复路径互不相通
 - **FFmpeg 供应链必须钉版本化 URL+仓库内 sha256**（2026-12-20 审计根修）：`latest` 类滚动 URL 即使配同源 sha256 侧车也会静默换入未审查二进制；FFmpeg-Builds 的 zip 还非可复现构建（同 ffmpeg revision 不同日 zip hash 也变），`latest+固定hash` 会在 24h 内误炸。`fetch_ffmpeg_win.sh` 固定 dated autobuild 资产；`fetch_ffmpeg.sh` 固定 martin-riedl 版本化路径和四平台摘要。升版必须人工下载核验、检查 libass/zscale/x264 后同步改 URL+hash；CI 不得 inline curl 绕过脚本
+- **Rust 依赖供应链审计已入 CI**（2026-12-20 首轮）：`cargo audit` 560 依赖零漏洞；ci.yml audit job 用 SHA 钉版 `rustsec/audit-check`（action 自身也是供应链）。首轮基线警告=ttf-parser/zbus 家族 unmaintained+owned_ttf_parser yanked——zbus/ttf-parser 无上游修复路径（egui/accesskit 传递依赖，解析面非攻击面）接受风险；yanked 必须即时 `cargo update -p` 脱离（已修）。informational 级不影响检查状态，漏洞级即败
 - **curl --retry 无续传=死亡螺旋**：吞吐不足时单次 max-time 内下不完大包，从零重启的重试数学上永远不可能完成。下载封装必须 `download_resumable`（-C - 断点续传+stall 检测，两 fetch 脚本已实装+本地断点续传 sha256 对账实证）
 - **macOS arm64 runner 高峰容量抽签无备选池**：macos-13=intel 错架构、macos-14 已退役——15 分钟 acquisition 窗口连死六轮（美东正午峰值）后第七轮中签是正常形态，`gh run rerun --failed` 持续重抽是唯一路径（已绿腿保留不重跑）
 

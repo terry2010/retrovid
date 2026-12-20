@@ -17,18 +17,22 @@ pub struct FFmpegBins {
     pub has_libass: bool,
 }
 
-/// 检测 ffmpeg 是否含 libass 字幕滤镜
+/// 检测 ffmpeg 是否含 libass 字幕滤镜。必经 run_capture_timeout——
+/// 用户自定义路径可指向任意二进制，挂死的假 ffmpeg 不得钉死 locate 链
 pub fn detect_libass(ffmpeg: &std::path::Path) -> bool {
-    std::process::Command::new(ffmpeg)
-        .args(["-hide_banner", "-filters"])
-        .hide_console()
-        .output()
-        .map(|o| {
-            let text = String::from_utf8_lossy(&o.stdout);
+    run_capture_timeout(
+        &ffmpeg.to_path_buf(),
+        &["-hide_banner", "-filters"],
+        std::time::Duration::from_secs(15),
+    )
+    .map(|(out, _err, success)| {
+        success && {
+            let text = String::from_utf8_lossy(&out);
             text.lines().any(|l| l.contains(" subtitles ") || l.trim_start().starts_with("..C subtitles"))
                 || text.contains("subtitles")
-        })
-        .unwrap_or(false)
+        }
+    })
+    .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

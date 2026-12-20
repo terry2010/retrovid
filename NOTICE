@@ -7,7 +7,7 @@ This product bundles the following third-party software:
 FFmpeg (bundled binaries)
 ================================================================================
 This distribution includes unmodified FFmpeg executables, which are licensed
-under the GNU General Public License (GPL) version 2 or later (the bundled
+under the GNU General Public License (GPL) version 3 or later (the bundled
 builds incorporate GPL-licensed components including libx264).
 
 FFmpeg is invoked strictly as an independent external process (mere
@@ -15,9 +15,8 @@ aggregation); it is not linked into the RetroVid binary.
 
 - FFmpeg source code:  https://ffmpeg.org/download.html
 - FFmpeg license info: https://ffmpeg.org/legal.html
-- Exact build source:  https://www.martin-riedl.de (macOS builds),
-                       https://www.gyan.dev (Windows builds),
-                       distribution-provided static builds (Linux)
+- Exact build source:  https://www.martin-riedl.de (macOS and Linux builds),
+                       https://github.com/FFmpeg-Builds/FFmpeg-Builds (Windows builds)
 
 Per GPL requirements, the complete corresponding source code of the bundled
 FFmpeg binaries (including libx264 and other components) is available from

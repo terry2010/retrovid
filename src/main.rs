@@ -168,11 +168,11 @@ fn main() -> eframe::Result<()> {
         )
         .with_writer(|| TolerantStderr)
         .init();
-    // Windows 自升级 updater 模式（--apply-update 隐藏入口）——payload 新
-    // 二进制自举执行：等宿主退出→目录交换→拉起新版。必须在 GPU 探针/
+    // Windows 自升级 updater 模式（--apply-update 隐藏入口）——交换树外
+    // helper 副本执行：等宿主退出→目录交换→拉起新版。必须在 GPU 探针/
     // tempclean/eframe 之前早退——updater 无 GUI 无探测面
     #[cfg(target_os = "windows")]
-    if std::env::args_os().any(|a| a == "--apply-update") {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--apply-update")) {
         std::process::exit(retrovid::selfupdate::apply_update_main());
     }
     resolve_gpu_backend();

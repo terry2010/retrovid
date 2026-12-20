@@ -9,7 +9,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
@@ -100,6 +100,28 @@ fn fake_target(tag: &str) -> PathBuf {
     let app = dir.join("RetroVid.app");
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
     app
+}
+
+/// 模拟新版 app 的健康上报：安装脚本的 token 先写 `.upd-state`，测试 watcher
+/// 等 `installed` 出现后写 `.upd-stable`。这让脚本语义测试无需启动真实 GUI，
+/// 同时仍强制验证"备份只能在稳定信号后删除"的因果顺序
+fn forge_stable_health(dst: &Path) -> std::thread::JoinHandle<Result<(), String>> {
+    let state = PathBuf::from(format!("{}.upd-state", dst.to_string_lossy()));
+    let stable = PathBuf::from(format!("{}.upd-stable", dst.to_string_lossy()));
+    std::thread::spawn(move || {
+        for _ in 0..200 {
+            if let Ok(content) = std::fs::read_to_string(&state) {
+                if content.lines().count() >= 2 {
+                    let Some(last) = content.lines().last() else { continue };
+                    let Some((_, token)) = last.split_once(' ') else { continue };
+                    std::fs::write(&stable, token).map_err(|e| format!("write forged stable marker: {e}"))?;
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err(format!("timed out waiting for installed journal at {}", state.display()))
+    })
 }
 
 fn spawn_run(info: UpdateInfo, target: PathBuf, cancel: Arc<AtomicBool>) -> (mpsc::Receiver<SelfUpdateEvent>, std::thread::JoinHandle<()>) {
@@ -224,6 +246,34 @@ mod macos {
         std::fs::create_dir_all(&macos).unwrap();
         std::fs::write(macos.join("retrovid"), format!("#!/bin/sh\necho {marker}\n")).unwrap();
         std::fs::write(app.join("Contents/Info.plist"), format!("<!-- {marker} -->")).unwrap();
+        app
+    }
+
+    /// 可被 `open` 真实启动的假 bundle——合法 plist+可执行位 shell 脚本，
+    /// 启动后把自身 pid 与 argv 写进 witness 文件再沉睡（永不报健康）。
+    /// 本机实证：`open -n <app> --args` 会原样向脚本型可执行传 argv
+    fn craft_launchable_app(dir: &Path, marker: &str, witness: &Path) -> PathBuf {
+        let app = dir.join("RetroVid.app");
+        let macos = app.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleExecutable</key><string>retrovid</string>\n<key>CFBundleIdentifier</key><string>test.retrovid.{marker}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n</dict></plist>\n<!-- {marker} -->"
+            ),
+        )
+        .unwrap();
+        let bin = macos.join("retrovid");
+        std::fs::write(
+            &bin,
+            format!("#!/bin/sh\necho \"pid:$$ argv:$*\" > {}\nsleep 30\n", retrovid::selfupdate::sh_quote(&witness.to_string_lossy())),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         app
     }
 
@@ -357,17 +407,412 @@ mod macos {
         });
 
         let script = root.join("install-run.sh");
-        std::fs::write(&script, retrovid::selfupdate::install_script(pid, &src_app, &dst, &mountpoint, &staging)).unwrap();
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &src_app, &dst, &mountpoint, &staging, 1,
+        )).unwrap();
+        let health_forger = forge_stable_health(&dst);
         let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        health_forger.join().unwrap().unwrap();
 
         // 核心断言：目标现在是 NEW-VERSION 内容
         let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("NEW-VERSION"), "替换后应是新版内容: {plist}（stderr: {}）", String::from_utf8_lossy(&out.stderr));
         // 备份已清理
         assert!(!install_dir.join("RetroVid.app.upd-backup").exists(), "成功路径 backup 应清除");
+        assert!(!install_dir.join("RetroVid.app.upd-state").exists(), "成功路径 journal 应清除");
+        assert!(!install_dir.join("RetroVid.app.upd-health").exists(), "成功路径 health marker 应清除");
+        assert!(!install_dir.join("RetroVid.app.upd-stable").exists(), "成功路径 stable marker 应清除");
+        assert!(!install_dir.join("RetroVid.app.upd-new").exists(), "成功路径中间树应清除");
+        assert!(out.status.success(), "健康握手成功路径脚本应 exit 0: {}", String::from_utf8_lossy(&out.stderr));
         // staging 与脚本自清
         assert!(!staging.exists(), "staging 应被脚本清除");
         assert!(!script.exists(), "脚本应自清 $0");
+    }
+
+    fn run_install_script_for_state(tag: &str, setup: impl Fn(&Path, &Path)) {
+        // 中断态重跑语义直测：src 新版始终存在；setup 构造 dst/backup/partial 组合。
+        // 无论上一轮在 mv/ditto 何处中断，脚本都必须先恢复唯一完整旧版，
+        // 再重新完成本轮替换——backup 绝不能在开局被误删
+        let root = test_root().clone();
+        let srcdir = root.join(format!("srcimg-{tag}"));
+        std::fs::create_dir_all(&srcdir).unwrap();
+        let src_app = craft_fake_app(&srcdir, "NEW-VERSION");
+        let install_dir = root.join(format!("install-rerun-{tag}"));
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = install_dir.join("RetroVid.app");
+        setup(&install_dir, &dst);
+        let mountpoint = root.join(format!("mnt-rerun-{tag}"));
+        let staging = root.join(format!("stg-rerun-{tag}"));
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join(format!("install-rerun-{tag}.sh"));
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &src_app, &dst, &mountpoint, &staging, 1,
+        )).unwrap();
+        let health_forger = forge_stable_health(&dst);
+        let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        health_forger.join().unwrap().unwrap();
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist"))
+            .unwrap_or_else(|e| panic!("替换后必须存在 plist: {e}; stderr={}", String::from_utf8_lossy(&out.stderr)));
+        assert!(plist.contains("NEW-VERSION"), "中断恢复后必须完成本轮新版安装: {plist}");
+        assert!(!install_dir.join("RetroVid.app.upd-backup").exists(), "成功后 backup 应清除");
+    }
+
+    #[test]
+    fn install_script_rerun_recovers_missing_dst_interruption() {
+        run_install_script_for_state("missingdst", |install_dir, _dst| {
+            // 上轮死于 mv aside 之后：dst 缺失，backup 是唯一完整旧版
+            let backup = install_dir.join("RetroVid.app.upd-backup");
+            std::fs::create_dir_all(backup.join("Contents/MacOS")).unwrap();
+            std::fs::write(backup.join("Contents/Info.plist"), "<!-- OLD-VERSION -->").unwrap();
+        });
+    }
+
+    #[test]
+    fn install_script_rerun_discards_partial_dst_and_recovers_backup() {
+        run_install_script_for_state("bothdst", |install_dir, dst| {
+            // 上轮死于 ditto 中途：dst 是残缺新 bundle，backup 是唯一完整旧版
+            std::fs::create_dir_all(dst.join("Contents/MacOS")).unwrap();
+            std::fs::write(dst.join("Contents/Info.plist"), "<!-- PARTIAL-NEW -->").unwrap();
+            let backup = install_dir.join("RetroVid.app.upd-backup");
+            std::fs::create_dir_all(backup.join("Contents/MacOS")).unwrap();
+            std::fs::write(backup.join("Contents/Info.plist"), "<!-- OLD-VERSION -->").unwrap();
+        });
+    }
+
+    fn run_interrupted_script_with_missing_src(tag: &str, setup: impl Fn(&Path, &Path)) {
+        // 关键负面回归锁：中断残留下**本轮源也缺失**时，backup 是唯一完整旧版。
+        // 旧实现开局 rm backup——ditto 失败后机器进入无 app/残缺 app 态。
+        let root = test_root().clone();
+        let install_dir = root.join(format!("install-interrupted-fail-{tag}"));
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = install_dir.join("RetroVid.app");
+        setup(&install_dir, &dst);
+        let ghost_src = root.join(format!("ghost-src-{tag}/RetroVid.app"));
+        let staging = root.join(format!("stg-interrupted-fail-{tag}"));
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join(format!("install-interrupted-fail-{tag}.sh"));
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &ghost_src, &dst, &root.join(format!("mnt-if-{tag}")), &staging, 1,
+        )).unwrap();
+        let _ = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist"))
+            .expect("唯一完整旧版必须恢复归位");
+        assert!(plist.contains("OLD-VERSION"), "恢复后必须是完整旧版: {plist}");
+    }
+
+    #[test]
+    fn interrupted_missing_dst_preserves_backup_when_redo_copy_fails() {
+        run_interrupted_script_with_missing_src("missingdst", |install_dir, _dst| {
+            let backup = install_dir.join("RetroVid.app.upd-backup");
+            std::fs::create_dir_all(backup.join("Contents/MacOS")).unwrap();
+            std::fs::write(backup.join("Contents/Info.plist"), "<!-- OLD-VERSION -->").unwrap();
+        });
+    }
+
+    #[test]
+    fn interrupted_partial_dst_preserves_backup_when_redo_copy_fails() {
+        run_interrupted_script_with_missing_src("partialdst", |install_dir, dst| {
+            std::fs::create_dir_all(dst.join("Contents/MacOS")).unwrap();
+            std::fs::write(dst.join("Contents/Info.plist"), "<!-- PARTIAL-NEW -->").unwrap();
+            let backup = install_dir.join("RetroVid.app.upd-backup");
+            std::fs::create_dir_all(backup.join("Contents/MacOS")).unwrap();
+            std::fs::write(backup.join("Contents/Info.plist"), "<!-- OLD-VERSION -->").unwrap();
+        });
+    }
+
+    #[test]
+    fn install_script_commits_healthy_leftover_instead_of_downgrading() {
+        // 成功路径若死于 backup 清理前后：dst 已是健康新版，backup 只是待清理旧版。
+        // journal 的 healthy 证据必须让恢复走"提交"，否则会把新版误判成 partial 并降级。
+        let root = test_root().clone();
+        let install_dir = root.join("install-healthy-leftover");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = craft_fake_app(&install_dir, "INSTALLED-NEWER");
+        let backup = install_dir.join("RetroVid.app.upd-backup");
+        std::fs::create_dir_all(backup.join("Contents/MacOS")).unwrap();
+        std::fs::write(backup.join("Contents/Info.plist"), "<!-- OLD-VERSION -->").unwrap();
+        std::fs::write(install_dir.join("RetroVid.app.upd-state"), "prepared abc-123\ninstalled abc-123\nhealthy abc-123\n").unwrap();
+        std::fs::write(install_dir.join("RetroVid.app.upd-stable"), "abc-123").unwrap();
+        // 本轮源缺失：ditto 必败，从而能观察恢复阶段到底保留了 dst 新版还是 backup 旧版。
+        let ghost_src = root.join("ghost-src-healthy-leftover/RetroVid.app");
+        let staging = root.join("stg-healthy-leftover");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join("install-healthy-leftover.sh");
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &ghost_src, &dst, &root.join("mnt-healthy-leftover"), &staging, 1,
+        )).unwrap();
+        let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        assert!(!out.status.success(), "本轮复制源缺失仍应失败");
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("INSTALLED-NEWER"), "healthy leftover 不得被降级回旧版: {plist}");
+        assert!(!backup.exists(), "healthy leftover 的 backup 应作为成功残留清理");
+        assert!(!install_dir.join("RetroVid.app.upd-state").exists(), "提交后 journal 应清理");
+    }
+
+    #[test]
+    fn install_script_commits_stable_installed_leftover_before_healthy_append() {
+        // stable 已落盘但脚本死于 healthy append 前：新版已经持续 GUI 稳定，
+        // 与 Windows 事务同口径应视为已提交，不能因 backup 残留而降级。
+        let root = test_root().clone();
+        let install_dir = root.join("install-stable-leftover");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = craft_fake_app(&install_dir, "INSTALLED-NEWER");
+        let backup = install_dir.join("RetroVid.app.upd-backup");
+        std::fs::create_dir_all(backup.join("Contents/MacOS")).unwrap();
+        std::fs::write(backup.join("Contents/Info.plist"), "<!-- OLD-VERSION -->").unwrap();
+        std::fs::write(install_dir.join("RetroVid.app.upd-state"), "prepared abc-123\ninstalled abc-123\n").unwrap();
+        std::fs::write(install_dir.join("RetroVid.app.upd-stable"), "abc-123").unwrap();
+        let ghost_src = root.join("ghost-src-stable-leftover/RetroVid.app");
+        let staging = root.join("stg-stable-leftover");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join("install-stable-leftover.sh");
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &ghost_src, &dst, &root.join("mnt-stable-leftover"), &staging, 1,
+        )).unwrap();
+        let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        assert!(!out.status.success(), "本轮复制源缺失仍应失败");
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("INSTALLED-NEWER"), "stable leftover 不得被降级回旧版: {plist}");
+        assert!(!backup.exists(), "stable leftover 的 backup 应作为成功残留清理");
+    }
+
+    #[test]
+    fn install_script_rolling_back_invalidates_late_stable_marker() {
+        // 超时回滚与新版迟到写出 stable 的竞态：rolling-back 一旦入 journal，
+        // stable 不再构成提交证据；恢复必须继续完成回滚而不是误提交残缺 dst。
+        let root = test_root().clone();
+        let install_dir = root.join("install-rollingback-leftover");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = craft_fake_app(&install_dir, "PARTIAL-NEW");
+        let backup = install_dir.join("RetroVid.app.upd-backup");
+        std::fs::create_dir_all(backup.join("Contents/MacOS")).unwrap();
+        std::fs::write(backup.join("Contents/Info.plist"), "<!-- OLD-VERSION -->").unwrap();
+        std::fs::write(install_dir.join("RetroVid.app.upd-state"), "prepared abc-123\ninstalled abc-123\nrolling-back abc-123\n").unwrap();
+        std::fs::write(install_dir.join("RetroVid.app.upd-stable"), "abc-123").unwrap();
+        let ghost_src = root.join("ghost-src-rollingback-leftover/RetroVid.app");
+        let staging = root.join("stg-rollingback-leftover");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join("install-rollingback-leftover.sh");
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &ghost_src, &dst, &root.join("mnt-rollingback-leftover"), &staging, 1,
+        )).unwrap();
+        let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        assert!(!out.status.success(), "本轮复制源缺失仍应失败");
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("OLD-VERSION"), "rolling-back 后迟到 stable 不得阻回滚: {plist}");
+        assert!(!backup.exists(), "回滚完成后 backup 不应残留");
+        assert!(!install_dir.join("RetroVid.app.upd-state").exists(), "回滚恢复完成后 journal 应清理");
+    }
+
+    #[test]
+    fn install_script_invalid_backup_never_destroys_valid_existing_install() {
+        // `.upd-backup` 路径被普通文件/残缺目录占用时，它不是可证完整的旧 bundle。
+        // 恢复逻辑必须 fail closed 保现场——绝不允许为恢复垃圾 backup 删除当前完好 dst
+        let root = test_root().clone();
+        let srcdir = root.join("srcimg-invalidbackup");
+        std::fs::create_dir_all(&srcdir).unwrap();
+        let src_app = craft_fake_app(&srcdir, "NEW-VERSION");
+        let install_dir = root.join("install-invalidbackup");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = craft_fake_app(&install_dir, "OLD-VERSION");
+        let backup = install_dir.join("RetroVid.app.upd-backup");
+        std::fs::write(&backup, b"not-a-bundle").unwrap();
+        let staging = root.join("stg-invalidbackup");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join("install-invalidbackup.sh");
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &src_app, &dst, &root.join("mnt-invalidbackup"), &staging, 1,
+        )).unwrap();
+        let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        assert!(!out.status.success(), "残缺 backup 必须 fail closed");
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("OLD-VERSION"), "完好 dst 绝不得被垃圾 backup 顶替: {plist}");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"not-a-bundle", "残缺现场必须保留供人工恢复");
+        assert!(!install_dir.join("RetroVid.app.upd-partial").exists(), "不得隔离/删除完好 dst");
+    }
+
+    #[test]
+    fn install_script_failure_before_swap_leaves_no_health_journal() {
+        // journal 只能在旧版成功 aside 后创建。若 mv aside 本身就失败，
+        // 留下 `.upd-state` 会让正常使用的 app 误判仍有健康事务并不停保活重绘
+        let root = test_root().clone();
+        let srcdir = root.join("srcimg-preswapfail");
+        std::fs::create_dir_all(&srcdir).unwrap();
+        let src_app = craft_fake_app(&srcdir, "NEW-VERSION");
+        let install_dir = root.join("install-preswapfail");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = craft_fake_app(&install_dir, "OLD-VERSION");
+        // 安装父目录只读——mv aside 必败，交换尚未开始。不能用预置 backup
+        // 制造失败：恢复语义会把它当作上一轮中断残骸（这正是设计行为）
+        let staging = root.join("stg-preswapfail");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join("install-preswapfail.sh");
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &src_app, &dst, &root.join("mnt-preswapfail"), &staging, 1,
+        )).unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut readonly = std::fs::metadata(&install_dir).unwrap().permissions();
+        readonly.set_mode(0o555);
+        std::fs::set_permissions(&install_dir, readonly).unwrap();
+        let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        let mut writable = std::fs::metadata(&install_dir).unwrap().permissions();
+        writable.set_mode(0o755);
+        std::fs::set_permissions(&install_dir, writable).unwrap();
+        assert!(!out.status.success(), "mv aside 失败必须 exit 非零");
+        assert!(!install_dir.join("RetroVid.app.upd-state").exists(), "交换未开始不得留下 journal");
+        assert!(!install_dir.join("RetroVid.app.upd-health").exists());
+        assert!(!install_dir.join("RetroVid.app.upd-stable").exists());
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("OLD-VERSION"), "交换失败不得动旧版: {plist}");
+    }
+
+    #[test]
+    fn install_script_rolls_back_when_new_instance_never_reports_health() {
+        // ditto 成功不等于新版可运行：无 stable marker 时必须恢复旧版。
+        // 这是 macOS 对"open 返回成功但 GUI 初始化即崩"的 fail-closed 边界
+        let root = test_root().clone();
+        let srcdir = root.join("srcimg-unhealthy");
+        std::fs::create_dir_all(&srcdir).unwrap();
+        let src_app = craft_fake_app(&srcdir, "NEW-VERSION");
+        let install_dir = root.join("install-unhealthy");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = craft_fake_app(&install_dir, "OLD-VERSION");
+        let staging = root.join("stg-unhealthy");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join("install-unhealthy.sh");
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &src_app, &dst, &root.join("mnt-unhealthy"), &staging, 1,
+        )).unwrap();
+        let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist"))
+            .expect("健康超时后旧版必须归位");
+        assert!(plist.contains("OLD-VERSION"), "无健康信号必须回滚旧版: {plist}");
+        assert!(!out.status.success(), "健康超时路径脚本应 exit 非零");
+        assert!(!install_dir.join("RetroVid.app.upd-backup").exists(), "backup 应已恢复为 dst 而非残留");
+        assert!(!install_dir.join("RetroVid.app.upd-state").exists(), "失败路径 journal 应清除");
+        assert!(!install_dir.join("RetroVid.app.upd-new").exists(), "健康失败回滚后中间树应清除");
+    }
+
+    #[test]
+    fn install_script_rollback_kills_launched_instance_after_health_timeout() {
+        // 健康超时回滚必须杀死 open 启动的新实例——否则新版作为幽灵进程
+        // 继续运行（安装却已回滚），用户状态彻底失真。token 唯一 argv 精确
+        // 匹配击杀，本测试用 launchable 假 bundle 实证全链
+        let root = test_root().clone();
+        let witness = root.join("zombie-witness.txt");
+        let _ = std::fs::remove_file(&witness);
+        let srcdir = root.join("srcimg-zombie");
+        std::fs::create_dir_all(&srcdir).unwrap();
+        let src_app = craft_launchable_app(&srcdir, "zombiekiller", &witness);
+        let install_dir = root.join("install-zombie");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        let dst = craft_fake_app(&install_dir, "OLD-VERSION");
+        let staging = root.join("stg-zombie");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let mut sleeper = std::process::Command::new("/bin/sh").arg("-c").arg("true").spawn().unwrap();
+        let pid = sleeper.id();
+        std::thread::spawn(move || {
+            let _ = sleeper.wait();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+
+        let script = root.join("install-zombie.sh");
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &src_app, &dst, &root.join("mnt-zombie"), &staging, 5,
+        )).unwrap();
+        let out = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+
+        // 非空检查——open 真启动且 argv 带 token，否则测试空转无意义
+        let witness_text = std::fs::read_to_string(&witness)
+            .expect("open 必须真实启动新实例并传 argv（否则本测试空转）");
+        assert!(witness_text.contains("--update-health-token"), "argv 必须携带健康 token: {witness_text}");
+        let zombie_pid: u32 = witness_text
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("pid:"))
+            .and_then(|w| w.parse().ok())
+            .expect("witness 必须含 pid");
+        // 核心断言：脚本回滚完成后幽灵进程已被 token 精确击杀
+        let alive = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("kill -0 {zombie_pid} 2>/dev/null"))
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if alive {
+            // 断言失败也要先清尸，不污染后续运行
+            let _ = std::process::Command::new("/bin/sh").arg("-c").arg(format!("kill {zombie_pid}")).status();
+            panic!("健康超时回滚后新实例必须被杀死（pid {zombie_pid} 仍存活）");
+        }
+        // 回滚本身语义不破——旧版归位+脚本非零退出
+        let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).expect("回滚后旧版必须归位");
+        assert!(plist.contains("OLD-VERSION"), "回滚后必须是旧版: {plist}");
+        assert!(!out.status.success(), "健康超时路径脚本应 exit 非零");
     }
 
     #[test]
@@ -390,11 +835,15 @@ mod macos {
         std::thread::sleep(std::time::Duration::from_millis(200)); // 确保已死且已 reap
 
         let script = root.join("install-rollback.sh");
-        std::fs::write(&script, retrovid::selfupdate::install_script(pid, &ghost_src, &dst, &root.join("mnt-rb"), &staging)).unwrap();
+        std::fs::write(&script, retrovid::selfupdate::install_script_with_health_timeout(
+            pid, &ghost_src, &dst, &root.join("mnt-rb"), &staging, 1,
+        )).unwrap();
         let _ = std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
 
         let plist = std::fs::read_to_string(dst.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("OLD-VERSION"), "ditto 失败必须回滚归位: {plist}");
+        assert!(!install_dir.join("RetroVid.app.upd-new").exists(), "ditto 失败不得留下中间树");
+        assert!(!install_dir.join("RetroVid.app.upd-state").exists(), "ditto 失败发生在交换前，不得留下 journal");
     }
 }
 
@@ -422,6 +871,7 @@ mod windows {
             ("bin/ffmpeg.exe", &b"FAKE-FF"[..]),
             ("bin/ffprobe.exe", &b"FAKE-FP"[..]),
             ("licenses/OFL.txt", &b"lic"[..]),
+            ("licenses/ffmpeg-gplv3.txt", &b"gpl"[..]),
         ] {
             if name == "bin/ffprobe.exe" && !include_ffprobe {
                 continue;
@@ -469,9 +919,9 @@ mod windows {
         let Some((program, args)) = take_relaunch(&events) else {
             panic!("全链应达 ReadyToRelaunch，实得: {:?}", events.last());
         };
-        // program=payload 内新二进制——已解压落盘
-        assert!(program.ends_with("retrovid.exe"), "updater 应是 payload exe: {}", program.display());
-        assert!(program.exists(), "payload exe 应已解压: {}", program.display());
+        // program=已验 payload 的独立 updater 副本——绝不位于将被 rename 的 payload 树内
+        assert!(program.ends_with("retrovid-updater.exe"), "updater 应是独立副本: {}", program.display());
+        assert!(program.exists(), "updater 副本应已落盘: {}", program.display());
         // args 契约：--apply-update + --pid/--dst/--payload/--staging/--log 成对
         assert!(args.contains(&"--apply-update".to_string()), "缺 --apply-update: {args:?}");
         for flag in ["--pid", "--dst", "--payload", "--staging", "--log"] {
@@ -485,12 +935,15 @@ mod windows {
         let payload_dir = PathBuf::from(val_of("--payload"));
         assert!(payload_dir.join("retrovid.exe").exists(), "payload 应已解压验证");
         assert!(payload_dir.join("bin").join("ffmpeg.exe").exists());
+        assert!(!program.starts_with(&payload_dir), "updater 不得从将被移动的 payload 内运行");
         assert_eq!(PathBuf::from(val_of("--staging")), staging_of(&target, ver), "--staging 必须是同级目录");
         // Preparing 事件序：下载后发出
         assert!(events.iter().any(|e| matches!(e, SelfUpdateEvent::Preparing)), "缺 Preparing");
 
-        // 测试不执行 updater——staging 所有权已移交，代行清理（同 macOS 纪律）
+        // 测试不执行 updater——staging 所有权已移交，代行清理（同 macOS 纪律）；
+        // %TEMP% helper 副本生产路径由启动清扫回收，此处直接清掉避免串例污染
         let _ = std::fs::remove_dir_all(staging_of(&target, ver));
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join("retrovid-updater"));
     }
 
     #[test]

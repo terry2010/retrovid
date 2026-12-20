@@ -15,8 +15,9 @@ cp target/release/retrovid "$STAGE/"
 cp bin/ffmpeg bin/ffprobe "$STAGE/bin/"
 chmod +x "$STAGE/bin/"*
 mkdir -p "$STAGE/licenses"
-cp assets/fonts/OFL.txt "$STAGE/licenses/" 2>/dev/null || true
-cp NOTICE "$STAGE/licenses/" 2>/dev/null || true
+cp assets/fonts/OFL.txt "$STAGE/licenses/"
+cp NOTICE "$STAGE/licenses/"
+cp assets/licenses/ffmpeg-gplv3.txt "$STAGE/licenses/"
 
 echo "==> 打 tar.gz: $OUT"
 rm -f "$OUT"

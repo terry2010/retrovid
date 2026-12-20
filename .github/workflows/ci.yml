@@ -18,17 +18,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      # e2e/integration 需要 ffmpeg——macOS 用 martin-riedl 静态构建
+      # e2e/integration 需要 ffmpeg——与 release 同一钉版脚本（SHA-256+能力门），
+      # 禁止 inline 裸下载绕开供应链校验
       - name: 准备 ffmpeg 静态构建
-        run: |
-          mkdir -p bin tmp_ff
-          curl -L --retry 3 -o tmp_ff/ffmpeg.zip "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip"
-          curl -L --retry 3 -o tmp_ff/ffprobe.zip "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip"
-          unzip -o tmp_ff/ffmpeg.zip -d bin/
-          unzip -o tmp_ff/ffprobe.zip -d bin/
-          chmod +x bin/ffmpeg bin/ffprobe
-          rm -rf tmp_ff
-          bin/ffmpeg -version | head -1
+        run: bash scripts/fetch_ffmpeg.sh macos arm64
       - name: 单元+集成测试
         run: cargo test --workspace -- --test-threads=2
         env:

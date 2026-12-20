@@ -64,8 +64,12 @@ impl RetroVidApp {
 impl eframe::App for RetroVidApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         show(ui, &mut self.state, &mut self.test_dialog);
-        #[cfg(target_os = "windows")]
-        crate::selfupdate::report_update_health();
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if crate::selfupdate::report_update_health() {
+            // egui 空闲时可能停止产生 frame；更新健康握手要求持续 UI frame，
+            // 显式保活到稳定证据落盘（之后提交/清场是 updater/脚本职责）。
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 
     /// v0.5.4 审计五轮：退出时终止 ffmpeg 子进程——否则成孤儿继续转换

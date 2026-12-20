@@ -7,10 +7,11 @@
 //! - 替换语义=旧版 aside + 新版入位，失败回滚——绝不留无 app 态
 //!
 //! 平台实现：
-//! - macOS：dmg 挂载→ditto 换 .app bundle→sh 安装脚本等 pid 死透（v1.0.4）
-//! - Windows：zip 解压→payload\retrovid.exe `--apply-update` 自举替换——
-//!   运行中 exe 不可覆盖/删除是 Windows 文件锁语义，解法=新二进制自身
-//!   兼任 updater（等宿主 pid 死透→journal 化目录交换→新版首帧确认→清场），
+//! - macOS：dmg 挂载→安装脚本等 pid 死透→最终路径外完整预拷贝→
+//!   rename 入位→新版稳定 GUI frame 握手，失败/不健康恢复旧版（v1.0.4 起）
+//! - Windows：zip 解压→复制已验 payload exe 到交换树外，以 `--apply-update`
+//!   自举替换——运行中 exe 不可覆盖/删除是 Windows 文件锁语义，解法=新二进制
+//!   副本兼任 updater（等宿主 pid 死透→journal 化目录交换→新版首帧确认→清场），
 //!   交换逻辑全在 Rust 可单测，无脚本语言面（无 PS 执行策略/引号坑）
 //! - linux：形态分散仍走浏览器手动下载兜底
 //!
@@ -30,11 +31,11 @@ use crate::updatecheck::UpdateInfo;
 const CHUNK: usize = 64 * 1024;
 const PROGRESS_STRIDE: u64 = 256 * 1024;
 const MAX_UPDATE_BYTES: u64 = 1024 * 1024 * 1024;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const MAX_UPDATE_JOURNAL_BYTES: usize = 4096;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const MAX_UPDATE_MARKER_BYTES: usize = 64;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const UPDATE_HEALTH_STABLE_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(any(windows, test))]
 const UPDATE_HEALTH_CONFIRM_FOR: std::time::Duration = std::time::Duration::from_secs(1);
@@ -282,39 +283,167 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// 安装脚本内容——等 pid 死透→mv aside→ditto 入位→失败回滚→open 重启。
+/// 安装脚本内容——等 pid 死透→mv aside→ditto 入位→新版稳定 GUI 握手→open 重启。
 /// 脚本在 staging 之外（staging 由脚本自身尾段清除，sh 增量读语义下
-/// 删自己所在目录有风险——script 独立路径+`rm -f "$0"` 自清）
+/// 删自己所在目录有风险——script 独立路径+`rm -f "$0"` 自清）。
+/// `open` 的成功返回不代表 app 完成启动；只有新版把首个稳定 GUI frame
+/// 写进 sibling marker，备份才可删除，否则恢复旧版。
 pub fn install_script(pid: u32, src_app: &Path, dst_app: &Path, mountpoint: &Path, staging: &Path) -> String {
-    let src = sh_quote(&src_app.to_string_lossy());
-    let dst = sh_quote(&dst_app.to_string_lossy());
-    let mnt = sh_quote(&mountpoint.to_string_lossy());
-    let stg = sh_quote(&staging.to_string_lossy());
-    format!(
-        "#!/bin/sh\n\
-         # RetroVid self-update installer——等宿主退出后原子换 bundle 并重启。\n\
-         # 失败回滚：ditto 不成则 backup 归位，用户机器上绝不出现无 app 态\n\
-         while kill -0 {pid} 2>/dev/null; do sleep 0.2; done\n\
-         RETROVID_DST={dst}\n\
-         backup=\"$RETROVID_DST.upd-backup\"\n\
-         cleanup() {{\n\
-         \thdiutil detach {mnt} -quiet 2>/dev/null || hdiutil detach {mnt} -force -quiet 2>/dev/null\n\
-         \trm -rf {stg}\n\
-         \trm -f \"$0\"\n\
-         }}\n\
-         rm -rf \"$backup\"\n\
-         # mv aside 失败必须中止——否则 ditto 把内容合并进现存 dst=损坏 bundle 且无回滚触发\n\
-         if [ -e \"$RETROVID_DST\" ]; then mv \"$RETROVID_DST\" \"$backup\" || {{ cleanup; exit 1; }}; fi\n\
-         if ditto {src} \"$RETROVID_DST\"; then\n\
-         \txattr -cr \"$RETROVID_DST\" 2>/dev/null\n\
-         \trm -rf \"$backup\"\n\
-         \topen \"$RETROVID_DST\"\n\
-         else\n\
-         \trm -rf \"$RETROVID_DST\" 2>/dev/null\n\
-         \tif [ -e \"$backup\" ]; then mv \"$backup\" \"$RETROVID_DST\"; fi\n\
-         fi\n\
-         cleanup\n"
-    )
+    install_script_with_health_timeout(pid, src_app, dst_app, mountpoint, staging, 30)
+}
+
+/// 同上，健康确认窗口显式参数化。生产固定 30s；集成测试用短窗口验证失败回滚。
+pub fn install_script_with_health_timeout(
+    pid: u32,
+    src_app: &Path,
+    dst_app: &Path,
+    mountpoint: &Path,
+    staging: &Path,
+    health_timeout_secs: u64,
+) -> String {
+    let timeout = health_timeout_secs.clamp(1, 600);
+    let template = r#"#!/bin/sh
+# RetroVid self-update installer——等宿主退出后替换 bundle 并重启。
+# 失败回滚：ditto 不成或新版未报告稳定 GUI，则 backup 归位
+while kill -0 __PID__ 2>/dev/null; do sleep 0.2; done
+RETROVID_DST=__DST__
+backup="$RETROVID_DST.upd-backup"
+state="$RETROVID_DST.upd-state"
+health="$RETROVID_DST.upd-health"
+stable="$RETROVID_DST.upd-stable"
+cleanup() {
+	hdiutil detach __MNT__ -quiet 2>/dev/null || hdiutil detach __MNT__ -force -quiet 2>/dev/null
+	rm -rf __STG__
+	rm -f "$0"
+}
+restore_backup() {
+	rm -rf "$RETROVID_DST" 2>/dev/null || return 1
+	rm -rf "$newtree" 2>/dev/null
+	if [ -e "$backup" ]; then mv "$backup" "$RETROVID_DST"; else return 0; fi
+}
+backup_complete() {
+	[ -d "$backup" ] && [ -f "$backup/Contents/Info.plist" ] && [ -d "$backup/Contents/MacOS" ]
+}
+# 中断恢复先于本轮替换：backup 可能是唯一完整旧版，绝不能开局删掉。
+# 但 backup 路径也可能只是同名垃圾/中断后不可证完整的残骸——macOS rename
+# 本身原子，完整 backup 一定有 bundle 最小结构；结构不符时 fail closed 保现场，
+# 绝不为"恢复"它而删掉当前仍完好的 dst。
+# journal 进一步区分 dst+backup 同在的两种相反真相：healthy/stable=上一轮
+# 已成功只剩清理残留（必须提交，不能把新版降级）；无此证据=未验证副本
+# （必须恢复 backup）。rolling-back 显式使迟到的 stable 失效，关闭
+# "超时开始回滚的同一瞬间新版写出 stable"的竞态。
+partial="$RETROVID_DST.upd-partial"
+newtree="$RETROVID_DST.upd-new"
+txn_phase=""
+txn_token=""
+txn_bad=0
+if [ -f "$state" ]; then
+	while IFS=' ' read -r ph tok extra; do
+		case "$ph" in prepared|installed|healthy|rolling-back) ;; *) txn_bad=1 ;; esac
+		case "$tok" in ""|*[!0-9a-fA-F-]*) txn_bad=1 ;; esac
+		[ "${#tok}" -le 64 ] || txn_bad=1
+		[ -z "${extra:-}" ] || txn_bad=1
+		if [ -z "$txn_token" ]; then txn_token="$tok"; elif [ "$txn_token" != "$tok" ]; then txn_bad=1; fi
+		case "$txn_phase:$ph" in
+			:prepared|prepared:installed|installed:healthy|prepared:rolling-back|installed:rolling-back) ;;
+			*) txn_bad=1 ;;
+		esac
+		txn_phase="$ph"
+	done < "$state"
+	[ -n "$txn_phase" ] || txn_bad=1
+	[ "$txn_bad" -eq 0 ] || { cleanup; exit 1; }
+fi
+txn_committed=0
+if [ "$txn_phase" = "healthy" ]; then txn_committed=1; fi
+if [ -f "$stable" ] && { [ "$txn_phase" = "installed" ] || [ "$txn_phase" = "healthy" ]; }; then
+	[ "$(cat "$stable" 2>/dev/null)" = "$txn_token" ] && txn_committed=1
+fi
+if [ "$txn_committed" -eq 1 ]; then
+	# 上一轮新版已经证明自己健康：backup/partial/newtree 全是成功后的
+	# 清理残留。提交它，绝不允许把 dst 里的健康新版降级回 backup 旧版。
+	rm -rf "$backup" "$partial" "$newtree" 2>/dev/null || { cleanup; exit 1; }
+	rm -f "$health" "$stable" "$state" || { cleanup; exit 1; }
+else
+	if [ -e "$backup" ]; then
+		backup_complete || { cleanup; exit 1; }
+		if [ -e "$RETROVID_DST" ]; then
+			[ ! -e "$partial" ] || { cleanup; exit 1; }
+			mv "$RETROVID_DST" "$partial" || { cleanup; exit 1; }
+			mv "$backup" "$RETROVID_DST" || { cleanup; exit 1; }
+			rm -rf "$partial" 2>/dev/null
+		else
+			mv "$backup" "$RETROVID_DST" || { cleanup; exit 1; }
+		fi
+	elif [ -n "$txn_phase" ] && [ "$txn_phase" != "rolling-back" ]; then
+		# 未提交事务却没有 backup 可恢复：状态不可证，fail closed 保现场。
+		{ cleanup; exit 1; }
+	elif [ -n "$txn_phase" ] && [ ! -e "$RETROVID_DST" ]; then
+		# rolling-back 之后 backup 与 dst 同时不存在=恢复失败的不可证现场。
+		{ cleanup; exit 1; }
+	fi
+	# 未提交事务恢复完成后旧证据即失效；若本轮在交换前失败，不得让正常
+	# app 因残骸 journal 误报健康事务。恢复失败会在上方提前 exit，证据保留。
+	if [ -f "$state" ]; then rm -f "$health" "$stable" "$state" || { cleanup; exit 1; }; fi
+fi
+# 长耗时拷贝先在最终路径外完成：ditto 失败/中断时旧版安装树完全未被触碰；
+# 交换窗口只剩两次 rename。`.upd-new` 是可再生中间产物，开场清残留是安全的
+rm -rf "$newtree" 2>/dev/null || { cleanup; exit 1; }
+if ! ditto __SRC__ "$newtree"; then
+	rm -rf "$newtree" 2>/dev/null
+	cleanup
+	exit 1
+fi
+xattr -cr "$newtree" 2>/dev/null
+# mv aside 失败必须中止——否则新版入位会撞上现存 dst。journal 只在 aside
+# 成功后创建：交换尚未开始时不得留下会让正常 app 永久误报健康事务的残骸
+if [ -e "$RETROVID_DST" ]; then mv "$RETROVID_DST" "$backup" || { rm -rf "$newtree" 2>/dev/null; cleanup; exit 1; }; fi
+token="$(printf '%x-%x' $$ "$(date +%s)")"
+rm -f "$health" "$stable" || { restore_backup; cleanup; exit 1; }
+printf 'prepared %s\n' "$token" >"$state" || { restore_backup; cleanup; exit 1; }
+rc=1
+clear_txn=0
+if mv "$newtree" "$RETROVID_DST"; then
+	printf 'installed %s\n' "$token" >>"$state" || { restore_backup; cleanup; exit 1; }
+	open -n "$RETROVID_DST" --args --update-health-token "$token" 2>/dev/null
+	healthy=0
+	elapsed=0
+	limit=$(( __TIMEOUT__ * 5 ))
+	while [ "$elapsed" -lt "$limit" ]; do
+		if [ -f "$stable" ] && [ "$(cat "$stable" 2>/dev/null)" = "$token" ]; then healthy=1; break; fi
+		sleep 0.2
+		elapsed=$((elapsed + 1))
+	done
+	if [ "$healthy" -eq 1 ]; then
+		printf 'healthy %s\n' "$token" >>"$state"
+		# backup 删除失败时保留 healthy journal：下轮恢复凭它提交而不是降级。
+		if rm -rf "$backup"; then clear_txn=1; fi
+		rc=0
+	else
+		# 先记录回滚意图再动目录：迟到 stable 不得在下轮被误读成提交证据。
+		# 再杀超时实例：rolling-back 落盘后 journal 交叉检查已锁死它的上报，
+		# 但不杀则新版作为幽灵进程继续运行——用户看到"新版在跑"而安装已回滚，
+		# 且它持有的句柄/窗口状态全部失真。token 是 open 传入的唯一 argv，
+		# pkill 全命令行精确匹配不会误伤（本机实证：异 token 同类进程存活）
+		if printf 'rolling-back %s\n' "$token" >>"$state"; then
+			pkill -f -- "--update-health-token $token" 2>/dev/null
+			restore_backup && clear_txn=1
+		fi
+	fi
+else
+	if printf 'rolling-back %s\n' "$token" >>"$state" && restore_backup; then clear_txn=1; fi
+fi
+if [ "$clear_txn" -eq 1 ]; then rm -f "$state" "$health" "$stable"; fi
+cleanup
+exit "$rc"
+
+"#;
+    template
+        .replace("__PID__", &pid.to_string())
+        .replace("__DST__", &sh_quote(&dst_app.to_string_lossy()))
+        .replace("__MNT__", &sh_quote(&mountpoint.to_string_lossy()))
+        .replace("__STG__", &sh_quote(&staging.to_string_lossy()))
+        .replace("__SRC__", &sh_quote(&src_app.to_string_lossy()))
+        .replace("__TIMEOUT__", &timeout.to_string())
 }
 
 /// worker 主流程——下载→核验→平台替换准备，全程事件上报。
@@ -391,7 +520,10 @@ fn run_inner(
     // 挂载成功即登记——Drop 链挂载感知，任何后续 Err（含内容检查）先卸再清
     guard.mount = Some(mountpoint.clone());
     let src_app = mountpoint.join("RetroVid.app");
-    if !src_app.join("Contents/MacOS").is_dir() {
+    if !src_app.join("Contents/MacOS").is_dir()
+        || !src_app.join("Contents/Info.plist").is_file()
+        || !src_app.join("Contents/MacOS/retrovid").is_file()
+    {
         return Err(SelfUpdateError::AppMissingInImage);
     }
 
@@ -451,15 +583,13 @@ fn run_inner(
         return Err(SelfUpdateError::TempArchiveRun);
     }
 
-    // —— 退出前预检安装目录可写：probe 文件真写真删（同 macOS 语义——
-    // Program Files/只读目录在此拦截，进了替换阶段失败用户无反馈）——
-    let probe = target.join(format!(".retrovid-wtest-{}", std::process::id()));
-    match std::fs::File::create(&probe) {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-        }
-        Err(e) => return Err(SelfUpdateError::TargetNotWritable(format!("{}: {e}", target.display()))),
-    }
+    // —— 退出前预检安装目录父级可写：目录替换本质是父目录中的 rename。
+    // 只测安装目录自身会漏掉"目录内容可写但父目录不可 rename"的形态，
+    // 进了替换阶段失败用户无反馈 ——
+    let parent = target.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| SelfUpdateError::TargetNotWritable(format!("{}: install directory has no parent", target.display())))?;
+    probe_writable_dir(parent)?;
 
     // —— staging=安装目录同级 .retrovid-update-<latest>——同卷保证
     // rename 交换无跨卷 EXDEV 面（便携软件装 D:/U 盘是现实场景）；
@@ -488,10 +618,11 @@ fn run_inner(
         return Err(SelfUpdateError::Cancelled);
     }
 
-    // —— updater=payload 内新二进制 --apply-update 自举：等宿主 pid 死透
-    // →rename 交换安装目录→拉起新版→清场。参数全显式传递（updater 的
-    // current_exe 在交换后路径已变，不能自推导）——
-    let exe = payload.join(UPDATE_EXE_NAME);
+    // —— updater=已验 payload 二进制的独立副本。绝不能直接从 payload 启动：
+    // payload 在交换阶段会被 rename，Windows 对运行中镜像所在目录的重命名
+    // 与句柄/工作目录状态存在平台依赖；把 updater 放到交换树外，事务边界才确定。
+    // 副本位于 %TEMP%\retrovid-updater，启动清扫可按年龄回收失败残留 ——
+    let exe = prepare_updater_helper(&payload)?;
     let pid = std::process::id();
     let args = vec![
         std::ffi::OsString::from("--apply-update"),
@@ -506,9 +637,66 @@ fn run_inner(
     Ok((exe, args))
 }
 
-/// zip 内 exe 文件名——发布契约（package_windows.sh 固定名）
-#[cfg(target_os = "windows")]
+/// zip 内 exe 文件名——发布契约（package_windows.sh 固定名）。
+/// test 构建也可用：事务恢复测试在 mac/linux 验证 Windows 安装树契约
+#[cfg(any(target_os = "windows", test))]
 const UPDATE_EXE_NAME: &str = "retrovid.exe";
+
+/// 与 payload 分离的 updater 副本文件名——进程运行期间不允许随 payload 一起被移动
+#[cfg(any(target_os = "windows", test))]
+const UPDATER_HELPER_EXE_NAME: &str = "retrovid-updater.exe";
+
+/// 目录写权限预检——probe 文件真写真删。调用方选择目标父目录或安装目录，
+/// 此处只封装"写后即删"的原语，避免平台路径分叉复制同一错误处理
+#[cfg(target_os = "windows")]
+fn probe_writable_dir(dir: &Path) -> Result<(), SelfUpdateError> {
+    let probe = dir.join(format!(".retrovid-wtest-{}", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) => Err(SelfUpdateError::TargetNotWritable(format!("{}: {e}", dir.display()))),
+    }
+}
+
+/// 把已核验的 updater 复制到交换树外。固定目录每次重建：失败中断留下的
+/// 旧副本不得复用；目录被残留 updater 锁定时 fail closed（下次再试），
+/// 不能绕过锁定继续制造第二个替换进程。
+#[cfg(target_os = "windows")]
+fn prepare_updater_helper(payload: &Path) -> Result<PathBuf, SelfUpdateError> {
+    prepare_updater_helper_at(payload, &std::env::temp_dir().join("retrovid-updater"))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn prepare_updater_helper_at(payload: &Path, dir: &Path) -> Result<PathBuf, SelfUpdateError> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(SelfUpdateError::Download(format!(
+                "cannot clear updater helper directory {}: {e}",
+                dir.display()
+            )));
+        }
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    let helper = dir.join(UPDATER_HELPER_EXE_NAME);
+    std::fs::copy(payload.join(UPDATE_EXE_NAME), &helper).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&dir);
+        SelfUpdateError::Download(format!("copy updater helper failed: {e}"))
+    })?;
+    Ok(helper)
+}
+
+/// Windows 安装树最小契约——legacy 无日志恢复只敢在结构完整时提交，
+/// 结构不完整的一律回滚/保留现场。与 payload 契约同形
+#[cfg(any(target_os = "windows", test))]
+fn install_tree_complete(root: &Path) -> bool {
+    root.join(UPDATE_EXE_NAME).is_file()
+        && root.join("bin").join("ffmpeg.exe").is_file()
+        && root.join("bin").join("ffprobe.exe").is_file()
+}
 
 /// staging 根=安装目录同级 `.retrovid-update-<latest>`（见 run_inner 注释
 /// ——同卷 rename 交换的前提）。latest 已过 updatecheck sanitize 字符集
@@ -885,9 +1073,11 @@ enum UpdatePhase {
     RollingBack,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 struct UpdateTxnPaths {
+    #[cfg(any(windows, test))]
     backup: PathBuf,
+    #[cfg(any(windows, test))]
     failed: PathBuf,
     journal: PathBuf,
     health: PathBuf,
@@ -902,10 +1092,12 @@ fn path_with_suffix(path: &Path, suffix: &str) -> Result<PathBuf, String> {
     Ok(parent.join(name))
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn update_txn_paths(dst: &Path) -> Result<UpdateTxnPaths, String> {
     Ok(UpdateTxnPaths {
+        #[cfg(any(windows, test))]
         backup: path_with_suffix(dst, ".upd-old")?,
+        #[cfg(any(windows, test))]
         failed: path_with_suffix(dst, ".upd-failed")?,
         journal: path_with_suffix(dst, ".upd-state")?,
         health: path_with_suffix(dst, ".upd-health")?,
@@ -1043,7 +1235,7 @@ fn remove_file_if_exists(path: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn read_update_marker(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut marker = String::new();
@@ -1079,7 +1271,24 @@ fn recover_update_transaction(dst: &Path) -> Result<bool, String> {
                 move_dir_retry(&paths.backup, dst)
                     .map_err(|e| format!("restore legacy install backup failed: {e}"))?;
             }
-            (true, true) => remove_dir_if_exists(&paths.backup)?,
+            (true, true) => {
+                // legacy v1.0.12-1.0.17 没有事务日志。Windows 同卷 rename 对
+                // 非空目录是原子元数据操作：若 dst 是完整安装树，说明新树已经
+                // 整体入位，backup 只是成功后的清理残留；若 dst 结构不完整，
+                // 它可能是中断/损坏安装，backup 才是唯一可信旧版，必须恢复。
+                if install_tree_complete(dst) {
+                    remove_dir_if_exists(&paths.backup)?;
+                } else {
+                    if paths.failed.exists() || !install_tree_complete(&paths.backup) {
+                        return Err("ambiguous legacy update state; preserving all files".into());
+                    }
+                    move_dir_retry(dst, &paths.failed)
+                        .map_err(|e| format!("isolate incomplete legacy install failed: {e}"))?;
+                    move_dir_retry(&paths.backup, dst)
+                        .map_err(|e| format!("restore legacy install backup failed: {e}"))?;
+                    remove_dir_if_exists(&paths.failed)?;
+                }
+            }
             (false, false) => return Err("install and recovery backup are both missing".into()),
             (true, false) => {}
         }
@@ -1126,7 +1335,7 @@ fn recover_update_transaction(dst: &Path) -> Result<bool, String> {
         let has_failed = paths.failed.exists();
         match (has_dst, has_backup, has_failed) {
             (true, true, false) => {
-                std::fs::rename(dst, &paths.failed)
+                move_dir_retry(dst, &paths.failed)
                     .map_err(|e| format!("isolate unverified install failed: {e}"))?;
                 move_dir_retry(&paths.backup, dst)
                     .map_err(|e| format!("restore old install failed: {e}"))?;
@@ -1574,7 +1783,83 @@ fn cleanup_dir_retry(dir: &Path, log: &Path) {
     ulog(log, &format!("cleanup incomplete (possibly locked): {}", dir.display()));
 }
 
-#[cfg(any(windows, test))]
+/// macOS 安装脚本 journal 的 token 读取——prepared/installed/healthy 必须
+/// 顺序追加（rolling-back 是终止证据而不是可上报状态，按未知阶段拒绝）。
+/// app 只需证明"本次事务"而非完整 Windows 恢复状态机。读取仍 bounded，
+/// token 字符集与 Windows journal 完全同口径，拒绝半截行/乱序/混 token 文件
+#[cfg(any(target_os = "macos", test))]
+fn read_update_shell_token(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("open update journal failed: {e}"))?;
+    let mut content = String::new();
+    std::io::Read::take(&mut file, (MAX_UPDATE_JOURNAL_BYTES + 1) as u64)
+        .read_to_string(&mut content)
+        .map_err(|e| format!("read update journal failed: {e}"))?;
+    if content.len() > MAX_UPDATE_JOURNAL_BYTES {
+        return Err("update journal exceeds size limit".into());
+    }
+    let complete_end = content.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let mut token: Option<String> = None;
+    let mut last_rank = 0;
+    for line in content[..complete_end].lines() {
+        let (phase, found) = line.split_once(' ')
+            .ok_or_else(|| "malformed update journal record".to_string())?;
+        let rank = match phase {
+            "prepared" => 1,
+            "installed" => 2,
+            "healthy" => 3,
+            _ => return Err("unknown update journal phase".into()),
+        };
+        if rank <= last_rank {
+            return Err("invalid update journal phase sequence".into());
+        }
+        last_rank = rank;
+        if !valid_update_health_token(found) {
+            return Err("invalid update journal token".into());
+        }
+        if let Some(previous) = &token && previous != found {
+            return Err("update journal token changed".into());
+        }
+        token = Some(found.to_owned());
+    }
+    token.ok_or_else(|| "update journal has no complete record".into())
+}
+
+/// 更新健康 token 的公共形状——shell `%x-%x` 与 Windows pid-nanos 都是其真子集。
+/// 该 token 只用于证明"updater 亲自启动的这个进程"，不是密钥；仍严格限字符
+/// 防止 journal/marker 解析面吃到任意字节。
+#[cfg(any(windows, target_os = "macos", test))]
+fn valid_update_health_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// macOS `open --args` 传入的健康 token。必须精确出现一次且带值；
+/// 重复/缺值/字符非法都 fail closed（宁可误判无健康事务也不接受混淆证据）。
+#[cfg(any(target_os = "macos", test))]
+fn parse_update_health_token_args(args: &[std::ffi::OsString]) -> Option<String> {
+    let mut token: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i].to_str() == Some("--update-health-token") {
+            if token.is_some() {
+                return None;
+            }
+            let value = args.get(i + 1)?.to_str()?;
+            if !valid_update_health_token(value) {
+                return None;
+            }
+            token = Some(value.to_string());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    token
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
 fn write_update_marker(path: &Path, token: &str) -> std::io::Result<()> {
     match read_update_marker(path) {
         Ok(found) if found == token => return Ok(()),
@@ -1603,11 +1888,39 @@ fn write_update_marker(path: &Path, token: &str) -> std::io::Result<()> {
     }
 }
 
-/// Called on GUI frames: publish readiness once and stable health after 2s of UI frames.
-#[cfg(target_os = "windows")]
-pub(crate) fn report_update_health() -> bool {
+/// Shared marker writer: publish readiness once and stable health after 2s of UI frames.
+/// 返回值=是否仍需要后续 UI frame 完成健康证据。stable 一旦落盘即 false——
+/// 安装器/脚本可能随即提交清场，app 不应因残骸 journal 永久保活重绘。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn report_health_marker_pair(ready: &Path, stable: &Path, token: &str) -> bool {
     static WARNED: AtomicBool = AtomicBool::new(false);
     static READY_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    if let Err(e) = write_update_marker(ready, token) {
+        if !WARNED.swap(true, Ordering::AcqRel) {
+            tracing::warn!("cannot report first-frame readiness: {e}");
+        }
+        return true;
+    }
+    if read_update_marker(stable).is_ok_and(|found| found == token) {
+        return false;
+    }
+    let ready_at = READY_AT.get_or_init(std::time::Instant::now);
+    if ready_at.elapsed() < UPDATE_HEALTH_STABLE_FOR {
+        return true;
+    }
+    if let Err(e) = write_update_marker(stable, token) {
+        if !WARNED.swap(true, Ordering::AcqRel) {
+            tracing::warn!("cannot report stable update health: {e}");
+        }
+    }
+    true
+}
+
+/// Called on GUI frames in the updated Windows instance. The token must come
+/// from updater-supplied env: 同安装目录里可能还有第二个旧实例在跑，若允许
+/// 任何进程仅凭 journal 自证，旧实例会为未验证的新安装伪造"健康"证据。
+#[cfg(target_os = "windows")]
+pub(crate) fn report_update_health() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let Some(install_dir) = exe.parent() else { return false };
     let Ok(paths) = update_txn_paths(install_dir) else { return false };
@@ -1621,35 +1934,36 @@ pub(crate) fn report_update_health() -> bool {
     let supplied_marker = std::env::var_os("RETROVID_UPDATE_HEALTH_FILE").map(PathBuf::from);
     let supplied_stable = std::env::var_os("RETROVID_UPDATE_STABLE_FILE").map(PathBuf::from);
     let supplied_token = std::env::var("RETROVID_UPDATE_HEALTH_TOKEN").ok();
-    let (ready, stable, token) = match (supplied_marker, supplied_stable, supplied_token) {
-        (Some(ready), Some(stable), Some(token)) => (ready, stable, token),
-        (None, None, None) => (paths.health, paths.stable, journal_token.clone()),
-        _ => return false,
+    let (Some(ready), Some(stable), Some(token)) = (supplied_marker, supplied_stable, supplied_token) else {
+        return false;
     };
-    if token.is_empty() || token.len() > 64 || token != journal_token {
+    if !valid_update_health_token(&token) || token != journal_token {
         return false;
     }
-    if let Err(e) = write_update_marker(&ready, &token) {
-        if !WARNED.swap(true, Ordering::AcqRel) {
-            tracing::warn!("cannot report first-frame readiness: {e}");
-        }
-        return false;
-    }
-    if read_update_marker(&stable).is_ok_and(|found| found == token) {
-        return true;
-    }
-    let ready_at = READY_AT.get_or_init(std::time::Instant::now);
-    if ready_at.elapsed() < UPDATE_HEALTH_STABLE_FOR {
-        return true;
-    }
-    if let Err(e) = write_update_marker(&stable, &token) {
-        if !WARNED.swap(true, Ordering::AcqRel) {
-            tracing::warn!("cannot report stable update health: {e}");
-        }
-        return false;
-    }
-    true
+    report_health_marker_pair(&ready, &stable, &token)
 }
+
+/// Called on GUI frames in the updated macOS app. `open` 不能可靠传 env/pid，
+/// 但 `--args` 会向新进程传 argv（本机 fake-bundle 实证）。token 必须来自
+/// updater 本次启动命令行，并再与 journal 交叉一致——否则同安装目录里仍在
+/// 运行的旧实例会仅凭 journal 替新版伪造健康证据。
+#[cfg(target_os = "macos")]
+pub(crate) fn report_update_health() -> bool {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let Some(supplied_token) = parse_update_health_token_args(&args) else { return false };
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(bundle) = derive_app_bundle(&exe) else { return false };
+    let Ok(paths) = update_txn_paths(&bundle) else { return false };
+    if !paths.journal.exists() {
+        return false;
+    }
+    let Ok(token) = read_update_shell_token(&paths.journal) else { return false };
+    if supplied_token != token {
+        return false;
+    }
+    report_health_marker_pair(&paths.health, &paths.stable, &token)
+}
+
 
 /// updater 诊断日志追加——父目录自建；写失败静默（诊断通道自身不可失败，
 /// 同 write_crash 哲学）
@@ -1869,6 +2183,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn write_windows_install_tree(root: &Path, marker: &[u8]) {
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join(UPDATE_EXE_NAME), marker).unwrap();
+        std::fs::write(root.join("bin/ffmpeg.exe"), b"ff").unwrap();
+        std::fs::write(root.join("bin/ffprobe.exe"), b"fp").unwrap();
+    }
+
+    #[test]
+    fn legacy_both_trees_commits_complete_installed_tree() {
+        let root = uniq_dir_xplat("txn-legacy-both-complete");
+        let dst = root.join("RetroVid");
+        let backup = root.join("RetroVid.upd-old");
+        write_windows_install_tree(&dst, b"new");
+        write_windows_install_tree(&backup, b"old");
+
+        assert!(!recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join(UPDATE_EXE_NAME)).unwrap(), b"new");
+        assert!(!backup.exists(), "完整 dst 证明 atomic rename 已入位，backup 只是清理残留");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_both_trees_rolls_back_incomplete_installed_tree() {
+        let root = uniq_dir_xplat("txn-legacy-both-incomplete");
+        let dst = root.join("RetroVid");
+        let backup = root.join("RetroVid.upd-old");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join(UPDATE_EXE_NAME), b"partial-new").unwrap();
+        write_windows_install_tree(&backup, b"old");
+
+        assert!(!recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join(UPDATE_EXE_NAME)).unwrap(), b"old");
+        assert!(!backup.exists());
+        assert!(!root.join("RetroVid.upd-failed").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_incomplete_backup_is_preserved_as_ambiguous() {
+        let root = uniq_dir_xplat("txn-legacy-backup-incomplete");
+        let dst = root.join("RetroVid");
+        let backup = root.join("RetroVid.upd-old");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join(UPDATE_EXE_NAME), b"partial-new").unwrap();
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join(UPDATE_EXE_NAME), b"partial-old").unwrap();
+
+        assert!(recover_update_transaction(&dst).is_err());
+        assert!(dst.join(UPDATE_EXE_NAME).exists());
+        assert!(backup.join(UPDATE_EXE_NAME).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn updater_helper_is_copied_outside_payload_and_rebuilt() {
+        let root = uniq_dir_xplat("updater-helper");
+        let payload = root.join("payload");
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join(UPDATE_EXE_NAME), b"NEW-UPDATER").unwrap();
+        let helper_dir = root.join("helper");
+        std::fs::create_dir_all(&helper_dir).unwrap();
+        std::fs::write(helper_dir.join("stale"), b"old").unwrap();
+
+        let helper = prepare_updater_helper_at(&payload, &helper_dir).unwrap();
+        assert_eq!(std::fs::read(&helper).unwrap(), b"NEW-UPDATER");
+        assert!(!helper_dir.join("stale").exists(), "旧 helper 目录必须重建");
+        assert!(helper.ends_with(UPDATER_HELPER_EXE_NAME));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn update_journal_commits_only_with_stable_health_evidence() {
         let root = uniq_dir_xplat("txn-healthy");
@@ -1957,6 +2341,49 @@ mod tests {
         write_update_marker(&marker, "token-a").unwrap();
         assert!(write_update_marker(&marker, "token-b").is_err());
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "token-a");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_health_token_arg_parser_accepts_single_valid_token() {
+        let args = |items: &[&str]| items.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            parse_update_health_token_args(&args(&["retrovid", "--update-health-token", "a1b2-ff09"])),
+            Some("a1b2-ff09".into())
+        );
+        assert_eq!(
+            parse_update_health_token_args(&args(&["retrovid", "--other", "x", "--update-health-token", "00-aa", "--tail"])),
+            Some("00-aa".into())
+        );
+        assert_eq!(parse_update_health_token_args(&args(&["retrovid"])), None);
+        assert_eq!(parse_update_health_token_args(&args(&["retrovid", "--update-health-token"])), None);
+        assert_eq!(parse_update_health_token_args(&args(&[
+            "retrovid", "--update-health-token", "aa", "--update-health-token", "aa",
+        ])), None, "重复 token 必须拒绝混淆证据");
+        assert_eq!(parse_update_health_token_args(&args(&["retrovid", "--update-health-token", "../bad"])), None);
+    }
+
+    #[test]
+    fn shell_update_token_reader_accepts_complete_transaction_and_rejects_conflicts() {
+        let root = uniq_dir_xplat("shell-token");
+        let journal = root.join("RetroVid.app.upd-state");
+        std::fs::write(&journal, "prepared a1b2-ff09\ninstalled a1b2-ff09\n").unwrap();
+        assert_eq!(read_update_shell_token(&journal).unwrap(), "a1b2-ff09");
+
+        // 半截尾行不得让读取失败：追加写崩溃时仍可使用上一完整事务 token
+        std::fs::write(&journal, "prepared a1b2-ff09\ninstalled a1b2").unwrap();
+        assert_eq!(read_update_shell_token(&journal).unwrap(), "a1b2-ff09");
+
+        std::fs::write(&journal, "prepared a1b2-ff09\ninstalled dead-beef\n").unwrap();
+        assert!(read_update_shell_token(&journal).unwrap_err().contains("token changed"));
+        std::fs::write(&journal, "installed a1b2-ff09\nprepared a1b2-ff09\n").unwrap();
+        assert!(read_update_shell_token(&journal).unwrap_err().contains("phase sequence"));
+        std::fs::write(&journal, "rolling-back a1b2-ff09\n").unwrap();
+        assert!(read_update_shell_token(&journal).unwrap_err().contains("unknown update journal phase"));
+        std::fs::write(&journal, "prepared ../bad\n").unwrap();
+        assert!(read_update_shell_token(&journal).unwrap_err().contains("invalid update journal token"));
+        std::fs::write(&journal, "prepared a1b2-ff09").unwrap();
+        assert!(read_update_shell_token(&journal).is_err(), "无完整行不得当作有效事务");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2187,7 +2614,12 @@ mod tests {
         assert!(s.contains("upd-backup"), "mv-aside 备份");
         assert!(s.contains("ditto"));
         assert!(s.contains("xattr -cr"));
-        assert!(s.contains("open \"$RETROVID_DST\""), "重启新实例");
+        assert!(s.contains("open -n \"$RETROVID_DST\""), "重启新实例（强制新进程，避免激活既有副本）");
+        assert!(s.contains("upd-health"), "首帧健康 marker");
+        assert!(s.contains("upd-stable"), "稳定 GUI marker");
+        assert!(s.contains("printf 'prepared %s"), "安装脚本事务 journal");
+        assert!(s.contains("rolling-back %s"), "回滚意图必须先于恢复落 journal");
+        assert!(s.contains("--update-health-token"), "macOS 健康 token 必须只随 updater 启动 argv 传递");
         assert!(s.contains("rm -rf '/tmp/stg'"), "staging 自清");
         assert!(s.contains("rm -f \"$0\""), "脚本自清");
     }

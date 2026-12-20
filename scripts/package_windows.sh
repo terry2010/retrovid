@@ -15,8 +15,9 @@ cp target/release/retrovid.exe "$STAGE/"
 cp bin/ffmpeg.exe bin/ffprobe.exe "$STAGE/bin/"
 # 许可证随包分发
 mkdir -p "$STAGE/licenses"
-cp assets/fonts/OFL.txt "$STAGE/licenses/" 2>/dev/null || true
-cp NOTICE "$STAGE/licenses/" 2>/dev/null || true
+cp assets/fonts/OFL.txt "$STAGE/licenses/"
+cp NOTICE "$STAGE/licenses/"
+cp assets/licenses/ffmpeg-gplv3.txt "$STAGE/licenses/"
 
 echo "==> 打 zip: $OUT"
 rm -f "$OUT"

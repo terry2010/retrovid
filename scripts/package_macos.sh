@@ -18,15 +18,17 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/bin"
 cp target/release/retrovid "$APP_DIR/Contents/MacOS/retrovid"
 # 开源字体许可证随包分发（OFL 合规）
 mkdir -p "$APP_DIR/Contents/Resources/licenses"
-cp assets/fonts/OFL.txt "$APP_DIR/Contents/Resources/licenses/" 2>/dev/null || true
-cp NOTICE "$APP_DIR/Contents/Resources/licenses/" 2>/dev/null || true
+cp assets/fonts/OFL.txt "$APP_DIR/Contents/Resources/licenses/"
+cp NOTICE "$APP_DIR/Contents/Resources/licenses/"
+cp assets/licenses/ffmpeg-gplv3.txt "$APP_DIR/Contents/Resources/licenses/"
 # 捆绑 ffmpeg/ffprobe（开发者需先下载静态构建到 bin/）
 if [ -f bin/ffmpeg ] && [ -f bin/ffprobe ]; then
     cp bin/ffmpeg bin/ffprobe "$APP_DIR/Contents/Resources/bin/"
     chmod +x "$APP_DIR/Contents/Resources/bin/"*
     echo "    ffmpeg 已捆绑"
 else
-    echo "    ⚠️  bin/ffmpeg|ffprobe 不存在——.app 将依赖系统 ffmpeg"
+    echo "FATAL: bin/ffmpeg|ffprobe 不存在——发布包必须捆绑静态 ffmpeg（先跑 scripts/fetch_ffmpeg.sh）"
+    exit 1
 fi
 
 # 图标（可选）

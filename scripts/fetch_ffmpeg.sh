@@ -12,13 +12,19 @@ trap 'rm -rf "$TMPD"' EXIT
 
 # 续传重试下载（v1.0.17 死亡螺旋根修）——curl --retry 的重试每次从零开始：
 # 吞吐不足时单次 max-time 内下不完大包=数学上永远不可能完成（windows 腿
-# 两轮烧穿实证）。-C - 断点续传让进度单调累积（gyan/martin-riedl 均实测
-# 支持 Range 206）；--speed-limit/--speed-time 杀"连接活着但零吞吐"的假进展
+# 两轮烧穿实证）。-C - 断点续传让进度单调累积（martin-riedl 实测支持
+# Range 206）；--speed-limit/--speed-time 杀"连接活着但零吞吐"的假进展
 download_resumable() {
   local url="$1" out="$2" maxtime="$3"
   local attempt
   for attempt in 1 2 3 4 5 6; do
     if curl -fsSL -C - --max-time "$maxtime" --speed-limit 10240 --speed-time 30 "$url" -o "$out"; then
+      return 0
+    fi
+    # curl 可能在写完最后一字节后被 max-time 判败；下一轮 -C - 又会因
+    # offset=全长被服务器 416 秒拒。失败分支先核验已有文件——完整即成功。
+    if [ -n "${4:-}" ] && [ -f "$out" ] && [ "$(sha256_of "$out")" = "${4:-}" ]; then
+      echo "    download complete despite curl error — sha256 已核验"
       return 0
     fi
     echo "    download attempt $attempt incomplete — 断点续传重试"
@@ -30,31 +36,49 @@ download_resumable() {
   done
 }
 
-
 # sha256 核验工具——mac 无 sha256sum 用 shasum（跨平台）
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}';
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
+# 钉版供应链（2026-12-20 审计根修）：此前解析 redirect/latest 再用同源
+# .sha256 侧车核验——能发现传输损坏，但上游每次滚动 latest 都会静默换入
+# 未审查二进制。此处固定版本化 URL+仓库内摘要：上游滚动不影响 CI，人工
+# 审核新版本时才同步更新 URL 与摘要。四组摘要均从上游 .sha256 侧车核对；
+# macos/arm64 ffmpeg 另在本机实跑验证 subtitles+zscale 能力。
+case "$OS/$ARCH" in
+  macos/arm64)
+    VER="1795207104_9.1"
+    FFMPEG_SHA256="1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"
+    FFPROBE_SHA256="6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd"
+    ;;
+  macos/amd64)
+    VER="1795212433_9.1"
+    FFMPEG_SHA256="35b3d82cccc2c1d644d49d15f5e57eb913a08ef68f798042c90eecec62c51f1e"
+    FFPROBE_SHA256="41ca7b7cba7992e33f1da3f1bf54db8ec103a4d387b1bfac3162062e8b1074ad"
+    ;;
+  linux/arm64)
+    VER="1795204341_9.1"
+    FFMPEG_SHA256="e42242dd20b01cf9fe6cff1902b6e5e72be07c2b551d95abc8f332cdb0ff7d86"
+    FFPROBE_SHA256="a1561aa2136bce9f51dac9b13be4480466a3031f82907d551619dcdc3b867ccc"
+    ;;
+  linux/amd64)
+    VER="1795205506_9.1"
+    FFMPEG_SHA256="707d4fa675932cc310e39e1506ac9224049786119689e345fed1c453a8a0896e"
+    FFPROBE_SHA256="5e4c53c9c86d6371027efa83d62c2cea00e02ded0234d8cc952d06c9259e4b33"
+    ;;
+  *)
+    echo "FATAL: unsupported ffmpeg pin matrix entry: $OS/$ARCH"
+    exit 1
+    ;;
+esac
+
 for tool in ffmpeg ffprobe; do
-  url="https://ffmpeg.martin-riedl.de/redirect/latest/$OS/$ARCH/release/$tool.zip"
+  url="https://ffmpeg.martin-riedl.de/download/$OS/$ARCH/$VER/$tool.zip"
+  if [ "$tool" = ffmpeg ]; then expected="$FFMPEG_SHA256"; else expected="$FFPROBE_SHA256"; fi
   echo "==> $url"
-  # 完整性核验（2026-12-16 五轮审计修复——供应链硬ening）：
-  # 裸 TLS 信任单服务器+CDN 全路径是二进制供应链缺口——ffmpeg 随发布
-  # 分发进所有用户机器，被污染=全用户端 RCE。上游在版本化树提供
-  # .sha256 侧车：截获 307 的 location（相对路径拼主机），同源取侧车核验。
-  # 覆盖威胁=CDN 边缘污染/下载损坏/镜像劫持；同源服务器完全攻陷不在
-  # 覆盖范围（哈希同源分发）——那是上游签名缺位的固有残余风险
-  # HEAD 对该端点行为不稳（cloudflare 边缘节点间歇丢 location 头——
-  # 实证同一分钟内成败交替）——用 GET+Range 首字节探测+%{redirect_url}
-  # 截获（curl 自动解相对 location 为绝对 URL，免手工拼主机）
-  vurl="$(curl -s -o /dev/null -r 0-0 -w '%{redirect_url}' --max-time 60 "$url")"
-  [ -n "$vurl" ] || { echo "FATAL: redirect resolution failed for $url"; exit 1; }
-  download_resumable "$vurl" "$TMPD/$tool.zip" 300
-  curl -fsSL --retry 3 --max-time 60 "$vurl.sha256" -o "$TMPD/$tool.zip.sha256" \
-    || { echo "FATAL: sha256 sidecar unavailable for $tool"; exit 1; }
-  expected="$(awk '{print $1}' "$TMPD/$tool.zip.sha256")"
+  download_resumable "$url" "$TMPD/$tool.zip" 300 "$expected"
   actual="$(sha256_of "$TMPD/$tool.zip")"
   [ "$expected" = "$actual" ] || { echo "FATAL: sha256 mismatch for $tool: expected=$expected actual=$actual"; exit 1; }
   echo "    sha256 verified: ${actual:0:16}..."

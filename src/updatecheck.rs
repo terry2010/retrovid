@@ -27,7 +27,7 @@ pub struct UpdateInfo {
     pub url: Option<String>,
     pub notes: Option<String>,
     /// 发布资产 sha256 校验表（文件名→hex）——自升级下载完整性核验用。
-    /// 服务端 hijack 防线同 url：HTTPS+验签端点供给，哈希不符即拒装
+    /// 下载完整性校验；TLS 认证的更新 API 是信任根，不是独立发布者签名
     pub assets: Vec<(String, String)>,
     /// 三语升级公告（lang→markdown，v1.0.6+）——弹窗按 UI 语言选段显示。
     /// 缺省/为空时回退 legacy `notes` 单字符串（en 兜底语义）
@@ -133,7 +133,7 @@ fn sanitize(v: &serde_json::Value) -> Option<UpdateInfo> {
         return None;
     }
     let url = v.get("url").and_then(|u| u.as_str())
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .filter(|u| crate::selfupdate::release_page_matches_version(u, latest))
         .map(|s| s.to_string());
     // notes 上限对齐服务端 PublishIn max_length=4000——v1.0.6 起承载
     // 三语分段升级公告（[[en]]/[[zh]]/[[ja]] 打包格式，见 localized_notes）
@@ -302,11 +302,26 @@ mod tests {
         assert!(sanitize(&serde_json::json!({"other": "x"})).is_none());
         assert!(sanitize(&serde_json::json!("string")).is_none());
         let good = sanitize(&serde_json::json!({
-            "latest": "1.0.1", "url": "https://github.com/x", "notes": "fixes"
+            "latest": "1.0.1",
+            "url": "https://github.com/terry2010/retrovid/releases/tag/v1.0.1",
+            "notes": "fixes"
         })).unwrap();
         assert_eq!(good.latest, "1.0.1");
-        assert_eq!(good.url.as_deref(), Some("https://github.com/x"));
+        assert_eq!(
+            good.url.as_deref(),
+            Some("https://github.com/terry2010/retrovid/releases/tag/v1.0.1")
+        );
         assert!(good.assets.is_empty());
+        let bad_url = sanitize(&serde_json::json!({
+            "latest": "1.0.1",
+            "url": "https://updates.evil.example/releases/tag/v1.0.1"
+        })).unwrap();
+        assert!(bad_url.url.is_none(), "响应中的任意站点不得出现在手动下载链接");
+        let mismatched_tag = sanitize(&serde_json::json!({
+            "latest": "1.0.2",
+            "url": "https://github.com/terry2010/retrovid/releases/tag/v1.0.1"
+        })).unwrap();
+        assert!(mismatched_tag.url.is_none(), "release tag 必须匹配 API 的 latest");
     }
 
     #[test]

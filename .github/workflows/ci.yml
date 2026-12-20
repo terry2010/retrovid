@@ -70,3 +70,9 @@ jobs:
             ./target/${{ matrix.target }}/release/retrovid --version
           fi
         shell: bash
+      - name: Windows updater tests
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          cargo test --lib selfupdate::tests -- --nocapture
+          cargo test --test windows_hooks apply_update_ -- --nocapture

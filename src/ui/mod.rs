@@ -64,6 +64,8 @@ impl RetroVidApp {
 impl eframe::App for RetroVidApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         show(ui, &mut self.state, &mut self.test_dialog);
+        #[cfg(target_os = "windows")]
+        crate::selfupdate::report_update_health();
     }
 
     /// v0.5.4 审计五轮：退出时终止 ffmpeg 子进程——否则成孤儿继续转换

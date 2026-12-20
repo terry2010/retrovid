@@ -134,7 +134,7 @@ fn topbar_never_shows_update_entry() {
     // 有新版——同样不得出现（v1.0.4 行为变更：顶栏永久安静）
     harness.state_mut().update_state = UpdateState::Done(Some(UpdateInfo {
         latest: "9.9.9".into(),
-        url: Some("https://github.com/x".into()),
+        url: Some("https://github.com/terry2010/retrovid/releases/tag/v1.0.3".into()),
         notes: None,
         assets: Vec::new(),
         notes_i18n: Vec::new(),

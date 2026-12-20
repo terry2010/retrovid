@@ -53,9 +53,11 @@ fn wait_status(child: &mut Child, timeout: Duration) -> std::process::ExitStatus
 }
 
 fn spawn_exe(args: &[&str], log: &Path) -> Child {
+    let config = log.parent().unwrap_or_else(|| Path::new(".")).join("config");
     Command::new(exe())
         .args(args)
         .env("RETROVID_UPDATE_LOG", log)
+        .env("RETROVID_CONFIG_DIR", config)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -77,8 +79,7 @@ fn apply_update_bad_args_exit_2_and_logs() {
 }
 
 /// --apply-update 全参数真链——死 pid+真假安装目录+payload：
-/// exit 0、目录交换完成、staging/backup 清场、新实例拉起（payload exe
-/// 用真实 whoami.exe——launch 成功路径也一并实证）
+/// exit 0、目录交换完成、staging/backup 清场、新 RetroVid 首帧健康并保持存活后再清备份。
 #[test]
 fn apply_update_full_flow_swaps_install_dir() {
     let root = uniq_dir("full");
@@ -90,14 +91,12 @@ fn apply_update_full_flow_swaps_install_dir() {
     std::fs::create_dir_all(dst.join("bin")).unwrap();
     std::fs::write(dst.join("retrovid.exe"), b"OLD-EXE").unwrap();
     std::fs::write(dst.join("bin/ffmpeg.exe"), b"old-ff").unwrap();
-    // 新版 payload——retrovid.exe 用真实可执行体（whoami.exe 改名），
-    // launch_new_instance 成功路径由此实证（假字节 exe 只会非致命失败）
+    // 用实际 RetroVid 可执行文件验证首帧健康握手，不以任意进程 spawn 成功作证。
     std::fs::create_dir_all(payload.join("bin")).unwrap();
-    let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let donor = Path::new(&sysroot).join("System32").join("whoami.exe");
-    assert!(donor.exists(), "测试依赖 System32\\whoami.exe");
+    let donor = exe();
     std::fs::copy(&donor, payload.join("retrovid.exe")).unwrap();
     std::fs::write(payload.join("bin/ffmpeg.exe"), b"new-ff").unwrap();
+    std::fs::write(payload.join("bin/ffprobe.exe"), b"new-probe").unwrap();
     std::fs::write(staging.join("RetroVid-9.9.9-windows-x64.zip"), b"ZIP").unwrap();
     let log = root.join("apply.log");
     let pid = dead_pid();
@@ -114,19 +113,33 @@ fn apply_update_full_flow_swaps_install_dir() {
     // 注意：上方 spawn_exe 已注入 RETROVID_UPDATE_LOG=log——args 里 --log
     // 显式传递是双保险（worker 生产路径的真实形态）
     let status = wait_status(&mut child, Duration::from_secs(60));
+    let text = std::fs::read_to_string(&log).expect("updater 日志必须存在");
+    let new_pid = text.lines().find_map(|line| {
+        let (_, pid) = line.split_once("new instance spawned pid=")?;
+        pid.trim().parse::<u32>().ok()
+    }).expect("必须记录新版实例 PID");
+    let pid_arg = new_pid.to_string();
+    let killed = Command::new("taskkill")
+        .args(["/PID", &pid_arg, "/T", "/F"])
+        .output()
+        .expect("taskkill 必须可用");
+    assert!(killed.status.success(), "测试必须清理启动的新版实例");
     assert_eq!(status.code(), Some(0), "全链必须 exit 0");
 
     // 交换完成——dst 现在是新版内容
     assert_eq!(std::fs::read(dst.join("bin/ffmpeg.exe")).unwrap(), b"new-ff");
     assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(),
-        std::fs::read(&donor).unwrap(), "dst exe 必须是新版（whoami 副本）");
+        std::fs::read(&donor).unwrap(), "dst exe 必须是新版 RetroVid");
     // 清场——staging+backup 全清
     assert!(!staging.exists(), "staging 必须被清理");
     assert!(!parent.join("RetroVid-1.0.0-windows-x64.upd-old").exists(), "backup 必须被清理");
+    assert!(!parent.join("RetroVid-1.0.0-windows-x64.upd-state").exists(), "事务日志必须提交清理");
+    assert!(!parent.join("RetroVid-1.0.0-windows-x64.upd-health").exists(), "健康标记必须提交清理");
+    assert!(!parent.join("RetroVid-1.0.0-windows-x64.upd-stable").exists(), "稳定标记必须提交清理");
     // 日志全程可观测——start/wait/exchange/launch/done 五步齐
-    let text = std::fs::read_to_string(&log).expect("updater 日志必须存在");
     for needle in ["apply-update start", "host exited", "exchanging install dir",
-                   "new instance launched", "apply-update done"] {
+                   "new instance reached first UI frame", "new instance launched",
+                   "apply-update done"] {
         assert!(text.contains(needle), "日志缺 '{needle}': {text}");
     }
     let _ = std::fs::remove_dir_all(&root);
@@ -137,10 +150,12 @@ fn apply_update_full_flow_swaps_install_dir() {
 #[test]
 fn apply_update_swap_failure_exit_1_preserves_dirs() {
     let root = uniq_dir("swapfail");
-    let staging = root.join(".retrovid-update");
+    let staging = root.join(".retrovid-update-1.0.0");
     let payload = staging.join("payload");
-    std::fs::create_dir_all(&payload).unwrap();
+    std::fs::create_dir_all(payload.join("bin")).unwrap();
     std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
+    std::fs::write(payload.join("bin/ffmpeg.exe"), b"new-ff").unwrap();
+    std::fs::write(payload.join("bin/ffprobe.exe"), b"new-probe").unwrap();
     let dst = root.join("ghost-install"); // 不存在——swap 必败（~3s 重试窗）
     let log = root.join("apply.log");
     let pid = dead_pid();

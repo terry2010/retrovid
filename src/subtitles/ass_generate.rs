@@ -276,7 +276,10 @@ pub fn parse_ass_time(ts: &str) -> Option<u64> {
     let h: u64 = segs[0].trim().parse().ok()?;
     let m: u64 = segs[1].trim().parse().ok()?;
     let s: u64 = segs[2].trim().parse().ok()?;
-    Some(h * 3_600_000 + m * 60_000 + s * 1_000 + frac_ms)
+    h.checked_mul(3_600_000)?
+        .checked_add(m.checked_mul(60_000)?)?
+        .checked_add(s.checked_mul(1_000)?)?
+        .checked_add(frac_ms)
 }
 
 /// 剥离 ASS 覆盖标签 {\pos(100,200)} 等
@@ -414,6 +417,8 @@ Dialogue: 0,0:00:04.00,0:00:06.50,Default,,0,0,0,,两行\N测试
         assert_eq!(parse_ass_time("0:00:01.4567"), Some(1456), "4+ 位截断到毫秒");
         assert_eq!(parse_ass_time("0:00:01.005"), Some(1005), "0.005s=5ms");
         assert_eq!(parse_ass_time("0:00:01."), Some(1000), "空小数=0");
+        assert_eq!(parse_ass_time("9999999999999:00:00.00"), None,
+            "小时换算溢出必须拒绝，不能 panic 或 wrap");
     }
 
     #[test]

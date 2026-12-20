@@ -7,7 +7,7 @@ use retrovid::updatecheck::UpdateInfo;
 fn info(latest: &str) -> UpdateInfo {
     UpdateInfo {
         latest: latest.into(),
-        url: Some("https://github.com/x/releases/tag/v9".into()),
+        url: Some("https://github.com/terry2010/retrovid/releases/tag/v9".into()),
         notes: None,
         assets: vec![("RetroVid-9.9.9-macos.dmg".into(), "a".repeat(64))],
         notes_i18n: Vec::new(),
@@ -174,7 +174,7 @@ fn prompt_state(latest: &str, assets: Vec<(String, String)>) -> AppState {
     app.settings.update_skip_version = String::new(); // 并行磁盘污染隔离——见 state_with_update
     app.update_state = UpdateState::Done(Some(UpdateInfo {
         latest: latest.into(),
-        url: Some("https://github.com/x/releases/tag/v9".into()),
+        url: Some("https://github.com/terry2010/retrovid/releases/tag/v9".into()),
         notes: None,
         assets,
         notes_i18n: Vec::new(),

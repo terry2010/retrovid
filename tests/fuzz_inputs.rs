@@ -87,7 +87,7 @@ fn ass_time_parse_extremes_no_panic() {
     use retrovid::subtitles::ass_generate::parse_ass_time;
     let cases = [
         "", "0", "0:00:00.00", "99:99:99.99", "-1:00:00.00",
-        "9999999999:99:99.99", "0:00:00", "0:00", "abc", "0:00:00,00",
+        "9999999999:99:99.99", "9999999999999:00:00.00", "0:00:00", "0:00", "abc", "0:00:00,00",
         "  0:00:01.00  ", "0:00:00.999999999", "1e5:00:00.00",
     ];
     for ts in cases {
@@ -100,4 +100,6 @@ fn ass_time_parse_extremes_no_panic() {
     if let Some(v) = parse_ass_time("9999999999:00:00.00") {
         assert!(v > 3_600_000_000u64, "巨大时间戳必须大值或 None 不得 wrap: {v}");
     }
+    assert_eq!(parse_ass_time("9999999999999:00:00.00"), None,
+        "无法表示的巨大时间戳必须 None");
 }

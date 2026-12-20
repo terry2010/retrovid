@@ -35,13 +35,22 @@ download_resumable() {
 # （x264 是 RetroVid 3ds 系预设硬依赖，lgpl 版无 x264 出局）；libass/zimg
 # 已由 BtbN 构建脚本实证含入（50-libass.sh/50-zimg.sh）+下方能力门双保险。
 url="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip"
+expected_sha256="6fc0016f519369a9de7d580c2f5c114074087ac5e9cf03062559a37765ca54e4"
 echo "==> $url"
 download_resumable "$url" "$TMPD/ffwin.zip" 600
-# 供应链姿态说明：BtbN 不提供 sha256 侧车（gyan 有）。威胁模型对账：
-# 侧车与资产同源分发——能挡 CDN 边缘污染/传输损坏，挡不住源站攻陷。
-# GitHub releases 资产完整性由平台基础设施背书（TLS+zip CRC 自检+
-# 下方能力门活体执行验证），残余风险=BtbN 账号攻陷=与侧车同型无法覆盖。
-# 上游滚动重建（latest=浮动）使哈希钉死不可行——loud failure 优于 silent
+# BtbN 不提供 sha256 侧车，故在仓库固定已审查资产摘要。latest URL 若上游滚动
+# 更新，摘要门会 fail closed；仅在人工核实版本/能力后更新此值，不能静默换二进制。
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
+  else shasum -a 256 "$1" | awk '{print $1}'; fi
+}
+actual_sha256="$(sha256_of "$TMPD/ffwin.zip")"
+if [ "$actual_sha256" != "$expected_sha256" ]; then
+  echo "FATAL: BtbN FFmpeg SHA-256 mismatch: expected=$expected_sha256 actual=$actual_sha256"
+  exit 1
+fi
+echo "SHA-256 verified: ${actual_sha256:0:16}..."
+
 # git-bash 三连环坑（CI 两轮实证）：无 unzip；git-bash 自带 tar 是 GNU tar
 # 不识 zip；且 windows 原生程序不认 git-bash 的 /tmp unix 路径——
 # 唯一正确解：系统 bsdtar 全路径（win10+ 内置，原生支持 zip）+cygpath 转 windows 路径

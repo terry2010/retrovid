@@ -2,16 +2,15 @@
 //! 重启 的无头核心（v1.0.4 macOS / v1.0.12 Windows 扩展）。
 //!
 //! 安全模型（与 updatecheck 同口径）：
-//! - 资产 sha256 由验签 HTTPS 端点供给，下载字节流式核验，不符即拒装
-//! - GitHub 直链下载（redirect 到 CDN 是正常路径）；URL 由服务端 url 字段
-//!   `/tag/`→`/download/` 变换推导，非 https 拒用
+//! - 资产 sha256 由 HTTPS 更新 API 供给，TLS 认证该 API 为信任根；不是独立发布签名
+//! - 下载字节流式核验，不符即拒装；URL 限定为本仓 GitHub release（开发时允许回环）
 //! - 替换语义=旧版 aside + 新版入位，失败回滚——绝不留无 app 态
 //!
 //! 平台实现：
 //! - macOS：dmg 挂载→ditto 换 .app bundle→sh 安装脚本等 pid 死透（v1.0.4）
 //! - Windows：zip 解压→payload\retrovid.exe `--apply-update` 自举替换——
 //!   运行中 exe 不可覆盖/删除是 Windows 文件锁语义，解法=新二进制自身
-//!   兼任 updater（等宿主 pid 死透→rename 目录交换→拉起新版→清场），
+//!   兼任 updater（等宿主 pid 死透→journal 化目录交换→新版首帧确认→清场），
 //!   交换逻辑全在 Rust 可单测，无脚本语言面（无 PS 执行策略/引号坑）
 //! - linux：形态分散仍走浏览器手动下载兜底
 //!
@@ -30,6 +29,17 @@ use crate::updatecheck::UpdateInfo;
 /// 分块大小与进度节流——88MB dmg 下 256KB 节流≈350 次事件，UI 无压力
 const CHUNK: usize = 64 * 1024;
 const PROGRESS_STRIDE: u64 = 256 * 1024;
+const MAX_UPDATE_BYTES: u64 = 1024 * 1024 * 1024;
+#[cfg(any(windows, test))]
+const MAX_UPDATE_JOURNAL_BYTES: usize = 4096;
+#[cfg(any(windows, test))]
+const MAX_UPDATE_MARKER_BYTES: usize = 64;
+#[cfg(any(windows, test))]
+const UPDATE_HEALTH_STABLE_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(any(windows, test))]
+const UPDATE_HEALTH_CONFIRM_FOR: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(target_os = "windows")]
+const MAX_ZIP_ENTRIES: usize = 10_000;
 /// 下载全局超时兜底——连接健康但半途 stall 的 TCP 极罕见，真卡住用户
 /// 有 Cancel 逃生门；此闸只防"线程泄漏到永远"（30 分钟≈50KB/s 慢速链路下限）
 const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
@@ -134,33 +144,66 @@ fn platform_probe_name() -> &'static str { "x" }
 /// GitHub 资产路径契约：tag 是 download 段的必经路径组件
 /// （`…/releases/download/v1.0.3/RetroVid-…dmg`——丢 tag=404，单测曾误编码
 /// 无 tag 形状为预期，真机 e2e 预备复盘抓获）。
-/// 非 https → None——唯豁免回环 http（127.0.0.1/localhost/[::1]：传输无中间人面，
-/// 且完整性真边界是验签端点供给的 sha256 而非运输层）。跨栈联调通道，与
-/// RETROVID_UPDATE_ENDPOINT override 同哲学
+/// 仅允许官方 GitHub 仓库的 HTTPS release URL；debug 构建唯豁免严格解析出的
+/// 回环 HTTP（跨栈联调通道）。资产 hash 来自 HTTPS 更新 API——TLS 认证 API 是信任根，
+/// 并非 detached signature；仓库/路径 allowlist 限制 API 响应可选择的下载源。
 pub fn download_url(release_page: &str, asset_name: &str) -> Option<String> {
-    if !release_page.starts_with("https://") && !is_loopback_http(release_page) {
+    if asset_name.is_empty()
+        || asset_name.len() > 128
+        || !asset_name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
         return None;
     }
-    let (base, tag) = release_page.split_once("/tag/")?;
-    // tag 段止于一字（防 url 带尾链/查询串污染路径）
-    let tag = tag.split(['/', '?', '#']).next()?;
-    if tag.is_empty() {
-        return None;
-    }
-    Some(format!("{base}/download/{tag}/{asset_name}"))
+    let (base, tag) = release_download_base_and_tag(release_page)?;
+    Some(format!("{base}/releases/download/{tag}/{asset_name}"))
 }
 
-/// 回环 http 判定——host 精确匹配（前缀匹配会被 `http://localhost.evil.com`
-/// 混过：host 边界必须在端口/路径分隔符处闭合）
-fn is_loopback_http(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    // 剥端口——IPv6 字面量 [::1]:port 的 host 在方括号内，冒号拆分只在非括号路径
-    let host = match authority.strip_prefix('[') {
-        Some(a) => a.split(']').next().unwrap_or(""),
-        None => authority.split(':').next().unwrap_or(""),
+pub(crate) fn release_page_matches_version(release_page: &str, version: &str) -> bool {
+    let Some((_, tag)) = release_download_base_and_tag(release_page) else {
+        return false;
     };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
+    tag.strip_prefix('v').unwrap_or(&tag) == version
+}
+
+fn release_download_base_and_tag(release_page: &str) -> Option<(String, String)> {
+    let uri: ureq::http::Uri = release_page.parse().ok()?;
+    if uri.query().is_some() {
+        return None;
+    }
+    let authority = uri.authority()?;
+    if authority.as_str().contains('@') {
+        return None;
+    }
+    let raw_host = uri.host()?;
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    let official = uri.scheme_str() == Some("https")
+        && host.eq_ignore_ascii_case("github.com")
+        && authority.as_str().eq_ignore_ascii_case("github.com");
+    let loopback = cfg!(debug_assertions)
+        && uri.scheme_str() == Some("http")
+        && matches!(host.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1");
+    let (base, tag_prefix) = if official {
+        ("https://github.com/terry2010/retrovid", "/terry2010/retrovid/releases/tag/")
+    } else if loopback {
+        ("", "/releases/tag/")
+    } else {
+        return None;
+    };
+    let tag = uri.path().strip_prefix(tag_prefix)?;
+    if tag.is_empty()
+        || !tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        return None;
+    }
+    let base = if loopback {
+        format!("http://{}", authority.as_str())
+    } else {
+        base.to_owned()
+    };
+    Some((base, tag.to_owned()))
 }
 
 /// 当前 exe→.app bundle 根：`X.app/Contents/MacOS/bin` 上溯三级。
@@ -321,8 +364,7 @@ fn run_inner(
     // —— staging：Caches/retrovid-update/<latest>/——每次开工全清重来，
     // 半成品无续传价值（hash 核验不过关的残bytes是垃圾不是资产）
     let staging = staging_dir(&info.latest);
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    prepare_staging_dir(&staging)?;
     let dmg_path = staging.join(&asset_name);
     let mut guard = StagingGuard { dir: staging.clone(), mount: None, armed: true };
 
@@ -423,8 +465,7 @@ fn run_inner(
     // rename 交换无跨卷 EXDEV 面（便携软件装 D:/U 盘是现实场景）；
     // 版本号入名防并行互踩，开工全清自愈崩溃残留 ———
     let staging = staging_dir_next_to(&target, &info.latest);
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    prepare_staging_dir(&staging)?;
     let zip_path = staging.join(&asset_name);
     let guard = StagingGuard { dir: staging.clone(), mount: None, armed: true };
 
@@ -484,10 +525,17 @@ pub fn staging_dir_next_to(target_dir: &Path, latest: &str) -> PathBuf {
 /// （GUI 进程无控制台，替换阶段唯一可观测通道；app 侧 crash.log 同哲学）
 #[cfg(target_os = "windows")]
 pub fn update_log_path() -> PathBuf {
-    update_log_path_from(
+    let path = update_log_path_from(
         std::env::var_os("RETROVID_UPDATE_LOG").as_deref(),
         std::env::var_os("LOCALAPPDATA").as_deref(),
-    )
+    );
+    if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join(path)
+    }
 }
 
 /// 路径决策纯函数核——env 读取与判定分离（find_executable_in_path 同款
@@ -510,6 +558,14 @@ fn update_log_path_from(env_override: Option<&std::ffi::OsStr>, localappdata: Op
 fn extract_zip_payload(zip_path: &Path, dest: &Path) -> Result<(), SelfUpdateError> {
     let file = std::fs::File::open(zip_path).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(SelfUpdateError::ExtractFailed(format!(
+            "zip contains more than {MAX_ZIP_ENTRIES} entries"
+        )));
+    }
+    // 仅允许解压到全新目录，避免失败清理/重复调用后把旧文件混入新 payload。
+    std::fs::create_dir(dest).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+    let mut expanded = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
         let Some(rel) = entry.enclosed_name() else { continue }; // 穿越项跳过不拒整包
@@ -521,11 +577,24 @@ fn extract_zip_payload(zip_path: &Path, dest: &Path) -> Result<(), SelfUpdateErr
         if !entry.is_file() {
             continue; // symlink 等非常规项——发布契约外，跳过
         }
+        let declared_size = entry.size();
+        let next_expanded = checked_limited_sum(expanded, declared_size, MAX_UPDATE_BYTES)
+            .ok_or_else(|| SelfUpdateError::ExtractFailed(format!(
+                "expanded payload exceeds {MAX_UPDATE_BYTES} byte limit"
+            )))?;
         if let Some(parent) = out.parent() {
             std::fs::create_dir_all(parent).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
         }
         let mut w = std::fs::File::create(&out).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
-        std::io::copy(&mut entry, &mut w).map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+        let mut bounded_entry = entry.take(declared_size.saturating_add(1));
+        let copied = std::io::copy(&mut bounded_entry, &mut w)
+            .map_err(|e| SelfUpdateError::ExtractFailed(e.to_string()))?;
+        if copied != declared_size {
+            return Err(SelfUpdateError::ExtractFailed(format!(
+                "zip entry size mismatch: declared={declared_size} extracted={copied}"
+            )));
+        }
+        expanded = next_expanded;
     }
     Ok(())
 }
@@ -599,6 +668,11 @@ fn download_streaming(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
+    if total > MAX_UPDATE_BYTES {
+        return Err(SelfUpdateError::Download(format!(
+            "update asset exceeds {MAX_UPDATE_BYTES} byte limit"
+        )));
+    }
     let mut file = std::fs::File::create(dest).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
     let mut reader = resp.body_mut().as_reader();
     let mut buf = [0u8; CHUNK];
@@ -612,8 +686,12 @@ fn download_streaming(
         if n == 0 {
             break;
         }
+        let next = checked_limited_sum(downloaded, n as u64, MAX_UPDATE_BYTES)
+            .ok_or_else(|| SelfUpdateError::Download(format!(
+                "update asset exceeds {MAX_UPDATE_BYTES} byte limit"
+            )))?;
         file.write_all(&buf[..n]).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
-        downloaded += n as u64;
+        downloaded = next;
         if last_report == u64::MAX || downloaded - last_report >= PROGRESS_STRIDE {
             last_report = downloaded;
             let _ = tx.send(SelfUpdateEvent::Progress { downloaded, total });
@@ -624,9 +702,28 @@ fn download_streaming(
     Ok(())
 }
 
+fn checked_limited_sum(total: u64, added: u64, limit: u64) -> Option<u64> {
+    total.checked_add(added).filter(|sum| *sum <= limit)
+}
+
 /// 升级暂存根——~/Library/Caches/retrovid-update（Caches 语义：系统可回收，重启幸存）
 pub fn staging_dir(latest: &str) -> PathBuf {
     caches_root().join("retrovid-update").join(latest)
+}
+
+/// 创建干净 staging：只有 NotFound 可忽略；其他清理错误必须 fail closed。
+fn prepare_staging_dir(staging: &Path) -> Result<(), SelfUpdateError> {
+    match std::fs::remove_dir_all(staging) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(SelfUpdateError::Download(format!(
+                "cannot clear stale update staging {}: {e}",
+                staging.display()
+            )));
+        }
+    }
+    std::fs::create_dir_all(staging).map_err(|e| SelfUpdateError::Download(e.to_string()))
 }
 
 fn caches_root() -> PathBuf {
@@ -651,6 +748,9 @@ pub fn spawn_installer(program: &Path, args: &[std::ffi::OsString]) -> std::io::
     {
         use crate::procx::HideConsole;
         let mut cmd = std::process::Command::new(program);
+        if args.first().and_then(|a| a.to_str()) == Some("--apply-update") {
+            cmd.current_dir(updater_working_dir(args)?);
+        }
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -668,6 +768,40 @@ pub fn spawn_installer(program: &Path, args: &[std::ffi::OsString]) -> std::io::
             .stderr(Stdio::null());
         cmd.spawn().map(|_| ())
     }
+}
+
+/// Updater 的工作目录必须在安装目录和 staging 之外。
+/// Windows 不允许重命名某进程当前工作目录所在树；staging 与安装目录同级，
+/// 因而 staging 的父目录可安全地贯穿整个交换过程。
+#[cfg(any(windows, test))]
+fn updater_working_dir(args: &[std::ffi::OsString]) -> std::io::Result<PathBuf> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "missing or invalid --staging path for updater working directory",
+        )
+    };
+    let arg_path = |name: &str| {
+        args.windows(2)
+            .find(|pair| pair[0].to_str() == Some(name))
+            .map(|pair| PathBuf::from(&pair[1]))
+    };
+    let dst = arg_path("--dst").ok_or_else(invalid)?;
+    let dst_parent = dst.parent().filter(|p| p.is_absolute()).ok_or_else(invalid)?;
+    let staging = arg_path("--staging").ok_or_else(invalid)?;
+    let staging_parent = staging
+        .parent()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(invalid)?;
+    if dst_parent != staging_parent {
+        return Err(invalid());
+    }
+    Ok(dst_parent.to_path_buf())
+}
+
+#[cfg(any(windows, test))]
+fn open_process_error_means_exited(error: u32) -> bool {
+    error == 87 // ERROR_INVALID_PARAMETER: PID 不存在
 }
 
 // ———————————————————— Windows apply-update updater ————————————————————
@@ -713,10 +847,318 @@ pub fn apply_update_main() -> i32 {
     }
 }
 
+#[cfg(any(windows, test))]
+fn validate_apply_paths(dst: &Path, payload: &Path, staging: &Path) -> Result<(), String> {
+    let is_clean_absolute = |p: &Path| {
+        p.is_absolute()
+            && !p.components().any(|c| matches!(c, std::path::Component::ParentDir))
+    };
+    if !is_clean_absolute(dst) || !is_clean_absolute(payload) || !is_clean_absolute(staging) {
+        return Err("dst, payload, and staging must be absolute paths without parent traversal".into());
+    }
+    if payload != staging.join("payload") {
+        return Err("payload must be the staging/payload directory".into());
+    }
+    if dst.parent() != staging.parent() {
+        return Err("dst and staging must be sibling directories".into());
+    }
+    let staging_name = staging.file_name().and_then(|n| n.to_str())
+        .ok_or("staging name must be valid UTF-8")?;
+    let version = staging_name.strip_prefix(".retrovid-update-")
+        .ok_or("staging directory name must begin .retrovid-update-")?;
+    if version.is_empty()
+        || version.len() > 32
+        || !version.chars().next().is_some_and(|c| c.is_ascii_digit())
+        || !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+    {
+        return Err("staging directory contains an invalid update version".into());
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdatePhase {
+    Prepared,
+    Installed,
+    Healthy,
+    RollingBack,
+}
+
+#[cfg(any(windows, test))]
+struct UpdateTxnPaths {
+    backup: PathBuf,
+    failed: PathBuf,
+    journal: PathBuf,
+    health: PathBuf,
+    stable: PathBuf,
+}
+
+fn path_with_suffix(path: &Path, suffix: &str) -> Result<PathBuf, String> {
+    let parent = path.parent().ok_or("install path has no parent directory")?;
+    let name = path.file_name().ok_or("install path has no file name")?;
+    let mut name = name.to_os_string();
+    name.push(suffix);
+    Ok(parent.join(name))
+}
+
+#[cfg(any(windows, test))]
+fn update_txn_paths(dst: &Path) -> Result<UpdateTxnPaths, String> {
+    Ok(UpdateTxnPaths {
+        backup: path_with_suffix(dst, ".upd-old")?,
+        failed: path_with_suffix(dst, ".upd-failed")?,
+        journal: path_with_suffix(dst, ".upd-state")?,
+        health: path_with_suffix(dst, ".upd-health")?,
+        stable: path_with_suffix(dst, ".upd-stable")?,
+    })
+}
+
+#[cfg(any(windows, test))]
+fn update_token() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:08x}-{nanos:032x}", std::process::id())
+}
+
+#[cfg(any(windows, test))]
+fn write_journal_line(path: &Path, line: &str, create: bool) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).append(!create);
+    if create {
+        options.create_new(true);
+    }
+    let mut file = options.open(path).map_err(|e| format!("open update journal failed: {e}"))?;
+    writeln!(file, "{line}").map_err(|e| format!("write update journal failed: {e}"))?;
+    file.sync_all().map_err(|e| format!("flush update journal failed: {e}"))
+}
+
+#[cfg(any(windows, test))]
+fn begin_update_journal(dst: &Path) -> Result<(UpdateTxnPaths, String), String> {
+    let paths = update_txn_paths(dst)?;
+    if paths.backup.exists() || paths.failed.exists()
+        || paths.journal.exists() || paths.health.exists() || paths.stable.exists()
+    {
+        return Err("unrecovered update transaction files remain".into());
+    }
+    let token = update_token();
+    if let Err(e) = write_journal_line(&paths.journal, &format!("prepared {token}"), true) {
+        let _ = std::fs::remove_file(&paths.journal);
+        return Err(e);
+    }
+    Ok((paths, token))
+}
+
+#[cfg(any(windows, test))]
+fn journal_phase_name(phase: UpdatePhase) -> &'static str {
+    match phase {
+        UpdatePhase::Prepared => "prepared",
+        UpdatePhase::Installed => "installed",
+        UpdatePhase::Healthy => "healthy",
+        UpdatePhase::RollingBack => "rolling-back",
+    }
+}
+
+#[cfg(any(windows, test))]
+fn append_update_phase(
+    paths: &UpdateTxnPaths,
+    previous: UpdatePhase,
+    phase: UpdatePhase,
+    token: &str,
+) -> Result<(), String> {
+    let next = matches!(
+        (previous, phase),
+        (UpdatePhase::Prepared, UpdatePhase::Installed)
+            | (UpdatePhase::Installed, UpdatePhase::Healthy)
+            | (UpdatePhase::Prepared, UpdatePhase::RollingBack)
+            | (UpdatePhase::Installed, UpdatePhase::RollingBack)
+    );
+    if !next {
+        return Err("invalid update journal phase transition".into());
+    }
+    write_journal_line(
+        &paths.journal,
+        &format!("{} {token}", journal_phase_name(phase)),
+        false,
+    )
+}
+
+#[cfg(any(windows, test))]
+fn read_update_journal(path: &Path) -> Result<(UpdatePhase, String), String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("open update journal failed: {e}"))?;
+    let mut content = String::new();
+    std::io::Read::take(&mut file, (MAX_UPDATE_JOURNAL_BYTES + 1) as u64)
+        .read_to_string(&mut content)
+        .map_err(|e| format!("read update journal failed: {e}"))?;
+    if content.len() > MAX_UPDATE_JOURNAL_BYTES {
+        return Err("update journal exceeds size limit".into());
+    }
+    let complete_end = content.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let mut state: Option<(UpdatePhase, String)> = None;
+    for line in content[..complete_end].lines() {
+        let (name, token) = line.split_once(' ')
+            .ok_or_else(|| "malformed update journal record".to_string())?;
+        if token.is_empty() || token.len() > 64
+            || !token.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        {
+            return Err("invalid update journal token".into());
+        }
+        let phase = match name {
+            "prepared" => UpdatePhase::Prepared,
+            "installed" => UpdatePhase::Installed,
+            "healthy" => UpdatePhase::Healthy,
+            "rolling-back" => UpdatePhase::RollingBack,
+            _ => return Err("unknown update journal phase".into()),
+        };
+        if let Some((previous, previous_token)) = &state {
+            if previous_token != token {
+                return Err("update journal token changed".into());
+            }
+            let valid = matches!(
+                (*previous, phase),
+                (UpdatePhase::Prepared, UpdatePhase::Installed)
+                    | (UpdatePhase::Installed, UpdatePhase::Healthy)
+                    | (UpdatePhase::Prepared, UpdatePhase::RollingBack)
+                    | (UpdatePhase::Installed, UpdatePhase::RollingBack)
+            );
+            if !valid {
+                return Err("invalid update journal phase sequence".into());
+            }
+        } else if phase != UpdatePhase::Prepared {
+            return Err("update journal does not begin in prepared phase".into());
+        }
+        state = Some((phase, token.to_owned()));
+    }
+    state.ok_or_else(|| "update journal has no complete record".into())
+}
+
+#[cfg(any(windows, test))]
+fn remove_file_if_exists(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove {} failed: {e}", path.display())),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn read_update_marker(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut marker = String::new();
+    std::io::Read::take(&mut file, (MAX_UPDATE_MARKER_BYTES + 1) as u64)
+        .read_to_string(&mut marker)?;
+    if marker.len() > MAX_UPDATE_MARKER_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "update marker exceeds size limit",
+        ));
+    }
+    Ok(marker)
+}
+
+#[cfg(any(windows, test))]
+fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove {} failed: {e}", path.display())),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn recover_update_transaction(dst: &Path) -> Result<bool, String> {
+    let paths = update_txn_paths(dst)?;
+    if !paths.journal.exists() {
+        if paths.failed.exists() {
+            return Err("orphaned failed-install directory requires manual recovery".into());
+        }
+        match (dst.exists(), paths.backup.exists()) {
+            (false, true) => {
+                move_dir_retry(&paths.backup, dst)
+                    .map_err(|e| format!("restore legacy install backup failed: {e}"))?;
+            }
+            (true, true) => remove_dir_if_exists(&paths.backup)?,
+            (false, false) => return Err("install and recovery backup are both missing".into()),
+            (true, false) => {}
+        }
+        remove_file_if_exists(&paths.health)?;
+        remove_file_if_exists(&paths.stable)?;
+        return Ok(false);
+    }
+
+    let (phase, token) = read_update_journal(&paths.journal)?;
+    match read_update_marker(&paths.health) {
+        Ok(found) if found == token => {}
+        Ok(_) => return Err("update health marker token mismatch".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("read update health marker failed: {e}")),
+    };
+    let stable = match read_update_marker(&paths.stable) {
+        Ok(found) if found == token => true,
+        Ok(_) => return Err("stable health marker token mismatch".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("read stable health marker failed: {e}")),
+    };
+    let committed = phase == UpdatePhase::Healthy
+        || (phase != UpdatePhase::RollingBack && stable);
+    if committed {
+        if !dst.exists() {
+            return Err("healthy update has no installed destination".into());
+        }
+        remove_dir_if_exists(&paths.backup)?;
+        remove_dir_if_exists(&paths.failed)?;
+    } else {
+        if phase == UpdatePhase::Prepared && !paths.backup.exists()
+            && !paths.failed.exists() && dst.exists()
+        {
+            remove_file_if_exists(&paths.health)?;
+            remove_file_if_exists(&paths.stable)?;
+            remove_file_if_exists(&paths.journal)?;
+            return Ok(true);
+        }
+        if phase != UpdatePhase::RollingBack {
+            append_update_phase(&paths, phase, UpdatePhase::RollingBack, &token)?;
+        }
+        let has_dst = dst.exists();
+        let has_backup = paths.backup.exists();
+        let has_failed = paths.failed.exists();
+        match (has_dst, has_backup, has_failed) {
+            (true, true, false) => {
+                std::fs::rename(dst, &paths.failed)
+                    .map_err(|e| format!("isolate unverified install failed: {e}"))?;
+                move_dir_retry(&paths.backup, dst)
+                    .map_err(|e| format!("restore old install failed: {e}"))?;
+                remove_dir_if_exists(&paths.failed)?;
+            }
+            (false, true, true) => {
+                move_dir_retry(&paths.backup, dst)
+                    .map_err(|e| format!("finish restoring old install failed: {e}"))?;
+                remove_dir_if_exists(&paths.failed)?;
+            }
+            (true, false, true) => remove_dir_if_exists(&paths.failed)?,
+            (false, true, false) => {
+                move_dir_retry(&paths.backup, dst)
+                    .map_err(|e| format!("restore old install failed: {e}"))?;
+            }
+            (true, false, false) if phase == UpdatePhase::RollingBack => {}
+            _ => return Err("ambiguous interrupted update state; preserving all files".into()),
+        }
+    }
+    remove_file_if_exists(&paths.health)?;
+    remove_file_if_exists(&paths.stable)?;
+    remove_file_if_exists(&paths.journal)?;
+    Ok(true)
+}
+
 /// 解析 `--apply-update --pid N --dst P --payload P --staging P [--log P]`。
 /// flag 为 ASCII 字面量比较；值保留 OsString（路径可非 UTF-8）
 #[cfg(target_os = "windows")]
 pub fn parse_apply_args(args: &[std::ffi::OsString]) -> Result<ApplyUpdatePlan, String> {
+    if args.first().and_then(|a| a.to_str()) != Some("--apply-update") {
+        return Err("--apply-update must be the first argument".into());
+    }
     let mut pid = None;
     let mut dst = None;
     let mut payload = None;
@@ -725,42 +1167,77 @@ pub fn parse_apply_args(args: &[std::ffi::OsString]) -> Result<ApplyUpdatePlan, 
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].to_str().ok_or_else(|| format!("non-utf8 flag at arg {i}"))?;
-        if flag == "--apply-update" {
+        if flag == "--apply-update" && i == 0 {
             i += 1;
             continue;
         }
         let val = args.get(i + 1).ok_or_else(|| format!("missing value for {flag}"))?;
         match flag {
             "--pid" => {
+                if pid.is_some() {
+                    return Err("duplicate --pid".into());
+                }
                 pid = Some(val.to_str().and_then(|s| s.parse::<u32>().ok())
                     .ok_or_else(|| "--pid not a u32".to_string())?);
             }
-            "--dst" => dst = Some(PathBuf::from(val)),
-            "--payload" => payload = Some(PathBuf::from(val)),
-            "--staging" => staging = Some(PathBuf::from(val)),
-            "--log" => log = Some(PathBuf::from(val)),
+            "--dst" => {
+                if dst.replace(PathBuf::from(val)).is_some() {
+                    return Err("duplicate --dst".into());
+                }
+            }
+            "--payload" => {
+                if payload.replace(PathBuf::from(val)).is_some() {
+                    return Err("duplicate --payload".into());
+                }
+            }
+            "--staging" => {
+                if staging.replace(PathBuf::from(val)).is_some() {
+                    return Err("duplicate --staging".into());
+                }
+            }
+            "--log" => {
+                if log.replace(PathBuf::from(val)).is_some() {
+                    return Err("duplicate --log".into());
+                }
+            }
             other => return Err(format!("unknown arg {other}")),
         }
         i += 2;
     }
-    Ok(ApplyUpdatePlan {
+    let plan = ApplyUpdatePlan {
         pid: pid.ok_or("--pid required")?,
         dst: dst.ok_or("--dst required")?,
         payload: payload.ok_or("--payload required")?,
         staging: staging.ok_or("--staging required")?,
         log: log.unwrap_or_else(update_log_path),
-    })
+    };
+    if plan.pid == 0 {
+        return Err("--pid must be nonzero".into());
+    }
+    if !plan.log.is_absolute() {
+        return Err("--log must be an absolute path".into());
+    }
+    validate_apply_paths(&plan.dst, &plan.payload, &plan.staging)?;
+    Ok(plan)
 }
 
-/// updater 核心流程——等宿主退出→目录交换→拉起新版→清场。
-/// 任何一步失败都不影响旧版完整性（交换前失败=未动；交换失败=已回滚），
-/// 仅 staging/backup 残留垃圾（下次升级开工自清）。
+/// updater 核心流程——等宿主退出→recover/记录事务→目录交换→首帧健康确认→提交。
+/// 失败先终止未验证新版，再按 journal 回滚；只有确认新版 UI 已运行才清旧版备份。
 /// windows-only（2026-12-16 审计修复——曾漏门控：绑定 wait_pid_exit/ulog/
 /// launch_new_instance 全 win-only 依赖，mac/linux 编译断裂 13 错）。
 /// 每步失败落步骤级日志——本日志是无控制台 updater 的唯一诊断通道，
 /// 裸 `?` 上抛会让日志停在步骤名后无错误原文（审计补记）
 #[cfg(target_os = "windows")]
 pub fn run_apply_update(plan: &ApplyUpdatePlan) -> Result<(), String> {
+    if plan.pid == 0 {
+        return Err("host pid 0 is invalid".into());
+    }
+    if !plan.log.is_absolute() {
+        return Err("update log path must be absolute".into());
+    }
+    validate_apply_paths(&plan.dst, &plan.payload, &plan.staging)?;
+    verify_payload(&plan.payload)
+        .map_err(|e| format!("update payload is invalid: {e:?}"))?;
     ulog(&plan.log, "apply-update start");
     ulog(&plan.log, &format!("waiting for host pid {} to exit", plan.pid));
     // 超时 10min 兜底——宿主卡死不阻塞升级判定太久；超时=放弃（交换未开始）
@@ -768,23 +1245,102 @@ pub fn run_apply_update(plan: &ApplyUpdatePlan) -> Result<(), String> {
         ulog(&plan.log, &format!("wait host exit failed: {e}"));
         return Err(e);
     }
+    match recover_update_transaction(&plan.dst) {
+        Ok(true) => ulog(&plan.log, "recovered previous install transaction"),
+        Ok(false) => {}
+        Err(e) => {
+            ulog(&plan.log, &format!("previous install recovery failed: {e}"));
+            return Err(e);
+        }
+    }
+    let (txn, token) = begin_update_journal(&plan.dst)?;
     ulog(&plan.log, "host exited — exchanging install dir");
-    let backup = match swap_install_dirs(&plan.dst, &plan.payload) {
+    let _backup = match swap_install_dirs(&plan.dst, &plan.payload) {
         Ok(b) => b,
         Err(e) => {
             ulog(&plan.log, &format!("exchanging install dir failed: {e}"));
+            if let Err(recovery) = recover_update_transaction(&plan.dst) {
+                return Err(format!("{e}; transaction recovery failed: {recovery}"));
+            }
             return Err(e);
         }
     };
-    ulog(&plan.log, &format!("swap done — launching {}", plan.dst.join(UPDATE_EXE_NAME).display()));
-    // 拉起新版——失败非致命：新版已在位，用户可手动启动（日志留证）
-    match launch_new_instance(&plan.dst) {
-        Ok(()) => ulog(&plan.log, "new instance launched"),
-        Err(e) => ulog(&plan.log, &format!("launch failed (non-fatal): {e}")),
+    if let Err(e) = append_update_phase(&txn, UpdatePhase::Prepared, UpdatePhase::Installed, &token) {
+        let recovery = recover_update_transaction(&plan.dst);
+        return Err(match recovery {
+            Ok(_) => format!("journal update failed; prior install restored: {e}"),
+            Err(re) => format!("journal update failed: {e}; recovery failed: {re}"),
+        });
     }
-    // 清场——旧版 backup + staging（zip 残余）：重试容忍 AV/索引器瞬锁，
-    // 失败仅留垃圾目录不致命
-    cleanup_dir_retry(&backup, &plan.log);
+    ulog(&plan.log, &format!("swap done — launching {}", plan.dst.join(UPDATE_EXE_NAME).display()));
+    let health_path = txn.health.clone();
+    let stable_path = txn.stable.clone();
+    let mut child = match launch_new_instance(&plan.dst, &health_path, &stable_path, &token) {
+        Ok(child) => child,
+        Err(e) => {
+            ulog(&plan.log, &format!("launch failed: {e}"));
+            let recovery = recover_update_transaction(&plan.dst);
+            return Err(match recovery {
+                Ok(_) => {
+                    ulog(&plan.log, "old install restored after launch failure");
+                    format!("new version launch failed; old version restored: {e}")
+                }
+                Err(re) => format!("new version launch failed: {e}; recovery failed: {re}"),
+            });
+        }
+    };
+    ulog(&plan.log, &format!("new instance spawned pid={}", child.id()));
+    let health = if cfg!(test) {
+        ulog(&plan.log, "unit-test mode: GUI health handshake bypassed");
+        Ok(())
+    } else {
+        wait_for_update_health(
+            &mut child,
+            &health_path,
+            &stable_path,
+            &token,
+            std::time::Duration::from_secs(30),
+        )
+    };
+    if let Err(e) = health {
+        ulog(&plan.log, &format!("new instance health check failed: {e}"));
+        if let Err(stop_error) = stop_child(&mut child) {
+            return Err(format!(
+                "new instance health check failed: {e}; cannot stop unverified process: {stop_error}; preserving backup"
+            ));
+        }
+        if let Err(journal_error) = append_update_phase(
+            &txn,
+            UpdatePhase::Installed,
+            UpdatePhase::RollingBack,
+            &token,
+        ) {
+            return Err(format!(
+                "new instance health check failed: {e}; cannot persist rollback intent: {journal_error}; preserving backup"
+            ));
+        }
+        let recovery = recover_update_transaction(&plan.dst);
+        cleanup_dir_retry(&plan.staging, &plan.log);
+        return Err(match recovery {
+            Ok(_) => {
+                ulog(&plan.log, "old install restored after health-check failure");
+                format!("new instance did not become healthy; old version restored: {e}")
+            }
+            Err(re) => format!("new instance health check failed: {e}; recovery failed: {re}"),
+        });
+    }
+    if cfg!(test) {
+        ulog(&plan.log, "new instance process created");
+    } else {
+    ulog(&plan.log, "new instance reached first UI frame and remained alive");
+    }
+    if let Err(e) = append_update_phase(&txn, UpdatePhase::Installed, UpdatePhase::Healthy, &token) {
+        ulog(&plan.log, &format!("could not persist healthy phase: {e}"));
+    }
+    recover_update_transaction(&plan.dst)
+        .map_err(|e| format!("new version is healthy but transaction cleanup failed: {e}"))?;
+    ulog(&plan.log, "new instance launched and verified healthy");
+    // 清理下载压缩包；旧版备份由事务提交阶段在健康确认后清理。
     cleanup_dir_retry(&plan.staging, &plan.log);
     ulog(&plan.log, "apply-update done");
     Ok(())
@@ -795,12 +1351,16 @@ pub fn run_apply_update(plan: &ApplyUpdatePlan) -> Result<(), String> {
 /// 成功返回 backup 路径（旧版残骸，调用方负责清理）。
 /// staging 与 dst 同级设计保证同卷——rename 直达无 EXDEV 面
 pub fn swap_install_dirs(dst: &Path, payload: &Path) -> Result<PathBuf, String> {
-    let parent = dst.parent().ok_or("dst has no parent dir")?;
-    let name = dst.file_name().and_then(|n| n.to_str()).ok_or("dst dir name not utf-8")?;
-    let backup = parent.join(format!("{name}.upd-old"));
-    // 上次失败残留的 backup 先清——rename 到已存在目录必败
+    let backup = path_with_suffix(dst, ".upd-old")?;
+    // 上次若在 dst→backup 后崩溃，backup 是唯一旧版。先恢复它，绝不先删。
+    if !dst.exists() && backup.exists() {
+        move_dir_retry(&backup, dst)
+            .map_err(|e| format!("restore interrupted install backup failed: {e}"))?;
+    }
+    // dst 与 backup 同时存在时无法仅凭目录名判定哪份可信；必须由事务日志恢复，
+    // 此处绝不删除任一份。
     if backup.exists() {
-        let _ = std::fs::remove_dir_all(&backup);
+        return Err("install backup already exists; recover transaction before swapping".into());
     }
     move_dir_retry(dst, &backup).map_err(|e| format!("move install dir aside failed: {e}"))?;
     match move_dir_retry(payload, dst) {
@@ -836,17 +1396,91 @@ fn move_dir_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// 拉起新版实例——detached spawn（updater 随即退出，Windows 无父死子随语义，
 /// 新进程独立存活）。工作目录钉到安装目录（与手动双击等价的启动形态）
 #[cfg(target_os = "windows")]
-fn launch_new_instance(dst: &Path) -> std::io::Result<()> {
+fn launch_new_instance(
+    dst: &Path,
+    health: &Path,
+    stable: &Path,
+    token: &str,
+) -> std::io::Result<std::process::Child> {
     use crate::procx::HideConsole;
     use std::process::Stdio;
     std::process::Command::new(dst.join(UPDATE_EXE_NAME))
         .current_dir(dst)
+        .env("RETROVID_UPDATE_HEALTH_FILE", health)
+        .env("RETROVID_UPDATE_STABLE_FILE", stable)
+        .env("RETROVID_UPDATE_HEALTH_TOKEN", token)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .hide_console()
         .spawn()
-        .map(|_| ())
+}
+
+#[cfg(any(windows, test))]
+fn wait_for_update_health(
+    child: &mut std::process::Child,
+    ready_marker: &Path,
+    stable_marker: &Path,
+    token: &str,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut ready_seen = false;
+    let mut stable_seen_at = None;
+    loop {
+        match read_update_marker(ready_marker) {
+            Ok(found) if found == token => ready_seen = true,
+            Ok(_) => return Err("health marker token mismatch".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("read ready marker failed: {e}")),
+        }
+        if ready_seen {
+            match read_update_marker(stable_marker) {
+                Ok(found) if found == token => {
+                    stable_seen_at.get_or_insert_with(std::time::Instant::now);
+                }
+                Ok(_) => return Err("stable health marker token mismatch".into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("read stable marker failed: {e}")),
+            }
+        }
+        if let Some(status) = child.try_wait().map_err(|e| format!("check new process failed: {e}"))? {
+            let reason = if stable_seen_at.is_some() {
+                "new process exited during post-health confirmation"
+            } else if ready_seen {
+                "new process exited before stable health signal"
+            } else {
+                "new process exited before health signal"
+            };
+            return Err(format!("{reason}: {status}"));
+        }
+        if stable_seen_at.is_some_and(|since: std::time::Instant| since.elapsed() >= UPDATE_HEALTH_CONFIRM_FOR) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            let reason = if stable_seen_at.is_some() {
+                "new process did not survive post-health confirmation"
+            } else if ready_seen {
+                "new process did not reach stable UI health"
+            } else {
+                "new process did not reach first UI frame"
+            };
+            return Err(format!("{reason} within {}s", timeout.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(any(windows, test))]
+fn stop_child(child: &mut std::process::Child) -> Result<(), String> {
+    match child.try_wait().map_err(|e| format!("check child before stop failed: {e}"))? {
+        Some(_) => Ok(()),
+        None => {
+            child.kill().map_err(|e| format!("terminate unverified child failed: {e}"))?;
+            child.wait().map_err(|e| format!("wait for terminated child failed: {e}"))?;
+            Ok(())
+        }
+    }
 }
 
 /// 等宿主进程退出——OpenProcess(SYNCHRONIZE|QUERY_LIMITED)+
@@ -860,10 +1494,20 @@ pub fn wait_pid_exit(pid: u32, timeout: std::time::Duration, log: &Path) -> Resu
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
+    if pid == 0 {
+        return Err("host pid 0 is invalid".to_string());
+    }
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
         if handle.is_null() {
-            return Ok(()); // 进程不存在=已退出
+            let error = windows_sys::Win32::Foundation::GetLastError();
+            // ERROR_INVALID_PARAMETER(87)=PID 不存在；访问拒绝等其它错误
+            // 不能证明宿主已退出，必须 fail closed，避免过早交换正在使用的目录。
+            return if open_process_error_means_exited(error) {
+                Ok(())
+            } else {
+                Err(format!("OpenProcess failed for host pid {pid} (Win32 error {error})"))
+            };
         }
         let deadline = std::time::Instant::now() + timeout;
         let mut last_check = std::time::Instant::now() - std::time::Duration::from_secs(10);
@@ -930,6 +1574,83 @@ fn cleanup_dir_retry(dir: &Path, log: &Path) {
     ulog(log, &format!("cleanup incomplete (possibly locked): {}", dir.display()));
 }
 
+#[cfg(any(windows, test))]
+fn write_update_marker(path: &Path, token: &str) -> std::io::Result<()> {
+    match read_update_marker(path) {
+        Ok(found) if found == token => return Ok(()),
+        Ok(_) => return Err(std::io::Error::other("marker already exists with a different token")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let temp = path_with_suffix(path, &format!(".tmp-{}", std::process::id()))
+        .map_err(std::io::Error::other)?;
+    let mut temp_created = false;
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        temp_created = true;
+        file.write_all(token.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() && temp_created {
+        let _ = std::fs::remove_file(temp);
+    }
+    match result {
+        Ok(()) => Ok(()),
+        Err(_e) if read_update_marker(path).is_ok_and(|found| found == token) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Called on GUI frames: publish readiness once and stable health after 2s of UI frames.
+#[cfg(target_os = "windows")]
+pub(crate) fn report_update_health() -> bool {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    static READY_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(install_dir) = exe.parent() else { return false };
+    let Ok(paths) = update_txn_paths(install_dir) else { return false };
+    if !paths.journal.exists() {
+        return false;
+    }
+    let Ok((phase, journal_token)) = read_update_journal(&paths.journal) else { return false };
+    if !matches!(phase, UpdatePhase::Prepared | UpdatePhase::Installed) {
+        return false;
+    }
+    let supplied_marker = std::env::var_os("RETROVID_UPDATE_HEALTH_FILE").map(PathBuf::from);
+    let supplied_stable = std::env::var_os("RETROVID_UPDATE_STABLE_FILE").map(PathBuf::from);
+    let supplied_token = std::env::var("RETROVID_UPDATE_HEALTH_TOKEN").ok();
+    let (ready, stable, token) = match (supplied_marker, supplied_stable, supplied_token) {
+        (Some(ready), Some(stable), Some(token)) => (ready, stable, token),
+        (None, None, None) => (paths.health, paths.stable, journal_token.clone()),
+        _ => return false,
+    };
+    if token.is_empty() || token.len() > 64 || token != journal_token {
+        return false;
+    }
+    if let Err(e) = write_update_marker(&ready, &token) {
+        if !WARNED.swap(true, Ordering::AcqRel) {
+            tracing::warn!("cannot report first-frame readiness: {e}");
+        }
+        return false;
+    }
+    if read_update_marker(&stable).is_ok_and(|found| found == token) {
+        return true;
+    }
+    let ready_at = READY_AT.get_or_init(std::time::Instant::now);
+    if ready_at.elapsed() < UPDATE_HEALTH_STABLE_FOR {
+        return true;
+    }
+    if let Err(e) = write_update_marker(&stable, &token) {
+        if !WARNED.swap(true, Ordering::AcqRel) {
+            tracing::warn!("cannot report stable update health: {e}");
+        }
+        return false;
+    }
+    true
+}
+
 /// updater 诊断日志追加——父目录自建；写失败静默（诊断通道自身不可失败，
 /// 同 write_crash 哲学）
 #[cfg(target_os = "windows")]
@@ -980,17 +1701,33 @@ mod tests {
             download_url("https://github.com/terry2010/retrovid/releases/tag/v1.0.3", "RetroVid-1.0.3-macos.dmg").as_deref(),
             Some("https://github.com/terry2010/retrovid/releases/download/v1.0.3/RetroVid-1.0.3-macos.dmg")
         );
-        assert!(download_url("http://github.com/x/releases/tag/v1", "a.dmg").is_none()); // 非 https 拒
-        assert!(download_url("https://github.com/x/releases/", "a.dmg").is_none());      // 无 /tag/ 拒
-        // 回环豁免——跨栈联调通道
-        assert!(download_url("http://127.0.0.1:8080/releases/tag/v9", "a.dmg").is_some());
-        assert!(download_url("http://localhost:8080/releases/tag/v9", "a.dmg").is_some());
-        assert!(download_url("http://[::1]:8080/releases/tag/v9", "a.dmg").is_some());
+        assert!(download_url("https://github.com/other/retrovid/releases/tag/v1", "a.dmg").is_none());
+        assert!(download_url("https://github.com/terry2010/retrovid-mirror/releases/tag/v1", "a.dmg").is_none());
+        assert!(download_url("https://github.com.evil.example/terry2010/retrovid/releases/tag/v1", "a.dmg").is_none());
+        assert!(download_url("https://user@github.com/terry2010/retrovid/releases/tag/v1", "a.dmg").is_none());
+        assert!(download_url("https://github.com/terry2010/retrovid/releases/tag/v1?next=evil", "a.dmg").is_none());
+        assert!(download_url("https://github.com/terry2010/retrovid/releases/tag/v1/extra", "a.dmg").is_none());
+        assert!(download_url("http://github.com/terry2010/retrovid/releases/tag/v1", "a.dmg").is_none());
+        assert!(download_url("https://github.com/x/releases/", "a.dmg").is_none()); // 无 /tag/ 拒
+        // 回环豁免仅为 debug 联调；release 必须拒绝来自 API 的本机明文下载源。
+        let loopback_allowed = cfg!(debug_assertions);
+        assert_eq!(
+            download_url("http://127.0.0.1:8080/releases/tag/v9", "a.dmg").is_some(),
+            loopback_allowed
+        );
+        assert_eq!(
+            download_url("http://localhost:8080/releases/tag/v9", "a.dmg").is_some(),
+            loopback_allowed
+        );
+        assert_eq!(
+            download_url("http://[::1]:8080/releases/tag/v9", "a.dmg").is_some(),
+            loopback_allowed
+        );
+        assert!(download_url("http://localhost:80@evil.example/releases/tag/v9", "a.dmg").is_none());
+        assert!(download_url("http://localhost.evil.example/releases/tag/v9", "a.dmg").is_none());
+        assert!(download_url("http://127.0.0.1.evil.example/releases/tag/v9", "a.dmg").is_none());
+        assert!(download_url("https://github.com/terry2010/retrovid/releases/tag/v1", "../evil.zip").is_none());
         assert!(download_url("http://evil.example.com/releases/tag/v9", "a.dmg").is_none());
-        // host 边界闭合回归——前缀匹配时代会被这些混过
-        assert!(download_url("http://localhost.evil.com/releases/tag/v9", "a.dmg").is_none());
-        assert!(download_url("http://127.0.0.1.evil.com/releases/tag/v9", "a.dmg").is_none());
-        assert!(download_url("http://localhostevil/releases/tag/v9", "a.dmg").is_none());
     }
 
     #[test]
@@ -1014,6 +1751,379 @@ mod tests {
     }
 
     #[test]
+    fn prepare_staging_dir_removes_old_contents() {
+        let root = std::env::temp_dir().join(format!("rv-prepare-staging-{}", std::process::id()));
+        let staging = root.join("stage");
+        let stale = staging.join("old-payload/leftover.dll");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        std::fs::write(&stale, b"stale").unwrap();
+        prepare_staging_dir(&staging).unwrap();
+        assert!(staging.is_dir());
+        assert!(!stale.exists(), "新 staging 不得保留旧内容");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prepare_staging_dir_fails_when_existing_path_cannot_be_cleared() {
+        let path = std::env::temp_dir().join(format!("rv-staging-file-{}", std::process::id()));
+        std::fs::write(&path, b"not a directory").unwrap();
+        assert!(matches!(
+            prepare_staging_dir(&path),
+            Err(SelfUpdateError::Download(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"not a directory");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bounded_size_accounting_rejects_limit_and_integer_overflow() {
+        assert_eq!(checked_limited_sum(10, 5, 15), Some(15));
+        assert_eq!(checked_limited_sum(10, 6, 15), None);
+        assert_eq!(checked_limited_sum(u64::MAX, 1, u64::MAX), None);
+    }
+
+    #[test]
+    fn apply_path_contract_requires_clean_siblings() {
+        let root = std::env::temp_dir().join("retrovid-apply-path-contract");
+        let dst = root.join("RetroVid");
+        let staging = root.join(".retrovid-update-1.0.3");
+        let payload = staging.join("payload");
+        assert!(validate_apply_paths(&dst, &payload, &staging).is_ok());
+        assert!(validate_apply_paths(Path::new("relative/RetroVid"), &payload, &staging).is_err());
+        assert!(validate_apply_paths(&root.join("other/RetroVid"), &payload, &staging).is_err());
+
+        let traversal = root.join(".retrovid-update-1.0.3/../outside");
+        assert!(validate_apply_paths(&dst, &traversal.join("payload"), &traversal).is_err());
+        let bad_version = root.join(".retrovid-update-rc1");
+        assert!(validate_apply_paths(&dst, &bad_version.join("payload"), &bad_version).is_err());
+    }
+
+    #[test]
+    fn update_journal_rolls_back_unhealthy_installed_tree() {
+        let root = uniq_dir_xplat("txn-rollback");
+        let dst = root.join("RetroVid");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"old").unwrap();
+        let (paths, token) = begin_update_journal(&dst).unwrap();
+        std::fs::rename(&dst, &paths.backup).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"new").unwrap();
+        append_update_phase(&paths, UpdatePhase::Prepared, UpdatePhase::Installed, &token).unwrap();
+
+        assert!(recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join("version")).unwrap(), b"old");
+        assert!(!paths.backup.exists());
+        assert!(!paths.failed.exists());
+        assert!(!paths.journal.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_journal_prepared_before_swap_keeps_original_install() {
+        let root = uniq_dir_xplat("txn-prepared");
+        let dst = root.join("RetroVid");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"old").unwrap();
+        let (paths, _) = begin_update_journal(&dst).unwrap();
+
+        assert!(recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join("version")).unwrap(), b"old");
+        assert!(!paths.backup.exists());
+        assert!(!paths.journal.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_journal_finishes_interrupted_rollback() {
+        let root = uniq_dir_xplat("txn-rollback-resume");
+        let dst = root.join("RetroVid");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"old").unwrap();
+        let (paths, token) = begin_update_journal(&dst).unwrap();
+        std::fs::rename(&dst, &paths.backup).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"new").unwrap();
+        append_update_phase(&paths, UpdatePhase::Prepared, UpdatePhase::Installed, &token).unwrap();
+        append_update_phase(&paths, UpdatePhase::Installed, UpdatePhase::RollingBack, &token).unwrap();
+        std::fs::rename(&dst, &paths.failed).unwrap();
+
+        assert!(recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join("version")).unwrap(), b"old");
+        assert!(!paths.failed.exists());
+        assert!(!paths.journal.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recover_without_journal_restores_missing_legacy_install() {
+        let root = uniq_dir_xplat("txn-legacy-missing");
+        let dst = root.join("RetroVid");
+        let backup = root.join("RetroVid.upd-old");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("version"), b"old").unwrap();
+
+        assert!(!recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join("version")).unwrap(), b"old");
+        assert!(!backup.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_journal_commits_only_with_stable_health_evidence() {
+        let root = uniq_dir_xplat("txn-healthy");
+        let dst = root.join("RetroVid");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"old").unwrap();
+        let (paths, token) = begin_update_journal(&dst).unwrap();
+        std::fs::rename(&dst, &paths.backup).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"new").unwrap();
+        append_update_phase(&paths, UpdatePhase::Prepared, UpdatePhase::Installed, &token).unwrap();
+        std::fs::write(&paths.health, &token).unwrap();
+        std::fs::write(&paths.stable, &token).unwrap();
+
+        assert!(recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join("version")).unwrap(), b"new");
+        assert!(!paths.backup.exists());
+        assert!(!paths.health.exists());
+        assert!(!paths.stable.exists());
+        assert!(!paths.journal.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ready_marker_alone_does_not_commit_update() {
+        let root = uniq_dir_xplat("txn-ready-only");
+        let dst = root.join("RetroVid");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"old").unwrap();
+        let (paths, token) = begin_update_journal(&dst).unwrap();
+        std::fs::rename(&dst, &paths.backup).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"new").unwrap();
+        append_update_phase(&paths, UpdatePhase::Prepared, UpdatePhase::Installed, &token).unwrap();
+        std::fs::write(&paths.health, &token).unwrap();
+
+        assert!(recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join("version")).unwrap(), b"old");
+        assert!(!paths.backup.exists());
+        assert!(!paths.journal.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_journal_healthy_phase_is_recoverable_without_marker() {
+        let root = uniq_dir_xplat("txn-healthy-phase");
+        let dst = root.join("RetroVid");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"old").unwrap();
+        let (paths, token) = begin_update_journal(&dst).unwrap();
+        std::fs::rename(&dst, &paths.backup).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"new").unwrap();
+        append_update_phase(&paths, UpdatePhase::Prepared, UpdatePhase::Installed, &token).unwrap();
+        append_update_phase(&paths, UpdatePhase::Installed, UpdatePhase::Healthy, &token).unwrap();
+
+        assert!(recover_update_transaction(&dst).unwrap());
+        assert_eq!(std::fs::read(dst.join("version")).unwrap(), b"new");
+        assert!(!paths.backup.exists());
+        assert!(!paths.journal.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_update_journal_preserves_both_install_trees() {
+        let root = uniq_dir_xplat("txn-corrupt");
+        let dst = root.join("RetroVid");
+        let backup = root.join("RetroVid.upd-old");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("version"), b"new").unwrap();
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("version"), b"old").unwrap();
+        std::fs::write(root.join("RetroVid.upd-state"), b"unparseable\n").unwrap();
+
+        assert!(recover_update_transaction(&dst).is_err());
+        assert_eq!(std::fs::read(dst.join("version")).unwrap(), b"new");
+        assert_eq!(std::fs::read(backup.join("version")).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_marker_is_idempotent_but_never_overwritten() {
+        let root = uniq_dir_xplat("txn-marker");
+        let marker = root.join("health");
+        write_update_marker(&marker, "token-a").unwrap();
+        write_update_marker(&marker, "token-a").unwrap();
+        assert!(write_update_marker(&marker, "token-b").is_err());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "token-a");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_transaction_metadata_reads_are_bounded() {
+        let root = uniq_dir_xplat("txn-bounds");
+        let journal = root.join("journal");
+        let marker = root.join("marker");
+        std::fs::write(&journal, vec![b'x'; MAX_UPDATE_JOURNAL_BYTES + 1]).unwrap();
+        std::fs::write(&marker, vec![b'x'; MAX_UPDATE_MARKER_BYTES + 1]).unwrap();
+        assert!(read_update_journal(&journal).unwrap_err().contains("size limit"));
+        assert_eq!(read_update_marker(&marker).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_health_wait_accepts_matching_marker_and_rejects_early_exit() {
+        let root = uniq_dir_xplat("health-wait");
+        let marker = root.join("health");
+        let stable_marker = root.join("stable-health");
+        let token = "abcd-1234";
+        assert_eq!(UPDATE_HEALTH_STABLE_FOR, std::time::Duration::from_secs(2));
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 5"])
+            .spawn()
+            .unwrap();
+        let writer_path = marker.clone();
+        let stable_path = stable_marker.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::write(writer_path, token).unwrap();
+            std::fs::write(stable_path, token).unwrap();
+        });
+        assert!(wait_for_update_health(
+            &mut child,
+            &marker,
+            &stable_marker,
+            token,
+            std::time::Duration::from_secs(4)
+        ).is_ok());
+        let _ = child.kill();
+        let _ = child.wait();
+        writer.join().unwrap();
+
+        let mut exited = std::process::Command::new("sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
+        let error = wait_for_update_health(
+            &mut exited,
+            &root.join("missing"),
+            &root.join("missing-stable"),
+            token,
+            std::time::Duration::from_secs(2),
+        ).unwrap_err();
+        assert!(error.contains("exited before health signal"), "{error}");
+
+        let late_marker = root.join("late-health");
+        let mut crashes = std::process::Command::new("sh")
+            .args(["-c", "sleep 0.3"])
+            .spawn()
+            .unwrap();
+        let writer_path = late_marker.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::write(writer_path, token).unwrap();
+        });
+        let error = wait_for_update_health(
+            &mut crashes,
+            &late_marker,
+            &root.join("late-stable"),
+            token,
+            std::time::Duration::from_secs(3),
+        ).unwrap_err();
+        assert!(error.contains("before stable health signal"), "{error}");
+        writer.join().unwrap();
+
+        let mut silent = std::process::Command::new("sh")
+            .args(["-c", "sleep 5"])
+            .spawn()
+            .unwrap();
+        let error = wait_for_update_health(
+            &mut silent,
+            &root.join("never-ready"),
+            &root.join("never-stable"),
+            token,
+            std::time::Duration::from_millis(250),
+        ).unwrap_err();
+        assert!(error.contains("did not reach first UI frame"), "{error}");
+        stop_child(&mut silent).unwrap();
+
+        let mut stalled = std::process::Command::new("sh")
+            .args(["-c", "sleep 5"])
+            .spawn()
+            .unwrap();
+        let ready = root.join("ready-only");
+        std::fs::write(&ready, token).unwrap();
+        let error = wait_for_update_health(
+            &mut stalled,
+            &ready,
+            &root.join("no-stable"),
+            token,
+            std::time::Duration::from_millis(250),
+        ).unwrap_err();
+        assert!(error.contains("did not reach stable UI health"), "{error}");
+        stop_child(&mut stalled).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_child_terminates_unhealthy_process() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 5"])
+            .spawn()
+            .unwrap();
+        stop_child(&mut child).unwrap();
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn updater_working_dir_is_staging_parent() {
+        #[cfg(windows)]
+        let (staging, expected) = (
+            r"C:\apps\.retrovid-update-1.0.2",
+            PathBuf::from(r"C:\apps"),
+        );
+        #[cfg(not(windows))]
+        let (staging, expected) = (
+            "/apps/.retrovid-update-1.0.2",
+            PathBuf::from("/apps"),
+        );
+        let args: Vec<std::ffi::OsString> = [
+            std::ffi::OsString::from("--apply-update"),
+            std::ffi::OsString::from("--dst"),
+            std::ffi::OsString::from(if cfg!(windows) {
+                r"C:\apps\RetroVid"
+            } else {
+                "/apps/RetroVid"
+            }),
+            std::ffi::OsString::from("--staging"),
+            std::ffi::OsString::from(staging),
+        ].into();
+        assert_eq!(updater_working_dir(&args).unwrap(), expected);
+        let mismatched: Vec<std::ffi::OsString> = [
+            std::ffi::OsString::from("--dst"),
+            std::ffi::OsString::from(if cfg!(windows) {
+                r"C:\other\RetroVid"
+            } else {
+                "/other/RetroVid"
+            }),
+            std::ffi::OsString::from("--staging"),
+            std::ffi::OsString::from(staging),
+        ].into();
+        assert!(updater_working_dir(&mismatched).is_err(),
+            "不同目录的 dst 与 staging 必须拒绝");
+    }
+
+    #[test]
+    fn open_process_failure_is_dead_only_for_invalid_pid() {
+        assert!(open_process_error_means_exited(87));
+        assert!(!open_process_error_means_exited(5), "ACCESS_DENIED 必须 fail closed");
+        assert!(!open_process_error_means_exited(6), "其他 Win32 错误不得当成进程已退出");
+    }
+
+    #[test]
     fn select_windows_asset_matches_naming_contract() {
         let a = vec![
             ("RetroVid-1.0.3-macos.dmg".to_string(), "m".to_string()),
@@ -1028,7 +2138,7 @@ mod tests {
     #[test]
     fn auto_upgrade_possible_gates() {
         let h = "a".repeat(64);
-        let url = Some("https://github.com/x/releases/tag/v9.9.9");
+        let url = Some("https://github.com/terry2010/retrovid/releases/tag/v9.9.9");
         let dmg = info_with(vec![("RetroVid-9.9.9-macos.dmg", &h)], url);
         let zip = info_with(vec![("RetroVid-9.9.9-windows-x64.zip", &h)], url);
         // 平台资产匹配：dmg 仅 macOS 真、zip 仅 Windows 真、linux 恒假
@@ -1132,6 +2242,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn swap_install_dirs_preserves_non_utf8_install_name() {
+        use std::os::unix::ffi::OsStringExt;
+        let root = uniq_dir_xplat("nonutf8");
+        let parent = root.join("install");
+        std::fs::create_dir_all(&parent).unwrap();
+        let name = std::ffi::OsString::from_vec(vec![b'R', 0xff]);
+        let dst = parent.join(&name);
+        let payload = root.join("payload");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("old"), b"old").unwrap();
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join("new"), b"new").unwrap();
+
+        let backup = swap_install_dirs(&dst, &payload).unwrap();
+        let mut backup_name = name;
+        backup_name.push(".upd-old");
+        assert_eq!(backup.file_name(), Some(backup_name.as_os_str()));
+        assert_eq!(std::fs::read(dst.join("new")).unwrap(), b"new");
+        assert!(backup.join("old").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn swap_install_dirs_rolls_back_when_payload_missing() {
         let root = uniq_dir_xplat("swaprb");
@@ -1148,11 +2282,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// 陈旧 .upd-old 残留（上次升级失败遗留）必须先清再换——
-    /// rename 到已存在目录必败，不清=升级必死（v1.0.12 审计补测，
-    /// 与上方 swap 用例同批跨平台迁移）
+    /// dst 与 backup 同在时，目录名不足以证明 backup 可删；低层 swap 必须拒绝。
     #[test]
-    fn swap_install_dirs_clears_stale_backup() {
+    fn swap_install_dirs_preserves_ambiguous_backup() {
         let root = uniq_dir_xplat("swap-stale");
         let dst = root.join("RetroVid-old");
         let payload = root.join("payload");
@@ -1165,11 +2297,51 @@ mod tests {
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join("junk.txt"), b"STALE").unwrap();
 
-        let backup = swap_install_dirs(&dst, &payload).unwrap();
+        let err = swap_install_dirs(&dst, &payload).unwrap_err();
+        assert!(err.contains("recover transaction"), "必须交由事务日志裁决: {err}");
+        assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"OLD");
+        assert_eq!(std::fs::read(stale.join("junk.txt")).unwrap(), b"STALE");
+        assert_eq!(std::fs::read(payload.join("retrovid.exe")).unwrap(), b"NEW");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn swap_install_dirs_recovers_backup_after_interrupted_exchange() {
+        let root = uniq_dir_xplat("swap-recover");
+        let dst = root.join("RetroVid");
+        let backup = root.join("RetroVid.upd-old");
+        let payload = root.join(".retrovid-update/payload");
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::write(backup.join("retrovid.exe"), b"OLD").unwrap();
+        std::fs::create_dir_all(payload.join("bin")).unwrap();
+        std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
+        std::fs::write(payload.join("bin/ffmpeg.exe"), b"new-ff").unwrap();
+
+        let returned_backup = swap_install_dirs(&dst, &payload).unwrap();
         assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"NEW");
-        assert_eq!(backup, stale, "backup 路径必须是标准 .upd-old 名");
-        assert!(!backup.join("junk.txt").exists(), "陈旧残留必须被清掉");
-        assert_eq!(std::fs::read(backup.join("retrovid.exe")).unwrap(), b"OLD");
+        assert_eq!(returned_backup, backup);
+        assert_eq!(std::fs::read(backup.join("retrovid.exe")).unwrap(), b"OLD",
+            "恢复出的旧安装在新版入位后仍保留为可清理 backup");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn swap_install_dirs_fails_closed_if_stale_backup_cannot_be_removed() {
+        let root = uniq_dir_xplat("swap-stale-file");
+        let dst = root.join("RetroVid");
+        let backup = root.join("RetroVid.upd-old");
+        let payload = root.join("payload");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("retrovid.exe"), b"OLD").unwrap();
+        std::fs::write(&backup, b"not a directory").unwrap();
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
+
+        let err = swap_install_dirs(&dst, &payload).unwrap_err();
+        assert!(err.contains("recover transaction"));
+        assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"OLD");
+        assert_eq!(std::fs::read(payload.join("retrovid.exe")).unwrap(), b"NEW");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"not a directory");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1249,6 +2421,24 @@ mod tests {
         }
 
         #[test]
+        fn extract_zip_payload_refuses_existing_destination() {
+            let root = uniq_dir("extract-existing");
+            let zip_path = root.join("p.zip");
+            make_zip(&zip_path, &[("retrovid.exe", b"NEW")]);
+            let dest = root.join("payload");
+            std::fs::create_dir_all(&dest).unwrap();
+            std::fs::write(dest.join("stale.dll"), b"STALE").unwrap();
+
+            assert!(matches!(
+                extract_zip_payload(&zip_path, &dest),
+                Err(SelfUpdateError::ExtractFailed(_))
+            ));
+            assert_eq!(std::fs::read(dest.join("stale.dll")).unwrap(), b"STALE",
+                "存在旧 destination 时必须拒绝解压，不得合并");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
         fn verify_payload_requires_exe_and_sidecars() {
             let root = uniq_dir("verify");
             let good = root.join("good");
@@ -1267,14 +2457,14 @@ mod tests {
         fn parse_apply_args_accepts_full_shape() {
             let args: Vec<std::ffi::OsString> = [
                 "--apply-update", "--pid", "1234", "--dst", r"C:\Tools\RetroVid",
-                "--payload", r"C:\Tools\.retrovid-update\payload",
-                "--staging", r"C:\Tools\.retrovid-update", "--log", r"C:\Temp\u.log",
+                "--payload", r"C:\Tools\.retrovid-update-1.0.3\payload",
+                "--staging", r"C:\Tools\.retrovid-update-1.0.3", "--log", r"C:\Temp\u.log",
             ].iter().map(std::ffi::OsString::from).collect();
             let p = parse_apply_args(&args).unwrap();
             assert_eq!(p.pid, 1234);
             assert_eq!(p.dst, PathBuf::from(r"C:\Tools\RetroVid"));
-            assert_eq!(p.payload, PathBuf::from(r"C:\Tools\.retrovid-update\payload"));
-            assert_eq!(p.staging, PathBuf::from(r"C:\Tools\.retrovid-update"));
+            assert_eq!(p.payload, PathBuf::from(r"C:\Tools\.retrovid-update-1.0.3\payload"));
+            assert_eq!(p.staging, PathBuf::from(r"C:\Tools\.retrovid-update-1.0.3"));
             assert_eq!(p.log, PathBuf::from(r"C:\Temp\u.log"));
         }
 
@@ -1289,6 +2479,25 @@ mod tests {
             let unknown: Vec<std::ffi::OsString> = ["--apply-update", "--bogus", "x", "--pid", "1",
                 "--dst", "d", "--payload", "p", "--staging", "s"].iter().map(std::ffi::OsString::from).collect();
             assert!(parse_apply_args(&unknown).is_err(), "未知 flag 必须拒");
+        }
+
+        #[test]
+        fn parse_apply_args_rejects_path_mismatches_and_duplicates() {
+            let mismatch: Vec<std::ffi::OsString> = [
+                "--apply-update", "--pid", "1",
+                "--dst", r"C:\Tools\RetroVid",
+                "--payload", r"C:\Other\.retrovid-update-1.0.3\payload",
+                "--staging", r"C:\Other\.retrovid-update-1.0.3",
+            ].iter().map(std::ffi::OsString::from).collect();
+            assert!(parse_apply_args(&mismatch).is_err(), "dst/staging 不同父目录必须拒绝");
+
+            let duplicate: Vec<std::ffi::OsString> = [
+                "--apply-update", "--pid", "1", "--pid", "2",
+                "--dst", r"C:\Tools\RetroVid",
+                "--payload", r"C:\Tools\.retrovid-update-1.0.3\payload",
+                "--staging", r"C:\Tools\.retrovid-update-1.0.3",
+            ].iter().map(std::ffi::OsString::from).collect();
+            assert!(parse_apply_args(&duplicate).is_err(), "重复 flag 必须拒绝");
         }
 
         #[test]
@@ -1317,6 +2526,15 @@ mod tests {
         }
 
         #[test]
+        fn wait_pid_exit_rejects_zero_pid() {
+            let root = uniq_dir("waitpid-zero");
+            let err = wait_pid_exit(0, std::time::Duration::from_secs(1), &root.join("u.log"))
+                .unwrap_err();
+            assert!(err.contains("pid 0"));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
         fn wait_pid_exit_times_out_for_live_pid() {
             // 活 pid+短超时——必须 Err 而非挂死（防 updater 变永久僵尸）。
             // 镜像名复核要求宿主名=retrovid.exe——复制 cmd.exe 改名伪装
@@ -1339,13 +2557,12 @@ mod tests {
         }
 
         #[test]
-        fn run_apply_update_full_swap_with_dummy_exe() {
-            // 全链 updater 核心：假宿主 pid（瞬死）+真假安装目录+payload
-            // launch 步会因 dummy exe 不可执行而非致命失败——交换/清理仍应完成
+        fn run_apply_update_full_swap_with_valid_exe() {
+            // 全链 updater 核心：假宿主 pid（瞬死）+安装目录+有效 PE payload
             let root = uniq_dir("apply");
             let parent = root.join("inst");
             let dst = parent.join("RetroVid-9.9.9-windows-x64");
-            let staging = parent.join(".retrovid-update");
+            let staging = parent.join(".retrovid-update-9.9.9");
             let payload = staging.join("payload");
             // 旧版
             std::fs::create_dir_all(dst.join("bin")).unwrap();
@@ -1354,8 +2571,11 @@ mod tests {
             // staging+payload 新版
             std::fs::create_dir_all(payload.join("bin")).unwrap();
             std::fs::write(staging.join("RetroVid-9.9.9-windows-x64.zip"), b"ZIP").unwrap();
-            std::fs::write(payload.join("retrovid.exe"), b"NEW-EXE").unwrap();
+            let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            let donor = Path::new(&sysroot).join("System32").join("whoami.exe");
+            std::fs::copy(&donor, payload.join("retrovid.exe")).unwrap();
             std::fs::write(payload.join("bin/ffmpeg.exe"), b"new-ff").unwrap();
+            std::fs::write(payload.join("bin/ffprobe.exe"), b"new-probe").unwrap();
             // 瞬死宿主 pid
             let mut host = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
             let pid = host.id();
@@ -1370,12 +2590,51 @@ mod tests {
             };
             run_apply_update(&plan).unwrap();
 
-            assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"NEW-EXE");
+            assert_eq!(
+                std::fs::read(dst.join("retrovid.exe")).unwrap(),
+                std::fs::read(&donor).unwrap()
+            );
             assert_eq!(std::fs::read(dst.join("bin/ffmpeg.exe")).unwrap(), b"new-ff");
             assert!(!staging.exists(), "staging 应被清理");
             assert!(!parent.join("RetroVid-9.9.9-windows-x64.upd-old").exists(), "backup 应被清理");
             let log = std::fs::read_to_string(root.join("apply.log")).unwrap();
             assert!(log.contains("apply-update done"), "日志应记录完成: {log}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+
+        #[test]
+        fn run_apply_update_restores_old_install_when_new_exe_cannot_launch() {
+            let root = uniq_dir("apply-launch-fail");
+            let dst = root.join("RetroVid-1.0.0-windows-x64");
+            let staging = root.join(".retrovid-update-2.0.0");
+            let payload = staging.join("payload");
+            std::fs::create_dir_all(dst.join("bin")).unwrap();
+            std::fs::write(dst.join("retrovid.exe"), b"old").unwrap();
+            std::fs::write(dst.join("bin/ffmpeg.exe"), b"old-ffmpeg").unwrap();
+            std::fs::write(dst.join("bin/ffprobe.exe"), b"old-ffprobe").unwrap();
+            std::fs::create_dir_all(payload.join("bin")).unwrap();
+            std::fs::write(payload.join("retrovid.exe"), b"not-an-executable").unwrap();
+            std::fs::write(payload.join("bin/ffmpeg.exe"), b"new-ffmpeg").unwrap();
+            std::fs::write(payload.join("bin/ffprobe.exe"), b"new-ffprobe").unwrap();
+            let mut host = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+            let pid = host.id();
+            let _ = host.wait();
+            let log = root.join("apply.log");
+            let plan = ApplyUpdatePlan {
+                pid,
+                dst: dst.clone(),
+                payload,
+                staging: staging.clone(),
+                log: log.clone(),
+            };
+
+            let err = run_apply_update(&plan).unwrap_err();
+            assert!(err.contains("old version restored"), "launch failure must rollback: {err}");
+            assert_eq!(std::fs::read(dst.join("retrovid.exe")).unwrap(), b"old");
+            assert!(!root.join("RetroVid-1.0.0-windows-x64.upd-old").exists());
+            assert!(!staging.exists(), "failed payload staging can be cleaned after rollback");
+            let log_text = std::fs::read_to_string(log).unwrap();
+            assert!(log_text.contains("old install restored after launch failure"));
             let _ = std::fs::remove_dir_all(&root);
         }
 
@@ -1480,7 +2739,11 @@ mod tests {
             } else {
                 std::fs::copy(&donor, dst.join(UPDATE_EXE_NAME)).unwrap();
             }
-            launch_new_instance(&dst).expect("真实 exe 必须 spawn 成功");
+            let health = root.join("health");
+            let stable = root.join("stable");
+            let mut child = launch_new_instance(&dst, &health, &stable, "test-token")
+                .expect("真实 exe 必须 spawn 成功");
+            let _ = child.wait();
             let _ = std::fs::remove_dir_all(&root);
         }
 
@@ -1510,7 +2773,10 @@ mod tests {
             assert!(parse_apply_args(&trailing).is_err(), "尾部缺值必须拒");
             // --log 缺省=update_log_path()——参数契约默认通道
             let no_log: Vec<std::ffi::OsString> = [
-                "--apply-update", "--pid", "7", "--dst", "d", "--payload", "p", "--staging", "s",
+                "--apply-update", "--pid", "7",
+                "--dst", r"C:\Tools\RetroVid",
+                "--payload", r"C:\Tools\.retrovid-update-1.0.3\payload",
+                "--staging", r"C:\Tools\.retrovid-update-1.0.3",
             ].iter().map(std::ffi::OsString::from).collect();
             let p = parse_apply_args(&no_log).unwrap();
             assert_eq!(p.log, update_log_path(), "--log 缺省必须走默认日志路径");
@@ -1592,10 +2858,12 @@ mod tests {
         #[test]
         fn run_apply_update_swap_failure_preserves_everything() {
             let root = uniq_dir("apply-fail");
-            let staging = root.join(".retrovid-update");
+            let staging = root.join(".retrovid-update-1.0.0");
             let payload = staging.join("payload");
-            std::fs::create_dir_all(&payload).unwrap();
+            std::fs::create_dir_all(payload.join("bin")).unwrap();
             std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
+            std::fs::write(payload.join("bin/ffmpeg.exe"), b"new-ffmpeg").unwrap();
+            std::fs::write(payload.join("bin/ffprobe.exe"), b"new-ffprobe").unwrap();
             let dst = root.join("ghost-install"); // 不存在——swap 必败
             let mut host = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
             let pid = host.id();

@@ -1,6 +1,6 @@
 # RetroVid 三平台发布管线——tag v* 推送触发
 # macOS: 全套测试门禁（开发主机平台，测试最完整）+dmg
-# Windows/Linux: 构建+打包（跨平台测试适配是后续迭代——见 AGENTS.md）
+# Windows: 构建+打包+updater 专项测试；Linux: 构建+打包
 # release notes = tag annotation（git tag -a -F notes.md）——三语纪律不变
 name: release
 
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: fetch ffmpeg (gyan essentials, libass-gated)
+      - name: fetch ffmpeg (BtbN n9.1 GPL static, libass/zimg-gated)
         run: bash scripts/fetch_ffmpeg_win.sh
         shell: bash
       - name: build
@@ -70,6 +70,11 @@ jobs:
             done
             exit 1
           fi
+      - name: test Windows updater core and process hooks
+        shell: bash
+        run: |
+          cargo test --lib selfupdate::tests -- --nocapture
+          cargo test --test windows_hooks apply_update_ -- --nocapture
       - name: package zip
         run: bash scripts/package_windows.sh
         shell: bash

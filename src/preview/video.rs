@@ -26,6 +26,22 @@ pub struct VideoPipe {
     pub height: usize,
 }
 
+/// 预览 vf 链构造（纯函数）——filtergraph 转义单点化可测锁定。
+/// 裸文件名+cwd 语义：目录成分不进入 filtergraph（撇号转义无解——
+/// command.rs 同款纪律）；escape 恰一次（转义非幂等，双重应用必含
+/// 反斜杠倍增序列=结构 bug 探针）
+fn preview_vf(out_w: u32, out_h: u32, burn_ass: Option<&Path>) -> String {
+    match burn_ass {
+        Some(ass) => {
+            let bare = ass.file_name().map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| ass.to_string_lossy().to_string());
+            let esc = crate::subtitles::sbs_ass::escape_filter_path(&bare);
+            format!("scale={out_w}:{out_h},subtitles='{esc}'")
+        }
+        None => format!("scale={out_w}:{out_h}"),
+    }
+}
+
 impl VideoPipe {
     pub fn spawn(
         bins: &FFmpegBins,
@@ -39,15 +55,7 @@ impl VideoPipe {
         // -copyts：输入 seek 后帧仍携带原始时间轴 PTS——subtitles 滤镜按原始时间轴匹配事件，
         // 预览拖动/seek 无需重新生成 ASS（转换输出必须从 0 起所以走另一条 shift 路径）
         // v0.5.0 审计修复：同转换管线——filtergraph 撇号转义无解，裸文件名+cwd 规避
-        let vf = match burn_ass {
-            Some(ass) => {
-                let bare = ass.file_name().map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| crate::subtitles::sbs_ass::escape_filter_path(&ass.to_string_lossy()));
-                let esc = crate::subtitles::sbs_ass::escape_filter_path(&bare);
-                format!("scale={out_w}:{out_h},subtitles='{esc}'")
-            }
-            None => format!("scale={out_w}:{out_h}"),
-        };
+        let vf = preview_vf(out_w, out_h, burn_ass);
         let mut cmd = Command::new(&bins.ffmpeg);
         if let Some(ass) = burn_ass
             && let Some(dir) = ass.parent() {
@@ -196,5 +204,31 @@ impl VideoPipe {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::preview_vf;
+    use std::path::Path;
+
+    /// 无烧录=纯 scale 链；烧录=bare 文件名恰一次转义（2026-12-20 审计根修——
+    /// fallback 曾预转义致双重转义，与 command.rs 单点化纪律对齐的回归锁）
+    #[test]
+    fn preview_vf_escape_exactly_once() {
+        assert_eq!(preview_vf(400, 240, None), "scale=400:240");
+        // bare 文件名字符集安全——无转义需求
+        let vf = preview_vf(400, 240, Some(Path::new("/tmp/x/burn_12345.ass")));
+        assert!(vf.contains("subtitles='burn_12345.ass'"), "裸文件名+cwd 语义: {vf}");
+        assert!(!vf.contains("/tmp"), "目录成分绝不进入 filtergraph: {vf}");
+        // 含冒号文件名（unix 合法）——恰一层反斜杠，绝无倍增
+        let vf = preview_vf(400, 240, Some(Path::new("/tmp/burn:a.ass")));
+        assert!(vf.contains("subtitles='burn\\:a.ass'"), "恰一次转义: {vf}");
+        assert!(!vf.contains("\\\\"), "双重转义必含反斜杠倍增=结构 bug: {vf}");
+        // 无文件名 fallback（根路径）——不 panic 且单点转义语义不变
+        let vf = preview_vf(400, 240, Some(Path::new("/")));
+        assert!(vf.contains("subtitles="), "fallback 仍构造烧录链: {vf}");
+        assert!(!vf.contains("\\\\"), "fallback 不得双重转义: {vf}");
     }
 }

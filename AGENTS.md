@@ -105,7 +105,7 @@ open target/release/RetroVid.app # 实机验证打包品
 1. **一切"短任务型"ffmpeg/ffprobe 调用必须走 `run_capture_timeout`**——`.output()` 无限阻塞的病理输入（畸形文件挂死 demuxer）会钉死所在线程：probe 线程是串行队列，一挂=后续所有文件位深门/3D 识别/字幕枚举静默全灭；字幕抽取在 cancel 检查之前，挂死=转换永卡+取消无响应+退出孤儿三连
 2. **pipe 必须配排空线程**——子进程写满 pipe 缓冲即阻塞，轮询 try_wait 永不见退出=假超时。read_to_end 排空线程是正确性的命根不是优化
 3. **kill 语义只对单进程目标精确**——ffmpeg/ffprobe 不 fork 孙进程，目标死亡内核收 fd、pipe 关闭、reader 退出。测试夹具不得用 shell 脚本模拟挂死（sh 的 sleep 是孙进程继承 pipe，read_to_end 阻塞全程——测试曾因此误判实现缺陷，实证 30.06s 全程阻塞）。直驱 `/bin/sleep` 才是 ffmpeg 真实形态
-4. 合成输入/一次性启动路径（diag 资产/detect_libass）无用户输入挂死面——直调 `.output()` 合法
+4. 合成输入一次性启动路径（diag 资产）无用户输入挂死面——直调 `.output()` 合法。**反例：detect_libass 已装甲**（2026-12 审计根修）——它探测的 ffmpeg 路径可以是用户设置里的自定义二进制，挂死二进制=locate 链钉死，必须走 `run_capture_timeout`（15s）；此条目曾把它列入豁免清单=文档腐败实例
 
 ## ffmpeg 流选择实证（v1.0.1）
 
@@ -119,6 +119,7 @@ open target/release/RetroVid.app # 实机验证打包品
 2. **cancel flag 是单次消费语义——派发侧永不重置**——`start_job`/`start_all` 重置 cancel 会把"已发出但 worker 尚未观察"的取消抹掉（取消后立刻启动新任务=旧转换僵尸化）。正解=worker 在任务起点消费清零：stale cancel 不污染后继，运行中新取消在清零之后置位必被观察——时序无洞。回归锁 `cancel_survives_immediate_redispatch`
 3. **取消分类必须类型化**——error 字符串包含检查（"conversion cancelled"）是 stringly-typed 隐式契约，重构/改文案 silent 破坏。正解=`ConversionCancelled` 错误类型+downcast+`JobEvent::Cancelled` 专用变体
 4. **test_dialog 的每转换新建 Arc<AtomicBool> 是更优模式**——取消作用域绑定单次转换对象，天然免疫 reset 竞态
+5. **用户主动取消同样不得依赖 read 循环观察（2026-12-20 审计根修）**——纪律 1 只为 shutdown 闭环了 pid 直杀，但 ffmpeg 挂死零输出（病理输入 demuxer 循环、FIFO/无响应介质）时 `read()` 永久阻塞=用户取消完全失效。正解=`spawn_cancel_watchdog`：convert spawn 即启 100ms 轮询看门狗直杀 pid，与 read 循环内检查互为冗余——挂死场景它是唯一通道。**无竞态论据=僵尸 pid 不可复用**：EOF 后必须先置位 done+join 看门狗、再 wait() 回收——任何已发出的 kill 都作用于未回收本体，绝无"回收后 pid 复用+迟到误杀无辜"窗口。回归锁：`worker_cancel_hung_conversion_without_any_output`（fifo 输出制造确定性挂死，阴性对照实证：拆掉看门狗测试挂死>100s）、`cancel_watchdog_kills_hung_process_and_never_misfires`（机制锁：未置位不误杀+置位 2s 内必杀）
 
 ## v1.0.1 实证层审计教训（运行时验证轮）
 

@@ -36,6 +36,33 @@ impl<F: FnMut(f32, u64, Option<u64>) + Send, L: FnMut(&str) + Send> ProgressSink
     }
 }
 
+/// 取消看门狗（2026-12-20 审计根修）——转换主循环的取消观察**不得**依赖
+/// read 循环：ffmpeg 挂死/无输出（病理输入 demuxer 循环、FIFO/无响应介质）
+/// 时 `read()` 永久阻塞=cancel 永不被观察=用户取消完全失效（AGENTS.md 纪律
+/// #1 只为 shutdown 闭环了 pid 直杀，用户主动取消同洞未闭）。看门狗 100ms
+/// 轮询直杀子进程 pid，与 read 循环内检查互为冗余——挂死场景它是唯一通道。
+///
+/// 无竞态论据（宁可多等不可误杀纪律）：unix 子进程在 `wait()` 回收前是僵尸，
+/// pid 不可复用；windows 由 Rust Child 持有进程句柄同理。调用方必须在 EOF 后、
+/// wait() 前置位 done 并 join——任何已发出的 kill 都作用于未回收的本体，
+/// 绝不存在"回收后 pid 复用+看门狗迟到一发误杀无辜"的窗口
+fn spawn_cancel_watchdog(cancel: &Arc<AtomicBool>, pid: u32) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let done = Arc::new(AtomicBool::new(false));
+    let done_in = done.clone();
+    let cancel = cancel.clone();
+    let handle = std::thread::spawn(move || loop {
+        if done_in.load(Ordering::Relaxed) {
+            break;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            crate::procx::kill_pid_gracefully(pid);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    });
+    (done, handle)
+}
+
 /// 取消错误的类型化标记（v1.0.1 stringly-typed 根修）——downcast 分类
 /// 替代 error 字符串包含检查，重构/改文案不再 silently 破坏取消语义
 #[derive(Debug)]
@@ -258,6 +285,8 @@ impl Converter {
         if let Some(slot) = &self.pid_slot {
             slot.store(child.id(), std::sync::atomic::Ordering::Relaxed);
         }
+        // 取消看门狗——ffmpeg 挂死零输出时 read 永久阻塞，这是取消的唯一通道
+        let (wd_done, wd_handle) = spawn_cancel_watchdog(cancel, child.id());
 
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -312,6 +341,10 @@ impl Converter {
             }
         }
 
+        // EOF=子进程已死/垂死——看门狗使命完成。必须在 wait() 回收前关停：
+        // join 后任何已发出的 kill 都作用于未回收的僵尸本体，无 pid 复用窗口
+        wd_done.store(true, Ordering::Relaxed);
+        let _ = wd_handle.join();
         let status = child.wait().context("等待 ffmpeg 退出失败")?;
         // 进程已回收——注册槽清零（死后 pid 可被系统复用，必须即时摘牌）
         if let Some(slot) = &self.pid_slot {
@@ -490,6 +523,30 @@ fn pearson(sx: f64, sy: f64, sxy: f64, sx2: f64, sy2: f64, n: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 看门狗机制锁（2026-12-20 审计根修）——`/bin/sleep` 零输出永久挂死，
+    /// 正是 ffmpeg 挂死时 read 循环永远观察不到 cancel 的形态：看门狗必须
+    /// 在窗口内直杀，且未置位时绝不得误杀
+    #[cfg(unix)]
+    #[test]
+    fn cancel_watchdog_kills_hung_process_and_never_misfires() {
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (done, handle) = spawn_cancel_watchdog(&cancel, child.id());
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        assert!(child.try_wait().unwrap().is_none(), "未置位 cancel 不得误杀");
+        cancel.store(true, Ordering::Relaxed);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "看门狗必须在 2s 窗口内杀死挂死进程");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        done.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
 
     #[test]
     fn part_and_dedupe() {

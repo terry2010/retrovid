@@ -76,6 +76,34 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// 按 pid 直杀——unix=SIGKILL / windows=TerminateProcess（v1.0.12
+/// 审计根修：此前 windows no-op 退化，on_exit 只能赌 400ms 宽限内 worker
+/// 观察到 cancel；直杀语义两平台拉齐）。失败静默——pid 可能已退出或被
+/// 复用，退出清理/取消看门狗路径自身不可失败。unix 安全论据：子进程
+/// 在 wait() 回收前是僵尸，pid 不可复用——回收前发出的 kill 必中本体
+#[cfg(unix)]
+pub(crate) fn kill_pid_gracefully(pid: u32) {
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+}
+
+#[cfg(windows)]
+pub(crate) fn kill_pid_gracefully(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !h.is_null() {
+            let _ = TerminateProcess(h, 1);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn kill_pid_gracefully(_pid: u32) {
+    // 未知平台退化——无对应原语时保留 worker 宽限观察路径
+}
+
 /// PATH 中查找可执行文件（纯函数——注入 PATH 字符串故测试无需改环境，
 /// 并行测试安全）。unix 语义：存在且任意执行位置位。
 /// 消费面：linux 生产 opener 解析 + unix 测试构建（mac CI 覆盖逻辑）——

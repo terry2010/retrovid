@@ -125,6 +125,46 @@ fn worker_cancel_kills_ffmpeg_and_cleans_part() {
     assert!(!output.exists(), "最终输出不存在");
 }
 
+/// 挂死转换的取消端到端证明（2026-12-20 审计根修回归锁）——
+/// `.part` 预置为无读者 FIFO：ffmpeg 永久阻塞在输出打开，零进度输出=
+/// read 循环永不返回的形态。修复前 cancel 永不被观察（本测试会挂死）；
+/// 看门狗修复后必须在数秒内返回 ConversionCancelled
+#[cfg(unix)]
+#[test]
+fn worker_cancel_hung_conversion_without_any_output() {
+    let dir = workdir("cancel-hung");
+    let input = make_input(&dir, "in.mkv", 4);
+    let output = dir.join("out.mkv");
+    let fifo = dir.join("out.mkv.part");
+    let st = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(st.success(), "mkfifo 必须成功");
+    let spec = spec_for(&input, &output);
+    let conv = Converter::new(bins());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel2 = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        cancel2.store(true, Ordering::Relaxed);
+    });
+    let mut sink = FnSink { progress: |_, _, _| {}, log: |_| {} };
+    let start = std::time::Instant::now();
+    let result = conv.convert(&spec, &cancel, &mut sink);
+    let elapsed = start.elapsed();
+    assert!(result.is_err(), "挂死+取消必须返回错误而非成功");
+    // 下界防空转：ffmpeg 若对 fifo 快速报错（而非真挂死）会在 1.2s 取消
+    // 计时器触发前返回——elapsed<1.1s 即证明测试根本没制造挂死，必须红
+    assert!(
+        elapsed >= Duration::from_millis(1100),
+        "转换在取消计时器触发前返回={elapsed:?}——fifo 未造成真实挂死，测试空转"
+    );
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "零输出挂死场景取消必须快速生效（看门狗通道）: {elapsed:?}——超时即 read 阻塞洞回归"
+    );
+    // 清理 fifo 残骸（convert 取消路径已删则幂等）
+    let _ = std::fs::remove_file(&fifo);
+}
+
 #[test]
 fn dedupe_path_conflicts() {
     let dir = workdir("dedupe");

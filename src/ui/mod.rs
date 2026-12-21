@@ -82,7 +82,7 @@ impl eframe::App for RetroVidApp {
         // 失败=ffmpeg 孤儿化烧 CPU 到完成）。SIGKILL 瞬死无等待窗口
         let pid = self.state.worker_pid.load(std::sync::atomic::Ordering::Relaxed);
         if pid != 0 {
-            kill_pid_gracefully(pid);
+            crate::procx::kill_pid_gracefully(pid);
         }
         // LAN 服务器显式停——HLS 转码 ffmpeg 不能成孤儿（同 v0.5.4 纪律）
         if let Some(mut srv) = self.state.lan_server.take() {
@@ -99,33 +99,6 @@ impl eframe::App for RetroVidApp {
     }
 }
 
-
-/// 按 pid 直杀 ffmpeg——unix=SIGKILL / windows=TerminateProcess（v1.0.12
-/// 审计根修：此前 windows no-op 退化，on_exit 只能赌 400ms 宽限内 worker
-/// 观察到 cancel；直杀语义两平台拉齐）。失败静默——pid 可能已退出或被
-/// 复用，退出清理路径自身不可失败（与 unix SIGKILL 同风险面）
-#[cfg(unix)]
-pub(crate) fn kill_pid_gracefully(pid: u32) {
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-}
-
-#[cfg(windows)]
-pub(crate) fn kill_pid_gracefully(pid: u32) {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-    unsafe {
-        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !h.is_null() {
-            let _ = TerminateProcess(h, 1);
-            CloseHandle(h);
-        }
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn kill_pid_gracefully(_pid: u32) {
-    // 未知平台退化——无对应原语时保留 worker 宽限观察路径
-}
 
 /// 预设下拉弹层全显高度（2026-12-17 用户裁决）——egui 0.38 ComboBox
 /// 弹层内置 `ScrollArea::max_height(combo_height=200px)` 默认帽：7 个内建

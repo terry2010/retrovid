@@ -1104,7 +1104,7 @@ impl TestDialogState {
         // 只杀一次：SIGKILL 后槽位由 worker 的 wait 清零，重复读必然为 0
         let pid = self.child_pid.load(Ordering::Relaxed);
         if pid != 0 {
-            crate::ui::kill_pid_gracefully(pid);
+            crate::procx::kill_pid_gracefully(pid);
         }
         self.src_player.stop();
         self.out_player.stop();

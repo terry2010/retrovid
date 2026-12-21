@@ -48,6 +48,53 @@ fn sweep_entry(path: &Path) -> bool {
     }
 }
 
+/// 防预创建占位的安全临时工作目录（2026-12-20 审计根修 CWE-377）——
+/// linux `/tmp` 全用户共享：可预测的 `retrovid-subs_<pid>` 可被本地攻击者
+/// **抢先创建**（目录归攻击者所有）——受害者 create_dir_all 对存在目录
+/// 静默成功，随后写入 burn/mux ASS 时攻击者可在自家目录里 symlink 换位
+/// =任意用户文件被 ASS 内容覆盖。macOS per-user TMPDIR 与 Windows per-user
+/// %TEMP% 天然免疫——这是 linux 共享 /tmp 独有面。
+/// 解法=**所有权验证**而非改名：我有目录即无预创建（他人无法转让所有权），
+/// 0755 默认 perm 他人本就不能写入——探测失败退化进程级随机盐目录
+/// （盐在内存生成从不落盘可预测渠道，攻击者无法预创建），OnceLock 保证
+/// 进程内所有调用点解析一致
+pub fn secure_temp_subdir(prefix: &str) -> std::path::PathBuf {
+    let base = std::env::temp_dir().join(format!("{prefix}_{}", std::process::id()));
+    if std::fs::create_dir_all(&base).is_ok() && dir_owned_by_self(&base) {
+        return base;
+    }
+    static SALT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let salt = SALT.get_or_init(|| {
+        let mut b = [0u8; 8];
+        if getrandom::fill(&mut b).is_ok() {
+            u64::from_le_bytes(b)
+        } else {
+            // 熵源失败的诚实退化——纳秒时间混合 pid，仍优于纯 pid 可预测
+            let n = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() ^ (d.subsec_nanos() as u64) << 32)
+                .unwrap_or(0);
+            n ^ (std::process::id() as u64)
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("{prefix}_{:016x}_{}", salt, std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+#[cfg(unix)]
+fn dir_owned_by_self(p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(p).map(|m| m.uid() == unsafe { libc::geteuid() }).unwrap_or(false)
+}
+
+/// Windows per-user %TEMP% 无共享 /tmp 面——存在即放行（验证语义对齐：
+/// 该退化不改变任何行为，纯文档性 cfg 分支）
+#[cfg(not(unix))]
+fn dir_owned_by_self(p: &Path) -> bool {
+    p.exists()
+}
+
 /// 启动清扫——返回清除的目录数（容错：任何单点失败不影响整体）
 pub fn sweep_temp_dirs() -> usize {
     let tmp = std::env::temp_dir();
@@ -73,6 +120,34 @@ pub fn sweep_temp_dirs() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CWE-377 安全临时目录回归锁（2026-12-20 审计根修）——快路径形状
+    /// 后向兼容+调用点一致性+占位退化分支实证（普通文件占位触发 fallback）
+    #[test]
+    fn secure_temp_subdir_fast_path_and_fallback() {
+        // 快路径——clean 环境解析为 legacy 形状（tempclean pid 协议兼容）
+        let d1 = secure_temp_subdir("retrovid_sectest");
+        let expect_base = std::env::temp_dir().join(format!("retrovid_sectest_{}", std::process::id()));
+        assert_eq!(d1, expect_base, "clean 环境必须走 legacy 快路径");
+        assert!(d1.is_dir(), "目录必须已创建");
+        // 一致性——重复调用同路径（跨调用点一致性是功能正确性前提）
+        assert_eq!(secure_temp_subdir("retrovid_sectest"), d1);
+        // fallback 实证——普通文件占位 base 路径：create_dir_all 失败即退化
+        let occupied = std::env::temp_dir().join(format!("retrovid_sectest_occ_{}", std::process::id()));
+        std::fs::write(&occupied, b"x").unwrap();
+        let d2 = secure_temp_subdir("retrovid_sectest_occ");
+        assert_ne!(d2, occupied, "被占位必须退化非 base 路径");
+        // fallback 形状——hex 盐中段+pid 末段（tempclean rsplit pid 协议兼容）
+        let name = d2.file_name().unwrap().to_string_lossy();
+        let tail = name.rsplit(['_', '-']).next().unwrap();
+        assert_eq!(tail, std::process::id().to_string(), "pid 必须在末段保清扫协议: {name}");
+        // fallback 一致性——OnceLock 盐进程内稳定
+        assert_eq!(secure_temp_subdir("retrovid_sectest_occ"), d2, "fallback 必须跨调用一致");
+        // 清理
+        let _ = std::fs::remove_file(&occupied);
+        let _ = std::fs::remove_dir_all(&d1);
+        let _ = std::fs::remove_dir_all(&d2);
+    }
 
     #[test]
     fn sweep_removes_dead_pid_dir() {

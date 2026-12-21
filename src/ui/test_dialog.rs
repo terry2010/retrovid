@@ -324,7 +324,7 @@ impl TestDialogState {
         if job.subtitles.has_subtitles()
             && let Some(preset) = state.registry.get(&job.preset_id).cloned()
                 && let Some(src_file) = self.ensure_subtitle_source_file(state, job) {
-                    let ass = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id())).join(format!("preview_burn_{}.ass", self.job_id));
+                    let ass = crate::tempclean::secure_temp_subdir("retrovid_test").join(format!("preview_burn_{}.ass", self.job_id));
                     let mut j = job.clone();
                     j.seek_secs = None; // 预览必须原始时间轴
                     // #6：预览 ASS 按源视频几何生成（输出几何的 ASS 在源帧上 aspect 失真——满屏大字/换行失控）
@@ -358,7 +358,7 @@ impl TestDialogState {
             SubtitleSource::External(p) => Some(p.clone()),
             SubtitleSource::Embedded { track } => {
                 let bins = state.bins.as_ref()?;
-                let out = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id())).join(format!("preview_ext_{}_{}.srt", self.job_id, track));
+                let out = crate::tempclean::secure_temp_subdir("retrovid_test").join(format!("preview_ext_{}_{}.srt", self.job_id, track));
                 if out.exists() {
                     return Some(out);
                 }
@@ -980,7 +980,7 @@ impl TestDialogState {
         if let Some(prev) = &self.output_file {
             let _ = std::fs::remove_file(prev);
         }
-        let out_dir = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id()));
+        let out_dir = crate::tempclean::secure_temp_subdir("retrovid_test");
         let _ = std::fs::create_dir_all(&out_dir);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let output = out_dir.join(format!("preview_{}_{}_{}.{}", preset.meta.id, self.job_id, nanos, preset.container.extension));
@@ -1023,7 +1023,7 @@ impl TestDialogState {
         self.event_rx = Some(rx);
         let cancel = self.cancel.clone();
         let pid_slot = self.child_pid.clone();
-        let work_dir = std::env::temp_dir().join(format!("retrovid_test_{}", std::process::id()));
+        let work_dir = crate::tempclean::secure_temp_subdir("retrovid_test");
         let lang_copy = self.lang;
 
         std::thread::spawn(move || {

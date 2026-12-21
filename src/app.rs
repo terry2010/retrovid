@@ -666,7 +666,8 @@ impl AppState {
         let output = resolve_output_path(&job, &preset, &self.settings.output_dir);
         // v0.5.0 审计修复：pid 隔离——两个 RetroVid 实例 job id 都从 1 起，
         // 共享目录会互相覆盖 burn_1.ass（字幕串台/烧录损坏）
-        let work_dir = std::env::temp_dir().join(format!("retrovid-subs-{}", std::process::id()));
+        // 预创建占位防护（CWE-377——linux 共享 /tmp symlink 换位面，见 tempclean 文档）
+        let work_dir = crate::tempclean::secure_temp_subdir("retrovid-subs");
         let spec = ConvertSpec {
             input: job.input.clone(),
             output: output.clone(),

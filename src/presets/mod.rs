@@ -135,7 +135,53 @@ impl Default for SubtitleSpec {
 impl Preset {
     pub fn parse(toml_str: &str) -> anyhow::Result<Self> {
         let p: Preset = toml::from_str(toml_str)?;
+        p.validate_path_fields()?;
         Ok(p)
+    }
+
+    /// 路径成分字段验证（2026-12-20 审计根修）——用户预设是**可共享
+    /// 文件**（论坛/群聊分发 .toml 丢进 config/presets 即生效），安装动作
+    /// 是信任授予但字段语义必须受约束：meta.id 经 preset_name_tag 进输出
+    /// 文件名、output.subdir 直接 join 进输出目录、container.extension
+    /// 拼进文件名尾——三者原文进路径=malicious 预设 `..`/绝对路径/反斜杠
+    /// 穿越=转码输出写出输出目录外（litter 任意可写目录）。消毒裁决在
+    /// parse 期 fail-closed——病理预设整体拒载（load 链 warning 跳过），
+    /// 运行时路径构造不再需要信任假设。denylist 语义保 CJK 目录名合法
+    fn validate_path_fields(&self) -> anyhow::Result<()> {
+        // meta.id 嵌在文件名字符串内部（不构成独立路径成分）——真实威胁
+        // 只有分隔符与控制字符；denylist 不误伤空格/CJK 自定义 id（审计复核：
+        // charset 白名单超出威胁需要=破坏野生态合法预设）
+        let id = &self.meta.id;
+        if id.is_empty() || id.len() > 64
+            || id.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+        {
+            anyhow::bail!("meta.id 必须非空 ≤64 字符且不含 / \\ 控制字符（进输出文件名）: {id:?}");
+        }
+        let subdir = &self.output.subdir;
+        if subdir.len() > 64 {
+            anyhow::bail!("output.subdir 过长（≤64）");
+        }
+        for c in subdir.chars() {
+            if c == '\\' || c == ':' || c.is_control() {
+                anyhow::bail!("output.subdir 含非法字符（反斜杠/冒号/控制字符）: {subdir:?}");
+            }
+        }
+        if subdir.starts_with('/') {
+            anyhow::bail!("output.subdir 不得为绝对路径: {subdir:?}");
+        }
+        for comp in subdir.split('/') {
+            // 空成分=连续或首尾斜杠——trailing slash 是内置惯例（"PSP/"）放行；
+            // 纯点成分（./..系）必须拒——.. 是穿越本体，. 与 ... 系是 Windows
+            // 归一化怪异面，一律无合法用途
+            if !comp.is_empty() && comp.chars().all(|c| c == '.') {
+                anyhow::bail!("output.subdir 含纯点路径成分（穿越/归一化怪异面）: {subdir:?}");
+            }
+        }
+        let ext = &self.container.extension;
+        if ext.is_empty() || ext.len() > 8 || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+            anyhow::bail!("container.extension 必须非空 ≤8 字符且仅 [0-9a-zA-Z]（拼进文件名）: {ext:?}");
+        }
+        Ok(())
     }
 
     pub fn subtitle_spec(&self) -> SubtitleSpec {
@@ -250,6 +296,57 @@ pub fn config_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 路径成分字段验证回归锁（2026-12-20 审计根修）——共享预设信任边界：
+    /// 病理字段 parse 期拒载 fail-closed；合法变体（CJK/空 subdir/尾斜杠）不误伤
+    #[test]
+    fn validate_rejects_pathological_preset_fields() {
+        let base = r#"
+[meta]
+id = "test-preset"
+name = "T"
+[video]
+codec = "libx264"
+[audio]
+codec = "aac"
+bitrate = "128k"
+sample_rate = 48000
+channels = 2
+[container]
+format = "matroska"
+extension = "mkv"
+[output]
+subdir = "3DS/"
+"#;
+        // 基线合法——必须过（含尾斜杠惯例）
+        assert!(Preset::parse(base).is_ok(), "基线合法预设必须过");
+        let cases = [
+            (r#"subdir = "3DS/""#, r#"subdir = "../evil""#, "subdir .. 穿越"),
+            (r#"subdir = "3DS/""#, r#"subdir = "/tmp/evil""#, "subdir 绝对路径"),
+            (r#"subdir = "3DS/""#, r#"subdir = "..\..\evil""#, "subdir 反斜杠穿越"),
+            (r#"subdir = "3DS/""#, r#"subdir = "a/./b""#, "subdir 纯点成分"),
+            (r#"subdir = "3DS/""#, r#"subdir = "a:b""#, "subdir 冒号（Windows 盘符/ADS 面）"),
+            (r#"extension = "mkv""#, r#"extension = "mkv/../../x""#, "extension 穿越"),
+            (r#"extension = "mkv""#, r#"extension = ".mkv""#, "extension 点字符"),
+            (r#"id = "test-preset""#, r#"id = "evil/id""#, "meta.id 斜杠"),
+            (r#"id = "test-preset""#, r#"id = "evil\id""#, "meta.id 反斜杠"),
+        ];
+        for (from, to, label) in cases {
+            let evil = base.replace(from, to);
+            assert!(Preset::parse(&evil).is_err(), "{label} 必须拒载");
+        }
+        // 合法变体不误伤——CJK 目录名/空 subdir/数字扩展名
+        for (from, to, label) in [
+            (r#"subdir = "3DS/""#, r#"subdir = "3DS用/""#, "CJK subdir"),
+            (r#"subdir = "3DS/""#, r#"subdir = """#, "空 subdir=输出根"),
+            (r#"extension = "mkv""#, r#"extension = "3g2""#, "数字开头扩展名"),
+            (r#"id = "test-preset""#, r#"id = "my preset""#, "空格 id（denylist 不误伤）"),
+            (r#"id = "test-preset""#, r#"id = "自用预设""#, "CJK id"),
+        ] {
+            let ok = base.replace(from, to);
+            assert!(Preset::parse(&ok).is_ok(), "{label} 必须放行");
+        }
+    }
 
     #[test]
     fn parse_all_builtin_presets() {

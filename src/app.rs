@@ -203,6 +203,16 @@ pub enum SelfUpdateStage {
 }
 
 /// 应用状态机——全部逻辑在此，UI 仅渲染+转发（§13.0 架构约束）
+/// 串流面板显隐三态——顶部内嵌条的状态机（v1.0.18）
+/// Hidden→Expanded 由顶栏 Stream 按钮触发（首开自动起服务器）；
+/// Expanded⇄Collapsed 由条内折叠钮切换（QR 只在建立相需要占面积）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StreamPanelMode {
+    Hidden,
+    Expanded,
+    Collapsed,
+}
+
 pub struct AppState {
     /// 启动时刻——dev 实验钩子用（延迟触发模拟真实点击时序）
     pub startup_instant: std::time::Instant,
@@ -230,7 +240,9 @@ pub struct AppState {
     pub show_test_dialog: Option<u64>, // 测试弹窗打开的 job id
     /// LAN 串流服务器（v0.8）——None=未启动；Drop 自动停（退出清理链）
     pub lan_server: Option<crate::lanserver::LanServer>,
-    pub show_stream_window: bool,
+    /// 串流面板三态（v1.0.18 内嵌化——取代浮窗 bool）：
+    /// Hidden=关闭 / Expanded=展开（QR 建立相）/ Collapsed=收起条（运行相）
+    pub stream_panel: StreamPanelMode,
     /// QR 纹理缓存——(url, texture)，url 变即重建
     pub stream_qr: Option<(String, egui::TextureHandle)>,
 
@@ -356,7 +368,7 @@ impl AppState {
             external_subtitles: Vec::new(),
             show_test_dialog: None,
             lan_server: None,
-            show_stream_window: false,
+            stream_panel: StreamPanelMode::Hidden,
             stream_qr: None,
             task_tx,
             event_rx,

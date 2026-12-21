@@ -3,7 +3,7 @@ pub mod theme;
 pub mod queue_panel;
 pub mod selfupdate_dialog;
 pub mod settings_ui;
-pub mod stream_window;
+pub mod stream_panel;
 pub mod test_dialog;
 pub mod topbar;
 
@@ -37,9 +37,8 @@ impl RetroVidApp {
         // （用户裁决语义）。挂 GUI 构造而非 AppState::new——后者被 harness
         // 测试共用，不能让测试打真实网络（与 sweep_stale_parts 同纪律）
         state.start_update_check(false);
-        // 开发钩子：RETROVID_STREAM_WINDOW=1 启动即开串流窗+起服务（截图/联调用）
-        // dev 钩子只挂"请求"——真正开窗延迟到运行 2s 后（首帧建视口 surface
-        // 在 egui 0.38/macOS 必空白；运行期开窗无恙——双路径实证）
+        // 开发钩子：RETROVID_STREAM_WINDOW=1 启动即展开串流面板+起服务（截图/联调用）。
+        // 延迟 2s 只为等启动稳定后截图干净——内嵌面板无视口 surface 问题（v1.0.18）
         if std::env::var("RETROVID_STREAM_WINDOW").as_deref() == Ok("1") {
             state.dev_open_stream_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
         }
@@ -193,7 +192,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
     let now = std::time::Instant::now();
     if state.dev_open_stream_at.is_some_and(|t| now >= t) {
         state.dev_open_stream_at = None;
-        state.show_stream_window = true;
+        state.stream_panel = crate::app::StreamPanelMode::Expanded;
         if state.lan_server.is_none() {
             state.toggle_lan_server();
         }
@@ -222,6 +221,10 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
 
     // 3. 顶栏
     topbar::show(ui, state);
+
+    // 3.5 串流面板——顶部内嵌条（v1.0.18 取代浮动窗）：
+    // 展开态 QR 建立相 / 收起态一行运行相，队列宽度全程无损
+    stream_panel::show(ui, state);
 
     // 4. 底部状态栏
     let lang = state.lang();
@@ -296,26 +299,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
         }
     }
 
-    // 8.5 串流服务器——浮动窗（v0.8）
-    if state.show_stream_window {
-        let mut open = true;
-        floating_window(
-            &ctx,
-            "stream_server_window",
-            crate::i18n::tr(state.lang(), "Stream Server").to_string(),
-            [560.0, 640.0],
-            &mut open,
-            |ui| {
-                stream_window::ui_content(ui, state);
-            },
-        );
-        if !open {
-            state.show_stream_window = false;
-        }
-        // 播放状态/转码进度需要持续刷新
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
-    }
-
     // 8.6 自升级弹窗（v1.0.4）——主窗内居中模态态窗口
     if state.selfupdate_open {
         selfupdate_dialog::ui(ui, state);
@@ -335,7 +318,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
 
     // 8.9 视口保活——任一独立窗开着时父窗口周期重绘（immediate 子视口渲染
     // 委托父 pass 执行；不休眠才能保证子窗内容实时性）
-    if state.show_settings || state.show_stream_window || test_dialog.is_some() {
+    if state.show_settings || test_dialog.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
 

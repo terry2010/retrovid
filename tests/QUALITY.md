@@ -27,7 +27,7 @@ C 级套件存在的原因：`tests/coverage_gate.rs` 门禁卡 TOTAL≥85% + wo
 ### B 级（有断言的交互覆盖）
 
 - `tests/detail_panel.rs` / `tests/queue_panel.rs` / `tests/topbar.rs` /
-  `tests/settings.rs` / `tests/test_dialog_ui.rs` / `tests/stream_window.rs` /
+  `tests/settings.rs` / `tests/test_dialog_ui.rs` / `tests/stream_panel.rs` /
   `tests/shell_viewports.rs` —— 各 UI 面板交互/状态变体（自 coverage_boost*/
   coverage_wave/ui_*_interactions 归位，测试体按 `// ——— 自 X 归位 ———` 分节）
 - `tests/ffmpeg_bins.rs` / `tests/ffmpeg_probe.rs` / `tests/subtitle_pipeline.rs` /
@@ -62,7 +62,7 @@ C 级套件存在的原因：`tests/coverage_gate.rs` 门禁卡 TOTAL≥85% + wo
   `ui_deep_interactions.rs`，共 132 例）全部迁入语义文件——128 例按功能域归位
   （detail_panel/queue_panel/topbar/settings/test_dialog_ui/ffmpeg_bins/
   ffmpeg_probe/subtitle_pipeline/input3d_detect/presets/app_state/worker_paths/
-  lanserver_it/stream_window/shell_viewports），4 例真重复丢弃
+  lanserver_it/stream_panel/shell_viewports），4 例真重复丢弃
   （locate 三例=boost7/ffmpeg_bins 更强版、binary_version_smoke=binary_version.rs
   更强版）。私有 helper 去重下沉 `tests/common/mod.rs`（app_with_real_job/
   app_with_job/sample_probe/ui_harness/new_harness!/assert_exists!/click_label!/

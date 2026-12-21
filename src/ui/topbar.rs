@@ -80,9 +80,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                             egui::Button::new(lbl)
                         };
                         if ui.add(btn).clicked() {
-                            state.show_stream_window = !state.show_stream_window;
+                            // 显/隐切换——Hidden→展开（建立相 QR 必须一眼看到）；
+                            // 展开/收起→Hidden。条内折叠钮管展开⇄收起
+                            state.stream_panel = match state.stream_panel {
+                                crate::app::StreamPanelMode::Hidden => crate::app::StreamPanelMode::Expanded,
+                                _ => crate::app::StreamPanelMode::Hidden,
+                            };
                             // 首开自动起服务器——用户核心诉求是看内容不是管理生命周期
-                            if state.show_stream_window && state.lan_server.is_none() {
+                            if state.stream_panel != crate::app::StreamPanelMode::Hidden && state.lan_server.is_none() {
                                 state.toggle_lan_server();
                             }
                         }

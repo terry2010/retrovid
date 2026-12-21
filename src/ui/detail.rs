@@ -113,6 +113,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                     show_audio_section(ui, state, id, &job, probe.as_ref(), lang);
                     show_input3d_section(ui, state, id, &job, lang);
                     show_subtitle_section(ui, state, id, &job, probe.as_ref(), lang);
+                    ui.add_space(metrics::SPACE_SM);
+                    show_streaming_section(ui, state, id, &job, lang);
                 });
             // 内容不足时填充剩余空间，把按钮区推到底部
             let filler = (ui.available_height() - btn_h).max(0.0);
@@ -925,5 +927,55 @@ mod tests {
         std::fs::write(tmp.join("anything.txt"), b"x").unwrap();
         assert!(dir_nonempty(&tmp), "有任何文件即可开——不论来源");
         std::fs::remove_dir_all(&tmp).ok();
+    }
+}
+
+/// Streaming 节（v1.0.18 队列即片库设计）——把「这台设备具体拿到什么」
+/// 写成一行人话：已转换=直接吃产物（你的预设参数）；未转换=设备档实时
+/// 转码（硬解约束的安全参数）。顺带完成行为引导：转换完=更好体验。
+/// 服务器停了给启动提示——发现性入口，不藏。
+fn show_streaming_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &crate::queue::Job, lang: crate::i18n::Lang) {
+    let is_open = expanded(ui, id, "streaming");
+    let running = state.lan_server.as_ref().is_some_and(|s| s.is_running());
+    let direct = matches!(job.status, crate::queue::JobStatus::Done)
+        && !job.is_demo()
+        && job.output_path.as_ref().is_some_and(|p| p.exists());
+    let mut toggled = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = FORM_SPACING;
+        section_icon(ui, t!(lang, "Streaming"));
+        // 首行状态文本——点击展开/收起（input 节同款范式）
+        let (txt, color) = if !running {
+            (t!(lang, "Server is stopped"), colors::text_faint())
+        } else if direct {
+            (t!(lang, "Direct play"), colors::success())
+        } else {
+            (t!(lang, "Live transcode"), colors::text_dim())
+        };
+        let resp = ui.add(egui::Label::new(egui::RichText::new(txt).size(metrics::FONT_BODY).color(color)).sense(egui::Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
+            toggled = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(egui::Label::new(egui::RichText::new(if is_open { crate::ui::theme::icons::COLLAPSE } else { crate::ui::theme::icons::EXPAND }).size(metrics::FONT_SMALL).color(colors::text_faint())).sense(egui::Sense::click())).clicked() {
+                toggled = true;
+            }
+        });
+    });
+    if toggled {
+        set_expanded(ui, id, "streaming", !is_open);
+    }
+    if !is_open {
+        return;
+    }
+    // 展开详情——一句话讲透设备拿到什么+行为引导
+    if !running {
+        crate::ui::theme::dim_text(ui, t!(lang, "Start the server to watch on your device"));
+    } else if direct {
+        crate::ui::theme::dim_text(ui, t!(lang, "Devices play the converted file directly"));
+    } else {
+        crate::ui::theme::dim_text(ui, t!(lang, "Devices get a live transcode on demand (device-optimized)"));
+        crate::ui::theme::dim_text(ui, t!(lang, "Convert first — better quality, no live CPU cost"));
     }
 }

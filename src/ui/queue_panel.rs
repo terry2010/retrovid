@@ -79,6 +79,16 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     });
                 }
 
+                // 串流快照每帧一次——行内徽标的数据源（v1.0.18 队列即片库：
+                // 服务器运行时逐行显示 直接可播/实时转码/播放中，3DS 看到的
+                // 就是这个列表这件事必须长在队列上而不是第二份清单里）
+                let stream_active = state.lan_server.as_ref().is_some_and(|s| s.is_running());
+                let (plays, sessions) = if stream_active {
+                    let srv = state.lan_server.as_ref().unwrap();
+                    (crate::lanserver::infer_playback(&srv.shared), srv.shared.transcoder.snapshot())
+                } else {
+                    (Vec::new(), Vec::new())
+                };
                 let jobs_snapshot: Vec<_> = state.queue.jobs.iter().map(|j| (j.id, j.clone())).collect();
                 for (id, job) in jobs_snapshot {
                     let is_selected = state.selected == Some(id);
@@ -134,6 +144,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                     crate::ui::theme::mono_text(ui, format!("~{est}"));
                                     if job.is_demo() {
                                         status_badge(ui, "DEMO", colors::warning());
+                                    }
+                                    // 串流状态徽标——优先级：播放中>转码中>直接可播>实时转码
+                                    if stream_active {
+                                        let playing = plays.iter().find(|p| p.item == id);
+                                        let transcoding = sessions.iter().any(|((i, _), done, failed, _, _)| *i == id && !*done && !*failed);
+                                        let direct = matches!(job.status, JobStatus::Done)
+                                            && !job.is_demo()
+                                            && job.output_path.as_ref().is_some_and(|p| p.exists());
+                                        if let Some(p) = playing {
+                                            status_badge(ui, &format!("{} {} {}", icons::PLAY, p.device.label(), p.position_desc), colors::accent());
+                                        } else if transcoding {
+                                            status_badge(ui, &format!("{} {}", icons::BROADCAST, t!(lang, "transcoding")), colors::warning());
+                                        } else if direct {
+                                            status_badge(ui, &format!("{} {}", icons::BROADCAST, t!(lang, "Direct play")), colors::success());
+                                        } else {
+                                            status_badge(ui, &format!("{} {}", icons::BROADCAST, t!(lang, "Live transcode")), colors::text_dim());
+                                        }
                                     }
                                 });
                             }).response;

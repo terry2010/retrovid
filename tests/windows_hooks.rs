@@ -156,7 +156,9 @@ fn apply_update_swap_failure_exit_1_preserves_dirs() {
     std::fs::write(payload.join("retrovid.exe"), b"NEW").unwrap();
     std::fs::write(payload.join("bin/ffmpeg.exe"), b"new-ff").unwrap();
     std::fs::write(payload.join("bin/ffprobe.exe"), b"new-probe").unwrap();
-    let dst = root.join("ghost-install"); // 不存在——swap 必败（~3s 重试窗）
+    let dst = root.join("ghost-install"); // 不存在——事务加固后恢复闸门在交换前
+    // 即 fail-closed（生产 dst 恒存在：宿主正从其中运行，缺席=灾难态先报错
+    // 而非移动空气）；本测试锁的是不变式红线——任何失败都不得毁目录
     let log = root.join("apply.log");
     let pid = dead_pid();
     let pid_s = pid.to_string();
@@ -176,7 +178,7 @@ fn apply_update_swap_failure_exit_1_preserves_dirs() {
     assert!(payload.exists(), "payload 不得被吞");
     assert!(staging.exists(), "staging 不得被清");
     let text = std::fs::read_to_string(&log).expect("日志必须存在");
-    assert!(text.contains("exchanging install dir failed"),
+    assert!(text.contains("previous install recovery failed"),
         "步骤级失败必须落日志: {text}");
     assert!(text.contains("apply-update FAILED"),
         "终态 FAILED 必须落日志（apply_update_main 通道）: {text}");

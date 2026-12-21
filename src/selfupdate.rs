@@ -1365,8 +1365,10 @@ fn recover_update_transaction(dst: &Path) -> Result<bool, String> {
 /// flag 为 ASCII 字面量比较；值保留 OsString（路径可非 UTF-8）
 #[cfg(target_os = "windows")]
 pub fn parse_apply_args(args: &[std::ffi::OsString]) -> Result<ApplyUpdatePlan, String> {
-    if args.first().and_then(|a| a.to_str()) != Some("--apply-update") {
-        return Err("--apply-update must be the first argument".into());
+    match args.first() {
+        Some(a) if a.to_str() == Some("--apply-update") => {}
+        Some(a) if a.to_str().is_none() => return Err("non-utf8 flag at arg 0".into()),
+        _ => return Err("--apply-update must be the first argument".into()),
     }
     let mut pid = None;
     let mut dst = None;
@@ -1489,6 +1491,10 @@ pub fn run_apply_update(plan: &ApplyUpdatePlan) -> Result<(), String> {
         Err(e) => {
             ulog(&plan.log, &format!("launch failed: {e}"));
             let recovery = recover_update_transaction(&plan.dst);
+            // 回滚后 staging 是无用残骸——与 health-failure 路径同款清理
+            // （曾遗漏：同失败类两路径清理行为不一致，Windows 实测抓获）。
+            // best-effort+落日志；下次升级开场还会再清，不会因残留破坏重试
+            cleanup_dir_retry(&plan.staging, &plan.log);
             return Err(match recovery {
                 Ok(_) => {
                     ulog(&plan.log, "old install restored after launch failure");
@@ -3309,13 +3315,18 @@ mod tests {
                 log: log.clone(),
             };
             let err = run_apply_update(&plan).unwrap_err();
-            assert!(err.contains("move install dir aside failed") || err.contains("payload move failed"),
-                "swap 失败错误语义: {err}");
+            // 事务加固后语义：无 journal+dst 缺席+backup 缺席=恢复闸门在交换前
+            // 即 fail-closed（生产 dst 恒存在——宿主正从其中运行；缺席=灾难态，
+            // 先报可诊断错误而非盲目移动空气）。"move install dir aside failed"
+            // 路径在生产近乎不可达（rename 是元数据操作），unit 层由
+            // swap_install_dirs_rolls_back_when_payload_missing 覆盖交换回滚
+            assert!(err.contains("install and recovery backup are both missing"),
+                "恢复闸门错误语义: {err}");
             assert!(!dst.exists(), "失败不得造出半成品 dst");
             assert!(payload.exists(), "payload 不得被吞");
             assert!(staging.exists(), "staging 不得被清（所有权未移交成功）");
             let log_text = std::fs::read_to_string(&log).unwrap();
-            assert!(log_text.contains("exchanging install dir failed"),
+            assert!(log_text.contains("previous install recovery failed"),
                 "步骤级失败必须落日志（无控制台唯一诊断通道）: {log_text}");
             let _ = std::fs::remove_dir_all(&root);
         }

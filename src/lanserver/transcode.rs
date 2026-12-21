@@ -52,6 +52,12 @@ fn proc_resume(_pid: u32) {}
 /// 返回是否真实执行了挂起（remux 在 Windows 被豁免时不挂——调用方不得立 suspended 旗）
 #[cfg(unix)]
 fn freeze_or_kill_child(sg: &mut Session) -> bool {
+    // remux 豁免（2026-12-20 对齐 Windows 裁决——两平台语义拉齐）：copy 路径
+    // CPU 轻载非门控讨伐对象，且分钟级自收敛。unix 冻结虽零成本，但冻结的
+    // remux 永不完成=内存常驻+done.flag 永不落盘——放任跑完是诚实有界代价
+    if sg.remux {
+        return false;
+    }
     if let Some(c) = &sg.child {
         proc_suspend(c.id());
     }
@@ -82,7 +88,15 @@ fn freeze_or_kill_child(sg: &mut Session) -> bool {
 /// 安全性构造证明：suspended 标志只会由门控赋给有 child 的生产者会话
 /// （reprioritize 的 suspend 分支以 child.is_some() 为前提）——消费端会话
 /// 永不进 wake-respawn 路径，不会争抢他方生产者的产物目录
-fn wake_session(sg: &mut Session) {
+/// 唤醒挂起会话。`admission_open=false`（活跃生产者已满）时**不唤醒**——
+/// 2026-12-20 审计闭环：唤醒链不受准入闸的洞——攻击者轮换预置 N 个挂起
+/// 会话再并发 touch 全部，wake-respawn 无闸即恢复 N 路 ffmpeg 满载。
+/// 拒绝唤醒零代价（挂起态零 CPU），下次 touch 重试；合法用户并发观看
+/// 天然极低永不可达此分支
+fn wake_session(sg: &mut Session, admission_open: bool) {
+    if !admission_open {
+        return;
+    }
     if let Some(c) = &sg.child {
         proc_resume(c.id());
     } else if !sg.done && !sg.failed {
@@ -92,6 +106,13 @@ fn wake_session(sg: &mut Session) {
         respawn_locked(sg, frontier, t, None);
     }
     sg.suspended.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 唤醒准入判定——调用方必须持 sessions map 锁（计数与唤醒在同一锁域
+/// 串行=无 over-wake 竞态）。在途预订占额——否则 admission 潮+wake 潮
+/// 并发仍可超额
+fn wake_admission_open(tm_pending: &std::sync::atomic::AtomicUsize, map: &SessionMap) -> bool {
+    active_producer_count(map) + tm_pending.load(std::sync::atomic::Ordering::Relaxed) < MAX_ACTIVE_PRODUCERS
 }
 
 #[allow(clippy::too_many_arguments)] // 命令构建参数族内聚——ensure 同先例
@@ -518,8 +539,50 @@ fn remux_vod(ffmpeg: &Path, playlist: &Path, vod_tmp: &Path, vod: &Path) -> Resu
 /// 会话表——(文件 id, 设备档) 为键
 type SessionMap = HashMap<(u64, DeviceKind), std::sync::Arc<Mutex<Session>>>;
 
+/// 并发生产者上限（2026-12-20 审计根修）——LAN 攻击面闭环：观看门控只能
+/// 冻结"无人看"的会话，恶意/失控 LAN 客户端持续 touch 可让 片库×设备数
+/// 路 ffmpeg 全部保持活跃（每路 130-200%+ CPU=主机熔毁）。真实场景的并发
+/// 观看上限天然极低（家庭同时 2-3 台手持），4 路是宽裕余量；超限拒绝新建
+/// 生产者——消费端会话（共享他方产物零本地成本）与冷缓存命中不受限
+pub(crate) const MAX_ACTIVE_PRODUCERS: usize = 4;
+
+/// 冻结生产者内存上限（同轮审计闭环）——unix SIGSTOP 进程仍持 RSS
+/// （1080p 软解+x264 每路 50-150MB），轮换 touch 攻击可积累 片库×设备数
+/// 路冻结 ffmpeg=内存 exhaustion。超限把最老冻结会话转 kill-suspend 形态
+/// （child=None——Windows 同款语义，wake-respawn 统一从 frontier 续转）。
+/// 8 路冻结≈1GB 上限内的宽裕余量；remux 两平台豁免冻结故不在此列
+pub(crate) const MAX_FROZEN_PRODUCERS: usize = 8;
+
+/// 活跃生产者计数——持 child 且未终结未挂起的会话（真实消耗 CPU 的单元）。
+/// 挂起态零 CPU 不计；done/failed 无 child 自然被 child.is_some() 排除
+pub(crate) fn active_producer_count(map: &SessionMap) -> usize {
+    map.values()
+        .filter(|s| {
+            let sg = s.lock().unwrap();
+            sg.child.is_some() && !sg.suspended.load(std::sync::atomic::Ordering::Relaxed)
+        })
+        .count()
+}
+
+/// 准入预订 RAII——存活期间占一个生产者配额。Drop 归还；holder 必须在
+/// 会话入册后才放行——入册后 child 计数接管，切换瞬间不重不漏
+pub(crate) struct ProducerAdmission<'a> {
+    tm: &'a TranscodeManager,
+}
+
+impl Drop for ProducerAdmission<'_> {
+    fn drop(&mut self) {
+        self.tm.pending_producers.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub struct TranscodeManager {
     sessions: Mutex<SessionMap>,
+    /// 在途准入计数（2026-12-20 审计闭环）——check→insert 窗口内已预订但未
+    /// 入册的生产者。无此则并行 ensure 全体在彼此插入前过闸=上限形同虚设
+    /// （N 并发请求窗口=spawn 耗时数十 ms，攻击者放大无界）。计数只在
+    /// sessions map 锁内增减检查=check+预订原子，无 over-admit 竞态
+    pending_producers: std::sync::atomic::AtomicUsize,
     /// LRU 扫描自节流——磁盘 walk 成本高（几百目录×几百片），
     /// 任何调用方任意频率调用都安全（v1.0.1 审计修复：接线入 3s 循环的前提）
     last_lru_scan: Mutex<Option<Instant>>,
@@ -536,7 +599,11 @@ impl Default for TranscodeManager {
 
 impl TranscodeManager {
     pub fn new() -> Self {
-        Self { sessions: Mutex::new(HashMap::new()), last_lru_scan: Mutex::new(None) }
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            pending_producers: std::sync::atomic::AtomicUsize::new(0),
+            last_lru_scan: Mutex::new(None),
+        }
     }
 
     /// 已完成 remux 的 vod 路径——存在即 progressive 可播（决策层优先于 live）
@@ -754,6 +821,9 @@ impl TranscodeManager {
         let args = xcode_args(&prof, input, &dir, resume_at, None, layout, interlaced, src_fps);
 
 
+        // 预订 guard 持到本函数结束——覆盖 map 插入点，配额交接无缝
+        let _admission = self.producer_admission_check()?;
+
         let mut child = Command::new(ffmpeg)
             .args(&args)
             .stdout(Stdio::null())
@@ -901,6 +971,25 @@ impl TranscodeManager {
     }
 
     /// remux 切片 spawn——共享会话骨架但命令极简：视频 copy 音频转码
+    /// 并发生产者准入闸口（2026-12-20 审计根修）——spawn 前调用：超上限
+    /// 拒绝新建；成功返回预订 guard，**必须持有到 map 插入完成之后**——
+    /// 预订计数与在册 child 计数无缝交接，无重叠无空洞。seek/回填/唤醒的
+    /// respawn 不走此路（同会话续持既有槽位）。
+    /// 英文 ASCII 消息=3DS 字体豆腐约束（页面文本禁用中文的既有纪律）
+    fn producer_admission_check(&self) -> Result<ProducerAdmission<'_>, String> {
+        let map = self.sessions.lock().unwrap();
+        // check+预订同锁原子——并行 ensure 在此串行，over-admit 竞态不存在
+        let committed = active_producer_count(&map);
+        let reserved = self.pending_producers.load(std::sync::atomic::Ordering::Relaxed);
+        if committed + reserved >= MAX_ACTIVE_PRODUCERS {
+            return Err(format!(
+                "server busy: {MAX_ACTIVE_PRODUCERS} concurrent transcodes already active; stop another playback or retry shortly"
+            ));
+        }
+        self.pending_producers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(ProducerAdmission { tm: self })
+    }
+
     fn spawn_remux(
         &self,
         item: u64,
@@ -940,6 +1029,9 @@ impl TranscodeManager {
         args.push("-hls_segment_filename".into());
         args.push(segpat.into());
         args.push(playlist.into());
+        // remux 虽廉价仍是 ffmpeg 生产者——同一闸口防进程数无界（审计同轮闭环）
+        let _admission = self.producer_admission_check()?;
+
         let mut child = Command::new(ffmpeg)
             .args(&args)
             .stdout(Stdio::null())
@@ -1039,15 +1131,25 @@ impl TranscodeManager {
     /// 触碰会话（segment 请求=活跃证据）
     /// 访问刷新——vod/分片消费必须 touch，否则长片播放中被 evict 断播
     pub fn touch(&self, item: u64, dev: DeviceKind) {
-        if let Some(s) = self.sessions.lock().unwrap().get(&(item, dev)) {
+        let map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get(&(item, dev)) {
+            // 唤醒准入计数必须在锁任何会话之前——active_producer_count 内部
+            // 逐会话加锁，锁内重入=self-deadlock（std Mutex 非可重入）。
+            // 计数与唤醒同持 map 锁串行=无 over-wake 竞态；小 map 计数成本可忽略
+            let open = wake_admission_open(&self.pending_producers, &map);
             let mut sg = s.lock().unwrap();
             sg.last_touch = Instant::now();
             // 挂起会话一碰即醒——不等 3s 调度周期（3DS 暂停恢复场景消灭感知延迟）。
             // wake_session 统一两形态：unix 冻结进程 SIGCONT / Windows kill-suspend
-            // 从 frontier respawn（2026-12-15 Windows 门控根修）
+            // 从 frontier respawn（2026-12-15 Windows 门控根修）。
+            // 满员拒醒（2026-12-20 闭环）——留在挂起态零代价，下碰重试
             if sg.suspended.load(std::sync::atomic::Ordering::Relaxed) {
-                wake_session(&mut sg);
-                slog(&format!("watch-priority: item={item} 触摸即醒"));
+                if open {
+                    wake_session(&mut sg, true);
+                    slog(&format!("watch-priority: item={item} 触摸即醒"));
+                } else {
+                    slog(&format!("watch-priority: item={item} 唤醒满员拒绝——留挂起待重试"));
+                }
             }
             // LRU 活跃度落盘——内存 Instant 重启即失，mtime 才是持久证据。
             // 完成品重写 done.flag；进行中写 .warm——挂起追剧的 dir mtime
@@ -1153,6 +1255,34 @@ impl TranscodeManager {
         }
     }
 
+    /// 冻结内存上限执行（2026-12-20 审计闭环）——收集冻结带 child 会话，
+    /// 超 MAX_FROZEN_PRODUCERS 时按 last_touch 最老优先转 kill-suspend：
+    /// kill+wait 收尸、child=None——此后与 Windows 形态无别（monitor 存活
+    /// 等 wake-respawn、心跳照跳、唤醒从 frontier 续转——全部既有机制）。
+    /// 调用方持 map 锁；会话锁逐一手持不长嵌套
+    fn enforce_frozen_cap_locked(&self, map: &SessionMap) {
+        let mut frozen: Vec<(Instant, std::sync::Arc<Mutex<Session>>)> = map
+            .values()
+            .filter(|s| {
+                let sg = s.lock().unwrap();
+                sg.child.is_some() && sg.suspended.load(std::sync::atomic::Ordering::Relaxed)
+            })
+            .map(|s| (s.lock().unwrap().last_touch, s.clone()))
+            .collect();
+        while frozen.len() > MAX_FROZEN_PRODUCERS {
+            // 最老冻结=最不可能恢复——先转化
+            frozen.sort_by_key(|(t, _)| *t);
+            let (t, victim) = frozen.remove(0);
+            let mut sg = victim.lock().unwrap();
+            if let Some(mut c) = sg.child.take() {
+                let pid = c.id();
+                let _ = c.kill();
+                let _ = c.wait();
+                slog(&format!("frozen-cap: kill-convert pid={pid} touch={t:?}——冻结内存超限降级为 kill-suspend"));
+            }
+        }
+    }
+
     /// 观看门控调度（v0.9.13 引入，v0.9.15 语义反转为用户裁决）——
     /// ffmpeg 是资源猛兽（200%+ CPU/路+每路 3MB/s 写盘+成片 1-2GB 缓存）。
     /// 用户明确反对后台资产建设："硬盘空间宝贵，不要偷偷占用，实时转码就够用了"。
@@ -1169,6 +1299,12 @@ impl TranscodeManager {
         let map = self.sessions.lock().unwrap();
         let mut stopped = 0u32;
         let mut conted = 0u32;
+        // 唤醒准入的计数种子——循环外一次性计数（无会话锁在持=安全），
+        // 循环内按 freeze/wake 动作做增量维护。不得在持会话锁时调
+        // active_producer_count——内部逐会话重入加锁=self-deadlock；
+        // map 锁全程在持故 touch 无法穿插，增量记账精确（审计闭环）
+        let mut active_count = active_producer_count(&map)
+            + self.pending_producers.load(std::sync::atomic::Ordering::Relaxed);
         for s in map.values() {
             let mut sg = s.lock().unwrap();
             if sg.done || sg.failed {
@@ -1184,19 +1320,27 @@ impl TranscodeManager {
             if should_run && cur {
                 // 安全网路径（正常唤醒走 touch 即醒）——unix 冻结进程 SIGCONT；
                 // Windows kill-suspend 会话无 child 可续，wake_session 内部从
-                // frontier respawn（2026-12-15 Windows 门控根修后此路径真实可达）
-                wake_session(&mut sg);
-                conted += 1;
+                // frontier respawn（2026-12-15 Windows 门控根修后此路径真实可达）。
+                // 唤醒准入（2026-12-20 闭环）——增量记账满员拒醒；
+                // 唤醒成功即占一路配额（respawn/SIGCONT 后 child 在册）
+                if active_count < MAX_ACTIVE_PRODUCERS {
+                    wake_session(&mut sg, true);
+                    active_count += 1;
+                    conted += 1;
+                }
             } else if !should_run && !cur && sg.child.is_some() {
                 // child.is_some() 前提的双重作用：无可挂对象早退 +
                 // 保证 suspended 标志只落在生产者会话上（消费端永无 child
                 // 永不进挂起态——wake-respawn 不会误抢他方目录的关键构造）
                 if freeze_or_kill_child(&mut sg) {
                     sg.suspended.store(true, std::sync::atomic::Ordering::Relaxed);
+                    active_count = active_count.saturating_sub(1); // 冻结释放一路配额
                     stopped += 1;
                 }
             }
         }
+        // 冻结内存上限收口——本轮冻结后总量可能超限，最老者降级 kill-suspend
+        self.enforce_frozen_cap_locked(&map);
         if stopped > 0 || conted > 0 {
             slog(&format!("watch-priority: 挂起 {stopped} 路 / 唤醒 {conted} 路"));
         }
@@ -2274,6 +2418,221 @@ mod tests {
         assert_eq!(mk(false, None).progress_pct(), None);
         assert_eq!(mk(false, Some(0.0)).progress_pct(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 并发生产者准入闸口回归锁（2026-12-20 审计根修）——
+    /// 计数语义：持 child 未挂起=活跃生产者；挂起零 CPU 不计；无 child
+    /// （消费端/完成态）不计。闸口语义：满员拒新建且消息必须纯 ASCII
+    /// （3DS 字体豆腐纪律），腾出槽位即放行
+    #[cfg(unix)]
+    #[test]
+    fn producer_admission_cap_counts_and_rejects() {
+        let mk = |child: Option<std::process::Child>, suspended: bool| {
+            std::sync::Arc::new(Mutex::new(Session {
+                dir: PathBuf::from("/nonexistent-cap-test"),
+                started: Instant::now(),
+                last_touch: Instant::now(),
+                done: false,
+                failed: false,
+                child,
+                stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+                input_secs: None,
+                generation: 1,
+                input: PathBuf::from("/x"),
+                ffmpeg: PathBuf::from("/ff"),
+                layout: crate::input3d::Input3DFormat::Flat2D,
+                interlaced: false,
+                src_fps: 0.0,
+                last_restart: None,
+                dev: crate::lanserver::device::DeviceKind::N3ds,
+                remux: false,
+                suspended: std::sync::atomic::AtomicBool::new(suspended),
+            }))
+        };
+        let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let tm = TranscodeManager::new();
+        // 逐路填入生产者——计数必须精确跟随
+        let mut guards = Vec::new();
+        for i in 0..MAX_ACTIVE_PRODUCERS {
+            let sess = mk(Some(spawn_sleep()), false);
+            tm.sessions.lock().unwrap().insert((i as u64, crate::lanserver::device::DeviceKind::N3ds), sess);
+            guards.push(i);
+            let map = tm.sessions.lock().unwrap();
+            assert_eq!(active_producer_count(&map), i + 1, "第 {} 路计入", i + 1);
+        }
+        // 满员拒新建——消息必须纯 ASCII（3DS 豆腐纪律）
+        let err = tm.producer_admission_check().err().expect("满员必须拒");
+        assert!(err.is_ascii(), "拒绝消息纯 ASCII（3DS 字体纪律）: {err}");
+        assert!(err.contains("server busy"), "拒绝消息语义: {err}");
+        // 挂起一路=槽位释放（零 CPU 不计数）——放行恢复
+        {
+            let map = tm.sessions.lock().unwrap();
+            let s = map.get(&(0u64, crate::lanserver::device::DeviceKind::N3ds)).unwrap().clone();
+            drop(map);
+            s.lock().unwrap().suspended.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        {
+            // 预订语义锁：挂起释放后仅剩 1 空槽——第一笔预订成功且占满配额，
+            // 持 guard 期间第二笔必须被拒（check→insert 窗口竞态的回归锁）；
+            // guard 落即归还，再订即通——RAII 无泄漏
+            let g1 = tm.producer_admission_check().map_err(|e| format!("挂起释放槽位必须放行: {e}")).unwrap();
+            assert!(tm.producer_admission_check().is_err(), "预订占槽期间必须拒超额");
+            drop(g1);
+        }
+        tm.producer_admission_check().map_err(|e| format!("guard 归还后必须放行: {e}")).unwrap();
+        // 消费端会话（child=None）不占配额
+        {
+            let mut map = tm.sessions.lock().unwrap();
+            map.insert((99u64, crate::lanserver::device::DeviceKind::N3ds), mk(None, false));
+            assert_eq!(active_producer_count(&map), MAX_ACTIVE_PRODUCERS - 1, "无 child 不计入");
+        }
+        // 清理纪律：sleep 是孤儿风险——kill+wait 全收（僵尸 pid 复用教训）
+        let drained: Vec<_> = tm.sessions.lock().unwrap().drain().collect();
+        for (_, s) in drained {
+            if let Some(c) = s.lock().unwrap().child.as_mut() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        let _ = guards;
+    }
+
+    /// 冻结内存上限回归锁（2026-12-20 审计闭环）——超限最老先转
+    /// kill-suspend（child=None 但进程真死=已收割）、余量内冻结保留、
+    /// 计数精确收敛到上限。轮换攻击的内存 exhaustion 防线
+    #[cfg(unix)]
+    #[test]
+    fn frozen_cap_kill_converts_oldest_beyond_limit() {
+        let mk = |child: Option<std::process::Child>, suspended: bool, touch_age_ms: u64| {
+            std::sync::Arc::new(Mutex::new(Session {
+                dir: PathBuf::from("/nonexistent-frozen-cap-test"),
+                started: Instant::now(),
+                last_touch: Instant::now() - Duration::from_millis(touch_age_ms),
+                done: false,
+                failed: false,
+                child,
+                stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+                input_secs: None,
+                generation: 1,
+                input: PathBuf::from("/x"),
+                ffmpeg: PathBuf::from("/ff"),
+                layout: crate::input3d::Input3DFormat::Flat2D,
+                interlaced: false,
+                src_fps: 0.0,
+                last_restart: None,
+                dev: crate::lanserver::device::DeviceKind::N3ds,
+                remux: false,
+                suspended: std::sync::atomic::AtomicBool::new(suspended),
+            }))
+        };
+        let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let tm = TranscodeManager::new();
+        let devk = crate::lanserver::device::DeviceKind::N3ds;
+        // 上限+2 路冻结——touch 时间戳递变老（id 越小越老=越该先被转化）
+        let total = MAX_FROZEN_PRODUCERS + 2;
+        for i in 0..total {
+            let age = (total - i) as u64 * 1000; // id0 最老
+            tm.sessions.lock().unwrap().insert((i as u64, devk), mk(Some(spawn_sleep()), true, age));
+        }
+        {
+            let map = tm.sessions.lock().unwrap();
+            tm.enforce_frozen_cap_locked(&map);
+        }
+        let map = tm.sessions.lock().unwrap();
+        // 两路最老（id 0/1）必须 child=None——kill-convert 已完成收割
+        for old in 0..2u64 {
+            let sg = map.get(&(old, devk)).unwrap().lock().unwrap();
+            assert!(sg.child.is_none(), "最老 id={old} 必须被 kill-convert");
+            assert!(sg.suspended.load(std::sync::atomic::Ordering::Relaxed), "挂起标志保留——wake-respawn 语义依赖");
+        }
+        // 余量内 id2.. 必须保留冻结 child
+        let mut survivors = Vec::new();
+        for keep in 2..total as u64 {
+            let sg = map.get(&(keep, devk)).unwrap().lock().unwrap();
+            assert!(sg.child.is_some(), "余量内 id={keep} 必须保留冻结");
+            survivors.push(keep);
+        }
+        // 精确收敛——冻结带 child 计数==上限
+        let frozen_with_child = map.values().filter(|s| {
+            let sg = s.lock().unwrap();
+            sg.child.is_some() && sg.suspended.load(std::sync::atomic::Ordering::Relaxed)
+        }).count();
+        assert_eq!(frozen_with_child, MAX_FROZEN_PRODUCERS, "精确收敛到上限");
+        drop(map);
+        // 清理纪律：存活 sleep kill+wait 全收
+        let drained: Vec<_> = tm.sessions.lock().unwrap().drain().collect();
+        for (_, s) in drained {
+            if let Some(c) = s.lock().unwrap().child.as_mut() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    /// 唤醒准入门控回归锁（2026-12-20 审计闭环）——满员时 touch 不得唤醒
+    /// 挂起会话（唤醒链绕过准入闸=上限失效的攻击面）；槽位释放后同碰即醒。
+    /// 轮换预置+并发唤醒的组合拳防线
+    #[cfg(unix)]
+    #[test]
+    fn wake_denied_when_cap_full_then_wakes_after_free() {
+        let mk = |child: Option<std::process::Child>, suspended: bool| {
+            std::sync::Arc::new(Mutex::new(Session {
+                dir: PathBuf::from("/nonexistent-wake-gate-test"),
+                started: Instant::now(),
+                last_touch: Instant::now(),
+                done: false,
+                failed: false,
+                child,
+                stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+                input_secs: None,
+                generation: 1,
+                input: PathBuf::from("/x"),
+                ffmpeg: PathBuf::from("/ff"),
+                layout: crate::input3d::Input3DFormat::Flat2D,
+                interlaced: false,
+                src_fps: 0.0,
+                last_restart: None,
+                dev: crate::lanserver::device::DeviceKind::N3ds,
+                remux: false,
+                suspended: std::sync::atomic::AtomicBool::new(suspended),
+            }))
+        };
+        let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let tm = TranscodeManager::new();
+        let devk = crate::lanserver::device::DeviceKind::N3ds;
+        // 满员活跃生产者 id 0..MAX
+        for i in 0..MAX_ACTIVE_PRODUCERS {
+            tm.sessions.lock().unwrap().insert((i as u64, devk), mk(Some(spawn_sleep()), false));
+        }
+        // 挂起等待者 id=99——child 在（冻结形态，唤醒=SIGCONT 无需真 ffmpeg spawn）
+        tm.sessions.lock().unwrap().insert((99u64, devk), mk(Some(spawn_sleep()), true));
+        // 满员 touch——必须留挂起（唤醒链不受闸的洞回归锁）
+        tm.touch(99, devk);
+        {
+            let map = tm.sessions.lock().unwrap();
+            let sg = map.get(&(99u64, devk)).unwrap().lock().unwrap();
+            assert!(sg.suspended.load(std::sync::atomic::Ordering::Relaxed), "满员必须拒醒——唤醒链绕过准入即上限失效");
+        }
+        // 一路转挂起=配额释放——再碰即醒
+        {
+            let map = tm.sessions.lock().unwrap();
+            map.get(&(0u64, devk)).unwrap().lock().unwrap()
+                .suspended.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        tm.touch(99, devk);
+        {
+            let map = tm.sessions.lock().unwrap();
+            let sg = map.get(&(99u64, devk)).unwrap().lock().unwrap();
+            assert!(!sg.suspended.load(std::sync::atomic::Ordering::Relaxed), "槽位释放后必须即醒");
+        }
+        // 清理纪律：kill+wait 全收
+        let drained: Vec<_> = tm.sessions.lock().unwrap().drain().collect();
+        for (_, s) in drained {
+            if let Some(c) = s.lock().unwrap().child.as_mut() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
     }
 
     /// holes 记账——追加合并相邻/重叠区间（跳转驱动的收敛不变量）

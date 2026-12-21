@@ -10,6 +10,12 @@ jobs:
   audit:
     name: 依赖供应链漏洞扫描（cargo audit）
     runs-on: ubuntu-latest
+    # checks:write——action 扫描后建 Check Run 汇报结果；默认 GITHUB_TOKEN
+    # 无此权限则 "Resource not accessible by integration" 假败（扫描本身
+    # 零漏洞也红——2026-12-21 首轮实证）
+    permissions:
+      checks: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       # SHA 钉版——与仓库 FFmpeg 钉版同源纪律：action 自身也是供应链。

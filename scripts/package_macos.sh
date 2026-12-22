@@ -24,12 +24,20 @@ cp assets/licenses/ffmpeg-gplv3.txt "$APP_DIR/Contents/Resources/licenses/"
 # 捆绑 ffmpeg/ffprobe（开发者需先下载静态构建到 bin/）
 if [ -f bin/ffmpeg ] && [ -f bin/ffprobe ]; then
     cp bin/ffmpeg bin/ffprobe "$APP_DIR/Contents/Resources/bin/"
-    chmod +x "$APP_DIR/Contents/Resources/bin/"*
     echo "    ffmpeg 已捆绑"
 else
     echo "FATAL: bin/ffmpeg|ffprobe 不存在——发布包必须捆绑静态 ffmpeg（先跑 scripts/fetch_ffmpeg.sh）"
     exit 1
 fi
+# yt-dlp 捆绑（URL Relay 在线观看——缺失=在线功能整体死亡，视同致命）
+if [ -f bin/yt-dlp ]; then
+    cp bin/yt-dlp "$APP_DIR/Contents/Resources/bin/"
+    echo "    yt-dlp 已捆绑"
+else
+    echo "FATAL: bin/yt-dlp 不存在——在线观看功能必须捆绑（先跑 scripts/fetch_ffmpeg.sh）"
+    exit 1
+fi
+chmod +x "$APP_DIR/Contents/Resources/bin/"*
 
 # 图标（可选）
 if [ -f assets/icon.icns ]; then

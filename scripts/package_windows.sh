@@ -13,6 +13,14 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/bin"
 cp target/release/retrovid.exe "$STAGE/"
 cp bin/ffmpeg.exe bin/ffprobe.exe "$STAGE/bin/"
+# yt-dlp 捆绑（URL Relay 在线观看——缺失视同致命，与 macOS 同纪律）
+if [ -f bin/yt-dlp.exe ]; then
+    cp bin/yt-dlp.exe "$STAGE/bin/"
+    echo "    yt-dlp 已捆绑"
+else
+    echo "FATAL: bin/yt-dlp.exe 不存在——在线观看功能必须捆绑（先跑 fetch_ffmpeg_win.sh）"
+    exit 1
+fi
 # 许可证随包分发
 mkdir -p "$STAGE/licenses"
 cp assets/fonts/OFL.txt "$STAGE/licenses/"

@@ -13,6 +13,14 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/bin"
 cp target/release/retrovid "$STAGE/"
 cp bin/ffmpeg bin/ffprobe "$STAGE/bin/"
+# yt-dlp 捆绑（URL Relay 在线观看——缺失视同致命）
+if [ -f bin/yt-dlp ]; then
+    cp bin/yt-dlp "$STAGE/bin/"
+    echo "    yt-dlp 已捆绑"
+else
+    echo "FATAL: bin/yt-dlp 不存在——在线观看功能必须捆绑（先跑 scripts/fetch_ffmpeg.sh）"
+    exit 1
+fi
 chmod +x "$STAGE/bin/"*
 mkdir -p "$STAGE/licenses"
 cp assets/fonts/OFL.txt "$STAGE/licenses/"

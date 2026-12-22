@@ -105,3 +105,31 @@ else
   exit 1
 fi
 echo "ffmpeg ready: $(bin/ffmpeg -version 2>/dev/null | head -1 | cut -c1-70)"
+
+# ═══ yt-dlp 捆绑（URL Relay——docs/URL_RELAY.md 裁决：绑定本地二进制，
+# 不做运行时自更新；失效窗口=hotfix 发版响应）═══
+# 钉版供应链同 ffmpeg 纪律：版本固定+仓库内 sha256 核验。摘要对照上游
+# release SHA2-256SUMS（2026.12.12）；升级=人工审核后同步版本与摘要
+YTDLP_VER="2026.12.12"
+case "$OS/$ARCH" in
+  macos/*)        YTDLP_ASSET="yt-dlp_macos";        YTDLP_SHA256="1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619" ;;
+  linux/amd64)    YTDLP_ASSET="yt-dlp_linux";        YTDLP_SHA256="57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a" ;;
+  linux/arm64)    YTDLP_ASSET="yt-dlp_linux_aarch64"; YTDLP_SHA256="13bfe554bc33a4c476a57f95484ddc3003a67d57381002ce2193005b84cbb81a" ;;
+  *) echo "FATAL: no yt-dlp asset for $OS/$ARCH"; exit 1 ;;
+esac
+yurl="https://github.com/yt-dlp/yt-dlp/releases/download/$YTDLP_VER/$YTDLP_ASSET"
+echo "==> $yurl"
+download_resumable "$yurl" "$TMPD/yt-dlp" 300 "$YTDLP_SHA256"
+actual="$(sha256_of "$TMPD/yt-dlp")"
+[ "$YTDLP_SHA256" = "$actual" ] || { echo "FATAL: sha256 mismatch for yt-dlp: expected=$YTDLP_SHA256 actual=$actual"; exit 1; }
+echo "    sha256 verified: ${actual:0:16}..."
+cp "$TMPD/yt-dlp" bin/yt-dlp
+chmod +x bin/yt-dlp
+# 能力门：版本输出一致（二进制健康证据——损坏/架构错配即失败）
+yver="$(bin/yt-dlp --version 2>/dev/null || true)"
+if [ "$yver" = "$YTDLP_VER" ]; then
+  echo "yt-dlp ready: $yver"
+else
+  echo "FATAL: yt-dlp version mismatch or broken binary: got '$yver' want '$YTDLP_VER'"
+  exit 1
+fi

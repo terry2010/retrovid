@@ -100,3 +100,23 @@ else
   exit 1
 fi
 echo "ffmpeg ready: $(bin/ffmpeg.exe -version 2>/dev/null | head -1 | cut -c1-70)"
+
+# ═══ yt-dlp 捆绑（URL Relay——钉版+sha256 同 ffmpeg 纪律）═══
+# x64 资产；arm64 windows 未入 CI 矩阵（入矩时补 yt-dlp_arm64.exe 钉版）
+YTDLP_VER="2026.12.12"
+YTDLP_SHA256="4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
+yurl="https://github.com/yt-dlp/yt-dlp/releases/download/$YTDLP_VER/yt-dlp.exe"
+echo "==> $yurl"
+download_resumable "$yurl" "$TMPD/yt-dlp.exe" 300 "$YTDLP_SHA256"
+actual="$(sha256_of "$TMPD/yt-dlp.exe")"
+[ "$YTDLP_SHA256" = "$actual" ] || { echo "FATAL: sha256 mismatch for yt-dlp.exe: expected=$YTDLP_SHA256 actual=$actual"; exit 1; }
+echo "    sha256 verified: ${actual:0:16}..."
+cp "$TMPD/yt-dlp.exe" bin/yt-dlp.exe
+# 能力门：版本输出一致
+yver="$(bin/yt-dlp.exe --version 2>/dev/null || true)"
+if [ "$yver" = "$YTDLP_VER" ]; then
+  echo "yt-dlp ready: $yver"
+else
+  echo "FATAL: yt-dlp.exe version mismatch or broken: got '$yver' want '$YTDLP_VER'"
+  exit 1
+fi

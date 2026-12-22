@@ -542,21 +542,29 @@ fn entry_from_flat(ytdlp: &Path, e: &serde_json::Value, proxy: Option<&str>) -> 
 
 /// yt-dlp 二进制定位——与 ffmpeg 同管道纪律（bundled 优先，dev 环境 bin/）
 pub fn locate_ytdlp() -> Option<PathBuf> {
-    // bundled：与可执行文件同目录 bin/ 下（安装布局）或仓库 bin/（开发布局）
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        for cand in [
-            dir.join("bin").join(exe_name()),
-            dir.join("../bin").join(exe_name()),
-            dir.join("../../bin").join(exe_name()),
-        ] {
+    // 与 ffmpeg bundled_dir 同款走查（实证模式直接复刻）——exe 向上逐级
+    // 找 bin/ 与 Resources/bin/：覆盖 target/debug、deps、.app 布局。
+    // 初版只查三级固定相对路径，.app 的 Contents/Resources/bin 完全
+    // 够不着——bundled 了也找不到=发布即死（打包审计抓获）
+    let exe = std::env::current_exe().ok();
+    let mut dir = exe.as_ref().and_then(|e| e.parent()).map(|p| p.to_path_buf());
+    for _ in 0..6 {
+        let Some(d) = dir.clone() else { break };
+        for cand in [d.join("bin").join(exe_name()), d.join("Resources").join("bin").join(exe_name())] {
             if cand.exists() {
                 return Some(cand);
             }
         }
+        dir = d.parent().map(|p| p.to_path_buf());
     }
-    // PATH 兜底——dev/CI 场景（手写 PATH 扫描，不引 which 依赖）
+    // CWD/bin 兜底（cargo test 开发布局——测试二进制在 deps/ 深层）
+    if let Ok(cwd) = std::env::current_dir() {
+        let c = cwd.join("bin").join(exe_name());
+        if c.exists() {
+            return Some(c);
+        }
+    }
+    // PATH 兜底——用户自装场景
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let cand = dir.join(exe_name());

@@ -14,7 +14,9 @@ use super::remote::Site;
 /// 站点级出口裁决——返回 None=直连，Some=代理 URL
 pub fn for_site(site: Site, setting: &str) -> Option<String> {
     if site == Site::Bilibili {
-        return None; // 恒直连纪律
+        // 恒直连纪律——空串哨兵（显式直连）而非 None（自动/env 回退）：
+        // ureq/yt-dlp 的 env 自动探测在代理机器上会无声劫持 B站流量绕路
+        return Some(String::new());
     }
     for_youtube(setting)
 }
@@ -23,7 +25,8 @@ pub fn for_site(site: Site, setting: &str) -> Option<String> {
 /// "direct"=用户显式直连；URL 串（http:// 开头）=显式代理；其他（含 auto）=自动探测
 pub fn for_youtube(setting: &str) -> Option<String> {
     match setting {
-        "direct" => return None,
+        // 空串=显式直连哨兵（与 None=自动无果 区分——yt-dlp 语义见 remote.rs）
+        "direct" => return Some(String::new()),
         s if s.starts_with("http://") || s.starts_with("https://") || s.starts_with("socks") => {
             return Some(s.to_string())
         }
@@ -147,13 +150,14 @@ mod tests {
 
     #[test]
     fn bilibili_always_direct() {
-        assert_eq!(for_site(Site::Bilibili, "http://127.0.0.1:7890"), None);
-        assert_eq!(for_site(Site::Bilibili, "auto"), None);
+        // 空串哨兵=显式直连——env 代理机器上 B站流量不被劫持（三态语义）
+        assert_eq!(for_site(Site::Bilibili, "http://127.0.0.1:7890").as_deref(), Some(""));
+        assert_eq!(for_site(Site::Bilibili, "auto").as_deref(), Some(""));
     }
 
     #[test]
     fn explicit_setting_wins() {
-        assert_eq!(for_youtube("direct"), None);
+        assert_eq!(for_youtube("direct").as_deref(), Some(""));
         assert_eq!(for_youtube("http://127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"));
     }
 

@@ -170,13 +170,30 @@ fn classify_stderr(stderr: &str) -> RemoteError {
 /// 子进程输出+超时装甲——超时即杀（挂死防护纪律：网络子进程不可裸 wait）
 fn run_timeout(cmd: &mut Command, timeout: std::time::Duration) -> Result<std::process::Output, String> {
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("spawn: {e}"))?;
-    // 超时等待——轮询 try_wait 简易装甲（子进程量级小，50ms 粒度足够）
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                return child.wait_with_output().map_err(|e| format!("output: {e}"));
+    // 双管道引流线程——装甲的另一半（实证：YouTube 解析 JSON 500KB+
+    // 撑爆 64KB 管道缓冲，子进程写阻塞永不退出=假超时；B站小 JSON
+    // 恰好逃生让此缺陷隐蔽存活）。wait_with_output 只在 exit 后 drain
+    // 来不及——引流必须与等待并行
+    fn drain(pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut p = pipe;
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match std::io::Read::read(&mut p, &mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
             }
+            buf
+        })
+    }
+    let out_h = child.stdout.take().map(drain);
+    let err_h = child.stderr.take().map(drain);
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
             Ok(None) => {
                 if start.elapsed() > timeout {
                     let _ = child.kill();
@@ -185,15 +202,25 @@ fn run_timeout(cmd: &mut Command, timeout: std::time::Duration) -> Result<std::p
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            Err(e) => return Err(format!("wait: {e}")),
+            Err(e) => break Err(format!("wait: {e}")),
         }
-    }
+    };
+    let status = status?;
+    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr })
 }
 
 /// yt-dlp 通用调用——显式 proxy 覆盖 env 歧义（空串=直连语义也是显式的）
 fn ytdlp_cmd(ytdlp: &Path, proxy: Option<&str>) -> Command {
     let mut c = Command::new(ytdlp);
-    c.arg("--proxy").arg(proxy.unwrap_or(""));
+    // 三态语义（实证：None 传空串=显式禁代理，会杀死 env 回退——
+    // GFW 机器上系统代理关闭+env 代理生效的 TUN/clash 场景全灭）：
+    // None=省略旗标，yt-dlp 原生 env 探测生效；Some("")=显式直连；
+    // Some(url)=显式代理
+    if let Some(p) = proxy {
+        c.arg("--proxy").arg(p);
+    }
     // 不读用户配置——用户自装 yt-dlp 的配置可能含奇诡参数破坏输出形态
     c.arg("--no-config");
     // 颜色/进度全灭——stderr 解析与体积卫生
@@ -246,6 +273,14 @@ fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, 
     for f in &formats {
         let url = f.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
         if url.is_empty() {
+            continue;
+        }
+        // HLS 清单格式整类排除（实证：jNQXAC9IVRw 240p 池内 m3u8_native
+        // 与 https 并存，同高分同 avc 排序无区分随机选中——ffmpeg 收到
+        // 播放列表文本报 invalid data；更深处：m3u8 内嵌分片 URL 是
+        // googlevideo 直链，ffmpeg 会绕桥直连，窗口化架构结构性失效）
+        let proto = f.get("protocol").and_then(|x| x.as_str()).unwrap_or("");
+        if proto.starts_with("m3u8") || proto.contains("m3u8") {
             continue;
         }
         let vc = f.get("vcodec").and_then(|x| x.as_str()).unwrap_or("none");

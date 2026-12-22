@@ -294,3 +294,41 @@ fn bilibili_bridge_path_live() {
     srv.shared.transcoder.kill_all();
     drop(srv);
 }
+
+
+/// YouTube 生产路径全真 e2e——桥+代理自动探测+ip 绑定容错全链。
+/// 手动门；需要本机 YouTube 可达（直连/TUN/系统代理/env 任一）
+#[test]
+#[ignore]
+fn youtube_bridge_path_live() {
+    let ff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg");
+    let fp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffprobe");
+    let srv = LanServer::start(ff, fp, 18745);
+    let ytdlp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/yt-dlp");
+    assert!(ytdlp.exists());
+    *srv.shared.online.ytdlp.lock().unwrap() = Some(ytdlp);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let port = srv.shared.status.read().unwrap().port;
+    // Me at the zoo——YouTube 史上第一部片，19s 稳定存在
+    let entry = srv.shared.online.register(remote::RemoteEntry {
+        site: remote::Site::YouTube,
+        vid: "jNQXAC9IVRw".into(),
+        url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
+        title: "Me at the zoo".into(),
+        duration_secs: 19,
+        uploader: "jawed".into(),
+    }, true);
+    let (status, _h, body) = http_get(port, &format!("/live/{}/3ds/index.m3u8", entry.id), None);
+    let text = String::from_utf8_lossy(&body).to_string();
+    println!("status={status} head: {}", &text[..text.len().min(150)]);
+    if status != 200 {
+        if let Some(sess) = srv.shared.transcoder.session_of(entry.id, lanserver::device::DeviceKind::N3ds) {
+            let tail = sess.lock().unwrap().stderr_tail.lock().unwrap().clone();
+            println!("STDERR TAIL:\n{tail}");
+        }
+    }
+    assert_eq!(status, 200, "YouTube 全链播放列表必须 200: {text}");
+    assert!(text.contains("#EXTM3U"));
+    srv.shared.transcoder.kill_all();
+    drop(srv);
+}

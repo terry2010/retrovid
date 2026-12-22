@@ -93,12 +93,18 @@ fn fetch_window(
     start: u64,
     end: u64,
 ) -> Result<(u16, Vec<u8>, Option<u64>), String> {
-    let agent = match &target.proxy {
+    // 三态出口语义（与 yt-dlp 侧严格对齐——同出口是 ip= 绑定的命根）：
+    // Some(url)=显式代理；Some("")=显式直连，必须 .proxy(None) 显式抹除——
+    //   ureq Config::default() 自动读 env（实证源码 config.rs:1073），
+    //   不抹则 B站恒直连纪律在 env 代理机器上无声失守；
+    // None=自动——保留 env 回退（builder 默认值即 env 探测结果）
+    let agent: ureq::Agent = match target.proxy.as_deref() {
+        Some("") => ureq::Agent::config_builder().proxy(None).build().into(),
         Some(p) => {
             let proxy = ureq::Proxy::new(p).map_err(|e| format!("proxy parse: {e}"))?;
             ureq::Agent::config_builder().proxy(Some(proxy)).build().into()
         }
-        None => ureq::Agent::new_with_defaults(),
+        None => ureq::Agent::config_builder().build().into(),
     };
     let mut req = agent.get(&target.url).header("Range", &format!("bytes={start}-{end}"));
     for (k, v) in &target.headers {

@@ -1252,6 +1252,7 @@ async fn hls_playlist_relay(
         // ffmpeg 只见 localhost 裸 HTTP：TLS/反爬头/range/代理全在桥层
         let port = shared.status.read().unwrap().port;
         let upstream_of = |url: &str, proxy: Option<String>| {
+            // 空串哨兵透传——桥层三分显式直连/自动/代理（relaybridge.rs 注释）
             shared.bridge.register(super::relaybridge::UpstreamTarget {
                 url: url.to_string(),
                 headers: super::relaybridge::parse_ffmpeg_headers(&rv.headers),

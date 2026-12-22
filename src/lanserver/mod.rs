@@ -14,6 +14,7 @@ pub mod qr;
 pub mod remote;
 pub mod online;
 pub mod proxysense;
+pub mod relaybridge;
 pub mod transcode;
 
 use std::collections::VecDeque;
@@ -34,6 +35,8 @@ pub struct Shared {
     pub probe_cache: Mutex<std::collections::HashMap<PathBuf, (u64, crate::ffmpeg::probe::ProbeResult)>>,
     /// 在线观看（URL Relay）注册表——docs/URL_RELAY.md
     pub online: online::OnlineState,
+    /// 窗口化中转桥注册表（URL Relay——见 relaybridge.rs 模块头）
+    pub bridge: relaybridge::Bridge,
 }
 
 /// 服务条目——转换队列文件的投影（input 为内容源，output 存在时优先直发）
@@ -164,6 +167,7 @@ impl LanServer {
             ffprobe,
             probe_cache: Mutex::new(std::collections::HashMap::new()),
             online: online::OnlineState::default(),
+            bridge: relaybridge::Bridge::default(),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();
@@ -346,6 +350,7 @@ mod tests {
             ffprobe: std::path::PathBuf::from("/fp"),
             probe_cache: Mutex::new(std::collections::HashMap::new()),
             online: online::OnlineState::default(),
+            bridge: relaybridge::Bridge::default(),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();
@@ -393,6 +398,7 @@ mod tests {
             ffprobe: std::path::PathBuf::from("/fp"),
             probe_cache: Mutex::new(std::collections::HashMap::new()),
             online: online::OnlineState::default(),
+            bridge: relaybridge::Bridge::default(),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();

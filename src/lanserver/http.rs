@@ -78,6 +78,7 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/online/{site}", get(online_site_page))
         .route("/online/{site}/search", get(online_search))
         .route("/online/play/{oid}", get(online_player_page))
+        .route("/relay/up/{key}", get(super::relaybridge::relay_upstream))
         .route("/online/related/{oid}", get(online_related_page))
         .route("/{dev}", get(index_manual))
         .with_state(shared)
@@ -1247,12 +1248,30 @@ async fn hls_playlist_relay(
             }
             Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
         };
+        // 窗口化桥接管取流（§11.3 两站统一架构）——上游目标注册，
+        // ffmpeg 只见 localhost 裸 HTTP：TLS/反爬头/range/代理全在桥层
+        let port = shared.status.read().unwrap().port;
+        let upstream_of = |url: &str, proxy: Option<String>| {
+            shared.bridge.register(super::relaybridge::UpstreamTarget {
+                url: url.to_string(),
+                headers: super::relaybridge::parse_ffmpeg_headers(&rv.headers),
+                proxy,
+            })
+        };
+        let proxy_setting2 = shared.online.proxy_setting.lock().unwrap().clone();
+        let proxy = super::proxysense::for_site(entry.meta.site, &proxy_setting2);
+        let vkey = upstream_of(&rv.video_url, proxy.clone());
+        let vurl = format!("http://127.0.0.1:{port}/relay/up/{vkey}");
+        let aurl = rv.audio_url.as_deref().map(|a| {
+            let k = upstream_of(a, proxy);
+            format!("http://127.0.0.1:{port}/relay/up/{k}")
+        });
         let sess = shared.transcoder.ensure_relay(
             id,
             d,
-            &rv.video_url,
-            rv.audio_url.as_deref(),
-            &rv.headers,
+            &vurl,
+            aurl.as_deref(),
+            "",
             &shared.ffmpeg,
             Some(rv.entry.duration_secs as f64),
             rv.fps,

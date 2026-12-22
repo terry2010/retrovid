@@ -12,6 +12,7 @@ categories = ["multimedia::video", "multimedia::encoding", "gui"]
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8"
+bytes = "1"
 chardetng = "1.0.0"
 eframe = "0.38.0"
 egui = "0.38.0"
@@ -30,6 +31,7 @@ sha2 = "0.11.3"
 sys-locale = "0.3.2"
 thiserror = "2.0.21"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
+tokio-stream = "0.1"
 toml = "1.2.3"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["fs"] }

@@ -1,0 +1,265 @@
+//! 窗口化中转桥（URL Relay 核心——docs/URL_RELAY.md §4/§11.3）——
+//! 远程直链的统一取流层。ffmpeg 只跟 localhost 桥讲话（裸 HTTP 无 TLS
+//! 无代理无反爬头），桥对上游完成全部脏活：
+//!
+//! ① YouTube googlevideo：开放/大窗 range 必 403——桥把字节流切成 1MB
+//!    闭窗逐段上游（实证窗口尺寸见 §10）
+//! ② B站 CDN：无 Range 裸 GET 必 567+完整浏览器头必需——桥的上游请求
+//!    恒带 range+yt-dlp 原样头部
+//! ③ ffmpeg 静态 openssl 的 CA 搜索路径缺陷/零 HTTPS 代理支持——rustls
+//!    自带 webpki 根+ureq CONNECT 代理，全部结构性消失
+//! ④ 错误自愈：上游中途失败时桥**故意截断**响应体（承诺 Content-Length
+//!    不足额交付）——ffmpeg `-reconnect` 家族把不完整 EOF 当可重试错误，
+//!    自动携当前位置 Range 重连，桥无状态服务新窗口=断流自愈合
+//!
+//! 无状态纪律：桥不缓存任何字节/不记会话——每个请求独立翻译，重连即新生。
+//! 注册表只存上游目标（URL+头+代理），键过期随 relay 会话蒸发。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// 上游窗口尺寸——googlevideo 实证上限内（§10：1MB 206 稳定/大窗 403）
+const WINDOW: u64 = 1024 * 1024;
+/// 单目标流量护栏——防异常上游/客户端把桥变黑洞（512MB 远超任何单片需求）
+const MAX_RELAY_BYTES: u64 = 512 * 1024 * 1024;
+
+/// 上游目标——一次解析的产物。headers 为解析后的键值对
+/// （remote.rs 产出 ffmpeg 串格式，注册时拆回——单向管道不回流）
+#[derive(Clone, Debug)]
+pub struct UpstreamTarget {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// 代理 URL（CONNECT/socks——ureq 形态）；None=直连
+    pub proxy: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Bridge {
+    targets: Mutex<HashMap<u64, Arc<UpstreamTarget>>>,
+    next_key: AtomicU64,
+}
+
+impl Bridge {
+    /// 注册上游目标返回键——键空间独立小整数十进位（URL 路径短，3DS 友好）
+    pub fn register(&self, t: UpstreamTarget) -> u64 {
+        let key = self.next_key.fetch_add(1, Ordering::Relaxed) + 1;
+        self.targets.lock().unwrap().insert(key, Arc::new(t));
+        key
+    }
+
+    pub fn unregister(&self, key: u64) {
+        self.targets.lock().unwrap().remove(&key);
+    }
+
+    pub fn get(&self, key: u64) -> Option<Arc<UpstreamTarget>> {
+        self.targets.lock().unwrap().get(&key).cloned()
+    }
+}
+
+/// ffmpeg `-headers` 串（"K: v\r\n"×N）拆回键值对——桥注册的输入整形
+pub fn parse_ffmpeg_headers(s: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in s.split("\r\n") {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once(": ") {
+            // Range 注入是 ffmpeg 侧补丁——桥自己管理 range，剔除防重复
+            if k.eq_ignore_ascii_case("range") {
+                continue;
+            }
+            out.push((k.to_string(), v.to_string()));
+        }
+    }
+    out
+}
+
+/// Range 头解析——"bytes=123-" / "bytes=123-456" / None→(0,None)
+/// 畸形按无 range 处理（容错优于拒绝——ffmpeg 不会发畸形，防御纵深）
+pub fn parse_range(h: Option<&str>) -> (u64, Option<u64>) {
+    let Some(h) = h else { return (0, None) };
+    let Some(spec) = h.strip_prefix("bytes=") else { return (0, None) };
+    let Some((a, b)) = spec.split_once('-') else { return (0, None) };
+    let start = a.parse().unwrap_or(0);
+    let end = if b.is_empty() { None } else { b.parse().ok() };
+    (start, end)
+}
+
+/// 单次上游窗口拉取——返回 (状态码, 字节, 总长（content-range 解析）)
+/// 网络/协议错误即 Err——调用方决定截断语义
+fn fetch_window(
+    target: &UpstreamTarget,
+    start: u64,
+    end: u64,
+) -> Result<(u16, Vec<u8>, Option<u64>), String> {
+    let agent = match &target.proxy {
+        Some(p) => {
+            let proxy = ureq::Proxy::new(p).map_err(|e| format!("proxy parse: {e}"))?;
+            ureq::Agent::config_builder().proxy(Some(proxy)).build().into()
+        }
+        None => ureq::Agent::new_with_defaults(),
+    };
+    let mut req = agent.get(&target.url).header("Range", &format!("bytes={start}-{end}"));
+    for (k, v) in &target.headers {
+        req = req.header(k, v);
+    }
+    let mut resp = req.call().map_err(|e| format!("upstream: {e}"))?;
+    let status = resp.status().as_u16();
+    if status == 416 {
+        return Ok((416, Vec::new(), None));
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("upstream HTTP {status}"));
+    }
+    let total = resp.headers().get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.rsplit('/').next()?.parse::<u64>().ok());
+    let mut body = Vec::with_capacity((end - start + 1) as usize);
+    use std::io::Read;
+    resp.body_mut().as_reader().read_to_end(&mut body).map_err(|e| format!("body: {e}"))?;
+    Ok((status, body, total))
+}
+
+/// 桥响应体工作线程——窗口序列逐段上游，字节推 mpsc。
+/// 承诺长度未达成即上游失败——故意截断触发 ffmpeg 重连（模块头注释④）
+fn stream_windows(
+    target: Arc<UpstreamTarget>,
+    start: u64,
+    end: Option<u64>,
+    total: Option<u64>,
+    tx: tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
+    // 首窗已同步拉取（处理器为定响应头必先取）——字节随线程首发，
+    // pos 单记账：首窗 advance 自然推进，零重复请求且顺序天然正确
+    first_bytes: Vec<u8>,
+) {
+    std::thread::spawn(move || {
+        let mut pos = start;
+        // 窗口上界钳制三源取严：客户端 range 尾/上游全长/硬护栏——
+        // 末窗越界会被对抗性上游当大窗 403（mock 实证抓获）
+        let hard_end = end.unwrap_or(u64::MAX)
+            .min(total.map(|t| t.saturating_sub(1)).unwrap_or(u64::MAX));
+        let mut pending_first = if first_bytes.is_empty() { None } else { Some(first_bytes) };
+        let mut sent: u64 = 0;
+        loop {
+            if pos > hard_end || sent >= MAX_RELAY_BYTES {
+                break;
+            }
+            let bytes = if let Some(b) = pending_first.take() {
+                b
+            } else {
+                let wend = (pos + WINDOW - 1).min(hard_end);
+                match fetch_window(&target, pos, wend) {
+                    Ok((416, _, _)) => break, // 上游尽头——干净收尾
+                    Ok((_, b, _t)) => b,
+                    Err(e) => {
+                        super::transcode::slog(&format!("bridge upstream fail pos={pos}: {e}"));
+                        break; // 截断——ffmpeg 重连自愈
+                    }
+                }
+            };
+            if bytes.is_empty() {
+                break;
+            }
+            let advance = bytes.len() as u64;
+            sent += advance;
+            if tx.blocking_send(Ok(bytes::Bytes::from(bytes))).is_err() {
+                return; // 客户端（ffmpeg）断走——桥即弃疗，零清理负担
+            }
+            pos += advance;
+            // 短读=上游 EOF 信号（末段不足窗）
+            if advance < WINDOW && end.is_none() {
+                break;
+            }
+        }
+    });
+}
+
+/// axum 处理器——GET /relay/up/{key}
+/// ffmpeg 的 range 诉求翻译成窗序列；无 range 即全流顺序推送
+pub async fn relay_upstream(
+    axum::extract::State(shared): axum::extract::State<Arc<super::Shared>>,
+    axum::extract::Path(key): axum::extract::Path<u64>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let bridge = &shared.bridge;
+    let Some(target) = bridge.get(key) else {
+        return (axum::http::StatusCode::NOT_FOUND, "no such upstream").into_response();
+    };
+    let range_hdr = headers.get(axum::http::header::RANGE).and_then(|v| v.to_str().ok());
+    let (start, end) = parse_range(range_hdr);
+
+    // 首窗同步拉取——响应头（总长/状态）必须先于 Body 确定，
+    // 且零浪费（窗字节直接复用为流首段）。阻塞段出 tokio 工作线程
+    let first_end = (start + WINDOW - 1).min(end.unwrap_or(u64::MAX));
+    let target_c = target.clone();
+    let first = tokio::task::spawn_blocking(move || fetch_window(&target_c, start, first_end)).await;
+    let (status_up, first_bytes, total) = match first {
+        Ok(Ok(x)) => x,
+        Ok(Err(e)) => return (axum::http::StatusCode::BAD_GATEWAY, format!("upstream: {e}")).into_response(),
+        Err(e) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
+    };
+    if status_up == 416 {
+        return axum::http::Response::builder()
+            .status(416)
+            .body(axum::body::Body::empty())
+            .unwrap();
+    }
+
+    // 响应尺寸决算——total 缺省（上游不报）退化流式无长（seek 能力丧失
+    // 但主序播放无碍；实证两站 CDN 都报 content-range 全长）
+    let req_end = end.unwrap_or_else(|| total.map(|t| t.saturating_sub(1)).unwrap_or(u64::MAX));
+    let len = if req_end == u64::MAX { None } else { Some(req_end - start + 1) };
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(4);
+    stream_windows(target, start, end, total, tx, first_bytes);
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    let body = axum::body::Body::from_stream(stream);
+
+    let mut b = axum::http::Response::builder()
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Type", "video/mp4");
+    if range_hdr.is_some() {
+        b = b.status(206);
+        if let Some(t) = total {
+            b = b.header("Content-Range", format!("bytes {start}-{req_end}/{t}"));
+        }
+    }
+    if let Some(l) = len {
+        b = b.header("Content-Length", l.to_string());
+    }
+    b.body(body).unwrap_or_else(|_| axum::http::Response::new(axum::body::Body::empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_range_shapes() {
+        assert_eq!(parse_range(None), (0, None));
+        assert_eq!(parse_range(Some("bytes=0-")), (0, None));
+        assert_eq!(parse_range(Some("bytes=1024-")), (1024, None));
+        assert_eq!(parse_range(Some("bytes=0-1048575")), (0, Some(1048575)));
+        assert_eq!(parse_range(Some("garbage")), (0, None));
+        assert_eq!(parse_range(Some("bytes=abc-def")), (0, None));
+    }
+
+    #[test]
+    fn parse_ffmpeg_headers_roundtrip() {
+        let v = parse_ffmpeg_headers("User-Agent: Mozilla/5.0\r\nReferer: https://x\r\nRange: bytes=0-\r\n");
+        assert_eq!(v.len(), 2, "Range 必须剔除——桥自管理");
+        assert_eq!(v[0].0, "User-Agent");
+        assert_eq!(v[1].1, "https://x");
+    }
+
+    #[test]
+    fn bridge_register_unregister() {
+        let b = Bridge::default();
+        let k = b.register(UpstreamTarget { url: "http://x".into(), headers: vec![], proxy: None });
+        assert!(b.get(k).is_some());
+        b.unregister(k);
+        assert!(b.get(k).is_none());
+    }
+}

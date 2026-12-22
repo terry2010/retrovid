@@ -124,8 +124,10 @@ impl Converter {
         if let Some(fmt) = Input3DFormat::from_filename(&name) {
             return Some(fmt);
         }
-        // 3. 内容启发：抽帧分析左右/上下半幅相关性
-        if probe.width >= 640 && probe.height >= 240
+        // 3. 内容启发：抽帧分析左右/上下半幅相关性。
+        // 时长地板——duration≈0(坏probe/流式容器)时全部采样点塌缩为同帧,
+        // 重复计票假一致违反独立性假设(v1.2审计);本地成本极低故地板低于远程4s
+        if probe.width >= 640 && probe.height >= 240 && probe.duration_secs >= 1.0
             && let Some(fmt) = self.detect_by_content(input, probe) {
                 return Some(fmt);
             }

@@ -57,8 +57,8 @@ fn e2e_half_sbs_detected() {
         "[0:v]crop=320:360:0:0,scale=160:360[l];[1:v]crop=320:360:24:0,scale=160:360[r];[l][r]hstack[v]", 1);
     let pr = w.probe(&v).unwrap();
     let det = w.detect_input3d(&v, &pr);
-    assert!(matches!(det, Some(Input3DFormat::SbsHalf) | Some(Input3DFormat::Sbs)),
-        "半幅SBS必须检出SBS家族(形状640x360 AR1.78→期望half): {det:?}");
+    assert_eq!(det, Some(Input3DFormat::SbsHalf),
+        "半幅SBS必须精确判SbsHalf(640x360 AR1.78→cost_half≈0确定性): {det:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

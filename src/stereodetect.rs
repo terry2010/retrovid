@@ -593,31 +593,33 @@ fn remap_index(mask: &[bool]) -> Option<Vec<i32>> {
 // alpha-matte 守卫(OU专用)——VR passthrough 下半黑白剪影蒙版陷阱
 // ---------------------------------------------------------------------------
 
-/// 下半帧近黑(≤16)/近白(≥240)像素占比——双峰剪影蒙版会与上半画面
-/// "相关"出假TB阳性。采样步进控制成本
-fn matte_fraction(at: &dyn Fn(i32, i32) -> f32, w: i32, h: i32) -> f32 {
+/// 下半帧近黑(≤16)/近白(≥240)像素占比对——(黑占比, 白占比)。
+/// ★v1.2审计精化: matte签名是双峰(黑剪影+白镂空两极并存),
+/// 单极纯黑(letterbox底边/暗场)不满足双峰不得veto——
+/// 原单分数合并计数会让黑边+暗场内容误杀真OU
+fn matte_black_white(at: &dyn Fn(i32, i32) -> f32, w: i32, h: i32) -> (f32, f32) {
     let mid = h / 2;
     let step_x = (w / 64).max(1);
     let step_y = ((h - mid) / 32).max(1);
-    let mut extreme = 0i32;
+    let mut black = 0i32;
+    let mut white = 0i32;
     let mut total = 0i32;
     let mut y = mid;
     while y < h {
         let mut x = 0;
         while x < w {
             let v = at(x, y);
-            if v <= 16.0 || v >= 240.0 {
-                extreme += 1;
-            }
+            if v <= 16.0 { black += 1; }
+            if v >= 240.0 { white += 1; }
             total += 1;
             x += step_x;
         }
         y += step_y;
     }
     if total == 0 {
-        return 0.0;
+        return (0.0, 0.0);
     }
-    extreme as f32 / total as f32
+    (black as f32 / total as f32, white as f32 / total as f32)
 }
 
 // ---------------------------------------------------------------------------
@@ -728,10 +730,15 @@ pub fn analyze_frame_with(gray: &[u8], w: usize, h: usize, p: &DetectParams) -> 
         analyze_axis(&at, w, h, false, p.ou_peak_min, p.ou_mono_peak_max, p.ou_seam_veto_ratio, p)
     };
 
-    // alpha-matte 守卫:TB判Stereo时复核下半双峰分布
-    if tb.verdict == AxisVerdict::Stereo && matte_fraction(&at, w, h) > p.matte_guard_frac {
-        tb.verdict = AxisVerdict::Undecided;
-        tb.reason = "alpha matte bimodal lower half";
+    // alpha-matte 守卫:TB判Stereo时复核下半双峰分布——
+    // 两极合计过半★且★两极各自显著(剪影蒙版签名);
+    // 单极纯黑(letterbox/暗场)不误杀——v1.2审计精化
+    if tb.verdict == AxisVerdict::Stereo {
+        let (black, white) = matte_black_white(&at, w, h);
+        if black + white > p.matte_guard_frac && black > 0.15 && white > 0.05 {
+            tb.verdict = AxisVerdict::Undecided;
+            tb.reason = "alpha matte bimodal lower half";
+        }
     }
 
     let (verdict, confidence) = combine_axes(&lr, &tb);
@@ -769,41 +776,50 @@ fn combine_axes(lr: &AxisAnalysis, tb: &AxisAnalysis) -> (FrameVerdict, f32) {
 // 投票器——五路多数决,弃权不算票,平局比置信度,早停支持
 // ---------------------------------------------------------------------------
 
-const VOTE_KINDS: usize = 5; // Mono/SbsFull/SbsHalf/OuFull/OuHalf
+/// ★家族级三桶(v1.2审计根修)——五桶逐帧票决半/全变体是结构病:
+/// 压缩噪声致active_aspect在硬先验边界抖动时,真全幅片Full/Half分票,
+/// 计数错变体可胜(vote_full_half_from_best_frame_not_ballot实证),
+/// 且kinds≥2永久封杀unanimous早停(成本病)。立体性(难问题)与
+/// 半全性(纯几何测量)是两种证据——家族票决立体性,半全用
+/// 胜族全部帧的active_aspect中位数一次性测量(抖动鲁棒,证据全用)
+const FAMILY_KINDS: usize = 3; // Mono/Sbs/Ou
 
-fn verdict_index(v: FrameVerdict) -> Option<usize> {
+fn family_index(v: FrameVerdict) -> Option<usize> {
     match v {
         FrameVerdict::Mono => Some(0),
-        FrameVerdict::SbsFull => Some(1),
-        FrameVerdict::SbsHalf => Some(2),
-        FrameVerdict::OuFull => Some(3),
-        FrameVerdict::OuHalf => Some(4),
-        _ => None,
+        FrameVerdict::SbsFull | FrameVerdict::SbsHalf => Some(1),
+        FrameVerdict::OuFull | FrameVerdict::OuHalf => Some(2),
+        _ => None, // Undecided/Abstain 不算票
     }
 }
 
 #[derive(Default)]
 pub struct StereoVote {
-    counts: [u32; VOTE_KINDS],
-    confs: [f32; VOTE_KINDS],
+    counts: [u32; FAMILY_KINDS],
+    confs: [f32; FAMILY_KINDS],
     samples: u32,
-    best_conf: f32,
-    best: Option<FrameAnalysis>,
+    /// 逐族active_aspect收集(半/全中位数仲裁输入)——上限6帧内存可忽略
+    aspects: [Vec<f32>; FAMILY_KINDS],
 }
 
 impl StereoVote {
-    pub const VOTE_MIN: u32 = 3; // 至少3有效样本才信投票
-    pub const VOTE_WANT: u32 = 7; // 7样本后早停上限
+    pub const VOTE_MIN: u32 = 3; // 至少3有效样本才信投票+全票同向早停下限
 
-    /// 弃权/存疑不算票——fade-from-black片头不绑架整部片
+    /// 弃权/存疑不算票——fade-from-black片头不绑架整部片。
+    /// 帧级半/全判决只用于族归属;真正半/全仲裁在result()用中位aspect
     pub fn add(&mut self, f: FrameAnalysis) {
-        let Some(i) = verdict_index(f.verdict) else { return };
+        let Some(i) = family_index(f.verdict) else { return };
         self.counts[i] += 1;
         self.confs[i] += f.confidence;
         self.samples += 1;
-        if f.confidence > self.best_conf || self.samples == 1 {
-            self.best_conf = f.confidence;
-            self.best = Some(f);
+        // 帧自族的活跃区宽比——SBS帧取lr轴,OU帧取tb轴(Mono无几何意义不收)
+        let aspect = match i {
+            1 => f.lr.active_aspect,
+            2 => f.tb.active_aspect,
+            _ => 0.0,
+        };
+        if aspect > 0.1 {
+            self.aspects[i].push(aspect);
         }
     }
 
@@ -822,14 +838,15 @@ impl StereoVote {
         kinds == 1 && self.samples > 0
     }
 
-    /// 多数决;平局先比置信度均值,再平=None(存疑不写——原则贯穿到底)。
-    /// 返回Some仅当胜者非Mono——Mono/样本不足/平局都算"不写detected3d"
+    /// 族级多数决;平局先比置信度均值,再平=None(存疑不写——原则贯穿到底)。
+    /// 半/全仲裁:胜族aspect中位数过一次判别——不再逐帧票决
+    /// （中位数对压缩噪声边界抖动鲁棒;证据全部帧非单帧）
     pub fn result(&self) -> Option<Input3DFormat> {
         if !self.sufficient() {
             return None;
         }
         let mut win = 0usize;
-        for i in 1..VOTE_KINDS {
+        for i in 1..FAMILY_KINDS {
             if self.counts[i] > self.counts[win]
                 || (self.counts[i] == self.counts[win]
                     && self.counts[i] > 0
@@ -838,18 +855,35 @@ impl StereoVote {
                 win = i;
             }
         }
-        // 严格平局兜底:胜者票=另一路票且置信度也持平→存疑
-        let tied = (0..VOTE_KINDS).filter(|&i| i != win && self.counts[i] == self.counts[win] && self.counts[i] > 0
+        // 严格平局兜底:胜者票=另一族票且置信度也持平→存疑
+        let tied = (0..FAMILY_KINDS).filter(|&i| i != win && self.counts[i] == self.counts[win] && self.counts[i] > 0
             && (self.confs[i] / self.counts[i] as f32 - self.confs[win] / self.counts[win] as f32).abs() < 1e-6).count();
         if tied > 0 || self.counts[win] == 0 {
             return None;
         }
-        match win {
-            1 => Some(Input3DFormat::Sbs),
-            2 => Some(Input3DFormat::SbsHalf),
-            3 => Some(Input3DFormat::Ou),
-            4 => Some(Input3DFormat::OuHalf),
-            _ => None, // Mono——不写detected3d(与未检测同义,下游按平片)
+        // Mono胜者=None(与未检测同义,下游按平片)
+        if win == 0 {
+            return None;
+        }
+        // 半/全中位数仲裁——无aspect样本(理论上不该发生)存疑退场
+        let asp = &self.aspects[win];
+        if asp.is_empty() {
+            return None;
+        }
+        let mut sorted = asp.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median = sorted[sorted.len() / 2];
+        let (v, _) = if win == 1 {
+            choose_sbs_full_or_half(median)
+        } else {
+            choose_ou_full_or_half(median)
+        };
+        match v {
+            FrameVerdict::SbsFull => Some(Input3DFormat::Sbs),
+            FrameVerdict::SbsHalf => Some(Input3DFormat::SbsHalf),
+            FrameVerdict::OuFull => Some(Input3DFormat::Ou),
+            FrameVerdict::OuHalf => Some(Input3DFormat::OuHalf),
+            _ => None,
         }
     }
 }
@@ -1080,10 +1114,12 @@ mod tests {
         assert!(!v.sufficient());
         // 3票多数
         for _ in 0..3 {
-            v.add(FrameAnalysis {
+            let mut f = FrameAnalysis {
                 lr: AxisAnalysis::abstain("x"), tb: AxisAnalysis::abstain("x"),
                 verdict: FrameVerdict::SbsHalf, confidence: 0.8,
-            });
+            };
+            f.lr.active_aspect = 1.78; // 半幅形状——中位仲裁输入
+            v.add(f);
         }
         assert!(v.sufficient());
         assert!(v.unanimous());
@@ -1097,6 +1133,64 @@ mod tests {
             });
         }
         assert_eq!(v2.result(), None, "Mono胜者=None(下游按平片)");
+    }
+
+    /// ★审计实证测试——投票分片bug: 真全幅SBS片压缩噪声致active_aspect
+    /// 在3.0硬先验边界抖动,帧级判决Full/Half翻转。五桶分票→
+    /// 家族共识6/6是SBS却tie/噪声→None或错变体。正确设计:
+    /// 家族级投票(SBS/OU/Mono三桶)+半全判决从最佳帧一次定夺
+    #[test]
+    fn vote_survives_full_half_jitter() {
+        let mk = |verdict: FrameVerdict, confidence: f32| {
+            let mut f = FrameAnalysis {
+                lr: AxisAnalysis::abstain("x"), tb: AxisAnalysis::abstain("x"),
+                verdict, confidence,
+            };
+            // 全幅族帧aspect~3.5,半幅~1.78——抖动源边界噪声±0.1
+            f.lr.active_aspect = match verdict {
+                FrameVerdict::SbsFull => 3.5,
+                FrameVerdict::SbsHalf => 2.9, // 边界抖动误判的测量值
+                _ => 0.0,
+            };
+            f
+        };
+        let mut v = StereoVote::default();
+        // 6帧家族共识SBS,半全抖动2vs2vs——外加1帧Mono(片头平镜)
+        v.add(mk(FrameVerdict::SbsFull, 0.7));
+        v.add(mk(FrameVerdict::SbsHalf, 0.5));
+        v.add(mk(FrameVerdict::SbsFull, 0.8));
+        v.add(mk(FrameVerdict::SbsHalf, 0.6));
+        v.add(mk(FrameVerdict::Mono, 0.9));
+        let r = v.result();
+        assert!(matches!(r, Some(Input3DFormat::Sbs) | Some(Input3DFormat::SbsHalf)),
+            "家族共识4vs1必须胜——半全抖动不得击败立体检测本身: {r:?}");
+    }
+
+    /// ★审计实证测试——半/全由胜族全部帧的active_aspect中位数一次仲裁。
+    /// 逐帧变体判决只定族归属(两变体同族→抖动天然免疫);
+    /// 中位数容忍少数帧边界误测(3正确+2抖动→中位3.5正确全幅)
+    #[test]
+    fn vote_full_half_by_median_aspect() {
+        let mk = |verdict: FrameVerdict, aspect: f32, confidence: f32| {
+            let mut f = FrameAnalysis {
+                lr: AxisAnalysis::abstain("x"), tb: AxisAnalysis::abstain("x"),
+                verdict, confidence,
+            };
+            f.lr.active_aspect = aspect;
+            f
+        };
+        let mut v = StereoVote::default();
+        // 真全幅片:3帧正确测量3.5(2帧越界3.0硬先验判Full,1帧落cost带判Half
+        // ——注意2.9/2=1.45近1.5 costFull胜所以帧级也可能判Full,此处不重要),
+        // 2帧压缩噪声误测2.9——家族5/5共识,中位数3.5→Sbs
+        v.add(mk(FrameVerdict::SbsFull, 3.5, 0.8));
+        v.add(mk(FrameVerdict::SbsFull, 3.5, 0.7));
+        v.add(mk(FrameVerdict::SbsHalf, 3.5, 0.75)); // 变体误判但aspect正确——族归属不受影响
+        v.add(mk(FrameVerdict::SbsHalf, 2.9, 0.5));  // 误测+误判
+        v.add(mk(FrameVerdict::SbsHalf, 2.9, 0.55));
+        let r = v.result();
+        assert_eq!(r, Some(Input3DFormat::Sbs),
+            "中位数仲裁必须扛住2/5帧误测: {r:?}");
     }
 
     // 半/全判别三层结构

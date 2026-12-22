@@ -248,15 +248,44 @@ pub fn run_ffprobe_timeout(ffprobe: &PathBuf, args: &[String], timeout: std::tim
 /// 注意：kill 语义对单进程目标精确（ffmpeg/ffprobe 均不 fork 孙进程——
 /// 目标死亡内核即收 fd，pipe 关闭 reader 退出）。若目标自身 fork 孙进程，
 /// 孙进程继承 pipe 写端可拖延 reader join——本执行器不为该场景设计
+/// macOS/Linux 静态 ffmpeg 的 openssl 默认证书搜索路径不存在时,
+/// TLS verify failed 会把 CDN 取流误诊为反爬 403(relay链三小时误诊实证)。
+/// SSL_CERT_FILE 是 openssl 标准 env 覆盖位,逐候选路径探测首个存在者。
+/// 仅远程输入需要(本地文件无TLS),不覆盖用户已有 env(自定义CA尊重)。
+/// 单一权威——relay转码与detect3d取帧两条链共用
+pub fn ssl_cert_file_env() -> Option<(&'static str, std::ffi::OsString)> {
+    if std::env::var_os("SSL_CERT_FILE").is_some() {
+        return None;
+    }
+    for cand in [
+        "/etc/ssl/cert.pem",                    // macOS 系统束
+        "/etc/ssl/certs/ca-certificates.crt",   // Debian/Ubuntu
+        "/etc/pki/tls/certs/ca-bundle.crt",     // RHEL/Fedora
+    ] {
+        if std::path::Path::new(cand).exists() {
+            return Some(("SSL_CERT_FILE", std::ffi::OsString::from(cand)));
+        }
+    }
+    None
+}
+
 pub fn run_capture_timeout<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &[S], timeout: std::time::Duration) -> anyhow::Result<(Vec<u8>, Vec<u8>, bool)> {
+    run_capture_timeout_env(bin, args, timeout, &[])
+}
+
+/// env注入变体——远程TLS证书束等子进程环境修正的唯一通道
+pub fn run_capture_timeout_env<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &[S], timeout: std::time::Duration, envs: &[(&str, &std::ffi::OsStr)]) -> anyhow::Result<(Vec<u8>, Vec<u8>, bool)> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut child = Command::new(bin)
-        .args(args)
+    let mut cmd = Command::new(bin);
+    cmd.args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .hide_console()
-        .spawn()
+        .hide_console();
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn()
         .with_context(|| format!("无法执行: {}", bin.display()))?;
     // pipe 排空线程——不排则缓冲满即子进程阻塞，轮询永不见退出=假超时
     let mut out_pipe = child.stdout.take().unwrap();

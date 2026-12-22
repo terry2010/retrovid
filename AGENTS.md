@@ -113,6 +113,8 @@ open target/release/RetroVid.app # 实机验证打包品
 3. **kill 语义只对单进程目标精确**——ffmpeg/ffprobe 不 fork 孙进程，目标死亡内核收 fd、pipe 关闭、reader 退出。测试夹具不得用 shell 脚本模拟挂死（sh 的 sleep 是孙进程继承 pipe，read_to_end 阻塞全程——测试曾因此误判实现缺陷，实证 30.06s 全程阻塞）。直驱 `/bin/sleep` 才是 ffmpeg 真实形态
 4. 合成输入一次性启动路径（diag 资产）无用户输入挂死面——直调 `.output()` 合法。**反例：detect_libass 已装甲**（2026-12 审计根修）——它探测的 ffmpeg 路径可以是用户设置里的自定义二进制，挂死二进制=locate 链钉死，必须走 `run_capture_timeout`（15s）；此条目曾把它列入豁免清单=文档腐败实例
 
+- **ffmpeg 远程取流三件套（v1.2 实证——同一坑两次踩）**：任何新链 spawn ffmpeg 拉远程流（CDN/HTTP），`-headers`反爬头+`-reconnect`弹性装甲+`SSL_CERT_FILE`证书束 env 缺一不可。静态 ffmpeg openssl 默认证书路径在 macOS 不存在，漏 env 则 TLS verify failed 零字节无报错原文级线索（relay 链三小时误诊+detect 链 live 首战连败两课）。权威实现 `ffmpeg::ssl_cert_file_env()`+`run_capture_timeout_env`，禁止另起副本
+
 ## ffmpeg 流选择实证（v1.0.1）
 
 1. **小写 `v` 枚举含封面图**——`-map 0:v` 对带 attached_pic 的 mkv 计数 2 流（正片+mjpeg 封面），`-map 0:V` 只数正片（covtest2.mkv 合成实证）。封面前置的 mkv 用 `0:v:0` 会把 JPEG 封面当正片转码=全程幻灯片。一切视频流选择必须大写 V——`-map 0:V:0`、filter_complex 标签 `[0:V]`（两种语境均实证可解析）

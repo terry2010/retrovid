@@ -174,7 +174,17 @@ impl Converter {
                 "-vf".into(), "scale=320:-2,format=gray".into(),
                 "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "gray".into(), "-".into(),
             ]);
-            let Ok((out, _, ok)) = crate::ffmpeg::run_capture_timeout(&self.bins.ffmpeg, &args, timeout) else { continue };
+            // 远程TLS证书束修正——静态ffmpeg openssl默认搜索路径在macOS不存在,
+            // 缺注入则CDN全链tls verify failed误诊为零票(live链首战实证,
+            // 与relay链历史同一坑);本地无TLS不需要
+            let cert = if headers.is_some() {
+                crate::ffmpeg::ssl_cert_file_env()
+            } else {
+                None
+            };
+            let envv: Vec<(&str, &std::ffi::OsStr)> = cert.as_ref()
+                .map(|(k, v)| (*k, v.as_os_str())).into_iter().collect();
+            let Ok((out, _, ok)) = crate::ffmpeg::run_capture_timeout_env(&self.bins.ffmpeg, &args, timeout, &envv) else { continue };
             if !ok || out.len() % 320 != 0 {
                 continue; // 取帧失败/宽度异常——该帧不算票,不绑架判决
             }

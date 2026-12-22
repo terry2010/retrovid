@@ -117,25 +117,6 @@ fn wake_admission_open(tm_pending: &std::sync::atomic::AtomicUsize, map: &Sessio
 
 #[allow(clippy::too_many_arguments)] // 命令构建参数族内聚——ensure 同先例
 /// CA 证书束探测——martin-riedl 静态 ffmpeg 内嵌 openssl 的编译期默认
-/// 搜索路径在 macOS 上不存在（实证：upos CDN TLS verify failed 连环 403
-/// 误诊三小时——真凶是证书束不在搜索路径非头部问题）。SSL_CERT_FILE 是
-/// openssl 标准 env 覆盖位，逐候选路径探测首个存在者。仅 relay 输入需要
-/// （本地文件无 TLS），不覆盖用户已有 env（自定义 CA  setups 尊重）
-fn ssl_cert_file_env() -> Option<(&'static str, std::ffi::OsString)> {
-    if std::env::var_os("SSL_CERT_FILE").is_some() {
-        return None;
-    }
-    for cand in [
-        "/etc/ssl/cert.pem",                    // macOS 系统束
-        "/etc/ssl/certs/ca-certificates.crt",   // Debian/Ubuntu
-        "/etc/pki/tls/certs/ca-bundle.crt",     // RHEL/Fedora
-    ] {
-        if std::path::Path::new(cand).exists() {
-            return Some(("SSL_CERT_FILE", std::ffi::OsString::from(cand)));
-        }
-    }
-    None
-}
 
 fn xcode_args(
     prof: &device::DeviceProfile,
@@ -985,7 +966,7 @@ impl TranscodeManager {
             .hide_console();
         // relay 输入的 TLS 证书束修正（静态 ffmpeg macOS 实证——见函数注释）
         if input.is_remote()
-            && let Some((k, v)) = ssl_cert_file_env() {
+            && let Some((k, v)) = crate::ffmpeg::ssl_cert_file_env() {
                 cmd.env(k, v);
             }
         let mut child = cmd

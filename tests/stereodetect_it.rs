@@ -135,3 +135,25 @@ fn calibration_gee_fullwidth_sbs() {
     assert_eq!(det, Some(Input3DFormat::Sbs),
         "校准标本#1必须判全幅Sbs——实际{det:?}(1280×360全幅异形,AR3.556)");
 }
+
+/// 远程链live验证——Gee片真链: yt-dlp resolve→CDN直链+反爬headers→
+/// ffmpeg range取帧→检测。这是生产远程路径的完整复刻(detect3d worker同链),
+/// 预期Some(Sbs)——与本地分段标本同判决则跨链一致性闭环
+#[test]
+#[ignore]
+fn live_remote_gee_detects_sbs() {
+    let Some(w) = conv() else { eprintln!("skip: ffmpeg missing"); return };
+    let Some(ytdlp) = retrovid::lanserver::remote::locate_ytdlp() else {
+        eprintln!("skip: yt-dlp missing");
+        return;
+    };
+    let rv = retrovid::lanserver::remote::resolve(
+        &ytdlp, "https://www.bilibili.com/video/BV1PdUNYDEiG/", None,
+    ).expect("resolve Gee");
+    let dur = rv.entry.duration_secs as f64;
+    println!("resolved: dur={dur:.0}s url_len={}", rv.video_url.len());
+    let det = w.detect_content_stereo(&rv.video_url, dur, Some(&rv.headers));
+    println!("远程链判决: {det:?}");
+    assert_eq!(det, Some(Input3DFormat::Sbs),
+        "Gee远程链必须判全幅Sbs——实际{det:?}");
+}

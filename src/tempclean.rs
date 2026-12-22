@@ -117,9 +117,66 @@ pub fn sweep_temp_dirs() -> usize {
     swept
 }
 
+/// 孤儿转码 ffmpeg 判定（纯函数便于单测）——判别式：
+/// ppid==1（被 init/launchd 收养=属主已死）+ 命令行同时含 ffmpeg 与
+/// retrovid-hls 缓存路径。存活实例的子进程 ppid=实例 pid 绝不误伤；
+/// 多实例互不误伤（各实例 ffmpeg 的 ppid 都是各自活 pid）
+#[cfg(unix)]
+fn is_orphan_stream_ffmpeg(ppid: u32, args: &str) -> bool {
+    ppid == 1 && args.contains("ffmpeg") && args.contains("retrovid-hls")
+}
+
+/// 启动清扫孤儿转码 ffmpeg（unix）——app 被 SIGKILL/崩溃时 Drop 清理链不跑，
+/// 转码 ffmpeg 孤儿化 reparent 到 init 继续空转烧 CPU（v1.0.18 审计实证观察：
+/// pkill 实例后孤儿 ffmpeg 继续转码 2 小时片源）。正常退出路径
+/// LanServer::drop→kill_all 无此问题——此清扫只为非常退出兜底。
+/// SIGTERM 而非 SIGKILL——让 ffmpeg 收尾当前分片+写 index 尾，保住续转资产
+#[cfg(unix)]
+pub fn sweep_orphan_stream_procs() -> usize {
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-eo", "pid,ppid,args"])
+        .output()
+    else {
+        return 0;
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut killed = 0;
+    for line in stdout.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(pid_s), Some(ppid_s)) = (parts.next(), parts.next()) else { continue };
+        // 表头行/非数字行自然跳过（parse 失败）
+        let (Ok(pid), Ok(ppid)) = (pid_s.parse::<i32>(), ppid_s.parse::<u32>()) else { continue };
+        let args = parts.collect::<Vec<_>>().join(" ");
+        if is_orphan_stream_ffmpeg(ppid, &args) {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            killed += 1;
+        }
+    }
+    killed
+}
+
+/// 非 unix 平台无 init 收养语义——占位零操作
+#[cfg(not(unix))]
+pub fn sweep_orphan_stream_procs() -> usize {
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn orphan_ffmpeg_discriminator() {
+        // 孤儿+ffmpeg+hls 路径 → 命中
+        assert!(is_orphan_stream_ffmpeg(1, "/app/bin/ffmpeg -f hls -hls_segment_filename /u/Caches/retrovid-hls/x/seg%05d.ts"));
+        // ppid 非 1（活实例的子进程）→ 绝不误伤
+        assert!(!is_orphan_stream_ffmpeg(4321, "/app/bin/ffmpeg retrovid-hls"));
+        // 孤儿但非 retrovid 转码（用户自己的 ffmpeg）→ 不动
+        assert!(!is_orphan_stream_ffmpeg(1, "/usr/bin/ffmpeg -i x.mp4 out.mp4"));
+        // 孤儿+hls 路径但非 ffmpeg（cat 看文件之类）→ 不动
+        assert!(!is_orphan_stream_ffmpeg(1, "cat /u/Caches/retrovid-hls/x/index.m3u8"));
+    }
 
     /// CWE-377 安全临时目录回归锁（2026-12-20 审计根修）——快路径形状
     /// 后向兼容+调用点一致性+占位退化分支实证（普通文件占位触发 fallback）

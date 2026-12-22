@@ -53,7 +53,7 @@ pub async fn serve(shared: Arc<Shared>, base_port: u16, rx: tokio::sync::oneshot
             .ok();
         return;
     }
-    shared.status.write().unwrap().error = Some(format!("端口 {base_port}~+10 全被占用"));
+    shared.status.write().unwrap().error = Some(format!("ports {}-{} all in use", base_port, base_port.saturating_add(9)));
 }
 
 fn build_app(shared: Arc<Shared>) -> Router {

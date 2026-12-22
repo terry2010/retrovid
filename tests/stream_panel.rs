@@ -269,3 +269,65 @@ fn now_playing_link_selects_queue_job() {
         panic!("Now playing 区应渲染片名 link");
     }
 }
+
+// ——— 停止=收工回归锁（v1.0.18 用户裁决）———
+
+#[test]
+fn stop_hides_panel_like_stream_toggle() {
+    let mut app = make_state();
+    if !start_server_wait(&mut app) { return }
+    app.stream_panel = retrovid::app::StreamPanelMode::Expanded;
+    let mut h = shell_harness(app);
+    h.run_steps(3);
+    use egui_kittest::kittest::NodeT;
+    // 点 Stop——用户裁决：停止后不留「服务器未启动」占位行，面板整体隐藏
+    let stop = h.query_all_by_label_contains("Stop").into_iter()
+        .find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button);
+    if let Some(btn) = stop {
+        btn.click();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().stream_panel,
+            retrovid::app::StreamPanelMode::Hidden,
+            "停止后面板必须隐藏（与再点顶栏「串流」等效）"
+        );
+        // 面板内容不再渲染——占位文案无处可见
+        assert_eq!(h.query_all_by_label_contains("Server is stopped").count(), 0);
+        assert_eq!(h.query_all_by_label_contains("Collapse").count(), 0);
+    } else {
+        panic!("展开态应有 Stop 按钮");
+    }
+}
+
+// ——— bind 失败错误优先回归锁（v1.0.18 审计修复：错误展示曾是死代码）———
+
+#[test]
+fn bind_error_shows_instead_of_stopped_hint() {
+    let mut app = make_state();
+    if !start_server_wait(&mut app) { return }
+    // 注入 bind 失败终态：running=false + error——与 serve() 全端口占用出口同形
+    {
+        let srv = app.lan_server.as_ref().unwrap();
+        let mut st = srv.shared.status.write().unwrap();
+        st.error = Some("ports 8090-8099 all in use".into());
+        st.running = false;
+    }
+    app.stream_panel = StreamPanelMode::Expanded;
+    let mut h = shell_harness(app);
+    h.run_steps(3);
+    // 错误必须可见——用户要看到原因而不是「服务器未启动」套话
+    assert!(h.query_all_by_label_contains("ports 8090-8099 all in use").count() > 0,
+        "bind 错误必须展示在展开态");
+    assert_eq!(h.query_all_by_label_contains("Server is stopped").count(), 0,
+        "错误态不得落入停止文案分支");
+    // 重试通道必须在场——启停钮随行
+    assert!(h.query_all_by_label_contains("Start").count() > 0, "错误行必须带启停重试钮");
+
+    // 收起态同样吃错误
+    h.state_mut().stream_panel = StreamPanelMode::Collapsed;
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("ports 8090-8099 all in use").count() > 0,
+        "bind 错误必须展示在收起条");
+    assert_eq!(h.query_all_by_label_contains("Server is stopped").count(), 0,
+        "收起条错误态不得落入停止文案分支");
+}

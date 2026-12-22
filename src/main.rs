@@ -182,6 +182,12 @@ fn main() -> eframe::Result<()> {
     if swept > 0 {
         tracing::info!("启动清扫：移除 {swept} 个遗留临时目录");
     }
+    // v1.0.18 审计：启动清扫孤儿转码 ffmpeg——SIGKILL/崩溃绕过 Drop 清理链
+    // 时转码进程 reparent 到 init 空转烧 CPU（正常退出走 kill_all 无此问题）
+    let procs = retrovid::tempclean::sweep_orphan_stream_procs();
+    if procs > 0 {
+        tracing::info!("启动清扫：终结 {procs} 个孤儿转码进程");
+    }
 
     // CLI 冒烟测试出口（CI 用）
     let args: Vec<String> = std::env::args().collect();

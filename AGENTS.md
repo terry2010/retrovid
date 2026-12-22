@@ -40,7 +40,9 @@ open target/release/RetroVid.app # 实机验证打包品
 ## 关键架构约束（改动前必读）
 
 1. **bin/ffmpeg 是开发/测试/发布的唯一正确 ffmpeg**——martin-riedl 静态构建（arm64, 含 libass）。brew 的 ffmpeg 无 libass，subtitles 滤镜不存在，混入会导致字幕烧录谜之失败。`locate()` 有 libass 检测。
-2. **egui 命中测试平局时后注册者优先**——容器整体 `interact()` 会吞掉内部所有按钮点击（queue_panel 已踩坑修复）。选中交互必须 union 被动元素的 response，不能整卡 interact。
+2. **egui 命中测试平局时后注册者优先**——容器整体 `interact()` 会吞掉内部所有按钮点击（queue_panel 已踩坑修复）。选中交互必须 union 被动元素的 response，不能整卡 interact。**hit_test.rs 源码实证补充（v1.0.18 审计）**：click 候选先按 `sense.senses_click()` 过滤——**hover 级组件永远不可能是遮挡物**（"hover 标签挡住下层 interact"理论已被证伪，勿再采信）；距离决胜，包含点=距离 0，平局时列表末位（后注册）胜。另有层级覆盖逻辑：组件完全覆盖下层区域时其身后层级的组件全部被剔除。
+2b. **egui 0.38 `Panel` 默认 `show_separator_line: true`**——top/bottom 面板在邻接缘画 1px 分割线（颜色=`noninteractive.bg_stroke`≈border）。紧贴的另一面板内容在 1x 下会与该线视觉融合（串流条"删除线"事故实证——品红标记线标定法破案：在内容区上下缘画品红线再截图像素对账）。需要时用 `.show_separator_line(false)` 关闭。**面板内嵌锚底模式**：`egui::Panel::bottom(id).show(ui, ...)` 可嵌在 CentralPanel 闭包内部，先渲染它从底部预切固定高度，后续内容流再伸缩都不会让操作栏浮离底缘（queue_panel 操作栏实证）；`show_inside` 在 0.38 已弃用改名 `show`。面板嵌套时 ScrollArea `auto_shrink` 默认 TRUE——内容少即收缩，这是"按钮悬浮中部"类布局 bug 的总根。
+2c. **macOS 点击穿透假象**——未聚焦窗口的首击只聚焦不投递（click-through 默认禁用），用户会报"点 X 无反应"而点别处"有反应"（首击聚焦后第二击生效）。多实例叠放调试期此假象高发——诊断 UI 点击类投诉先排除窗口聚焦态，且**必须 pkill 全部实例保单一**再实证（像素分析与点击诊断双适用）。
 3. **`-ss` 输入 seek 会重置输出时间戳**——生成的 ASS 字幕事件必须按 seek_secs 平移，否则试转/测试弹窗里字幕永不出现。
 4. **`-map` 一旦使用，ffmpeg 自动流选择全部失效**——视频+音频必须成对显式映射。
 5. **crop 滤镜 x/y 表达式中输出宽度是 `ow` 不是 `w`**。
@@ -72,6 +74,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **settings 测试**：用 `load_from/save_to` 路径参数化版本——不要改 HOME env（并行测试竞争）
 - **egui accesskit 树实证真相（v1.0.1 覆盖率攻坚破获）**：harness 节点树**只暴露 Button 类交互节点**——`Label::new().sense(click)` 类可点标签不进树（expand/collapse 摘要行、文件名编辑行全部不可达）；ComboBox 进树但**选中文字不作为 label 暴露**（按 role 查不按文本查）。**展开态/编辑态可播种绕过**——状态存于 egui temp data（`Id::unique` 是确定性哈希不是随机盐）：`harness.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("detail_expand", id, "input")), true))` 注入后 UI 每帧读取保活，展开详情全部渲染。这是覆盖 click-不可达交互块的唯一 harness 路径
 - **覆盖率攻坚方法论**：`cargo llvm-cov --all-targets --lcov`+python 按 SF/DA 解析聚类未覆盖区段——先列区段内容再定补测策略（状态变体渲染确定性最高＞播种＞按钮点击＞直测方法）；容错点击（query_all+存在即点）必须用覆盖率实证仲裁——**测试绿≠覆盖着陆**
+- **并行测试二进制的进程计数归因纪律（v1.0.18 审计根修）**——同二进制内测试并行跑，任何"数本进程子进程"的断言（pgrep -P/ps ppid 匹配）天然被兄弟测试的子进程污染，负载下永不收敛=系统性 flaky（preview_player fd 泄漏测试干净串行两轮实测 left=2）。**正确姿势=命令行标记归因**：本测试用独占硬链输入文件，ps 扫描按 ppid==self+args 含唯一路径双条件计数——兄弟活动不可见、真泄漏仍必捕获。泛化：凡进程/资源计数类断言必须设计归因通道，不能数裸总数
 - **超时装甲面复扫纪律**：`.output()` 裸调用会随新代码回潮（v1.0.1 在 test_dialog 内嵌字幕抽取+remux_vod 各捕获一起漏网）——审计时全库扫 `\.output()` 逐点核对。
 
 ## 三语规则（硬性要求）
@@ -193,6 +196,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **完成品证据=done.flag+ENDLIST 双条件**；in-progress.flag 是抢占协议（mtime<120s=他方活跃）。
 - **并发生产者上限=4（2026-12-20 审计根修）**——观看门控只能冻结"无人看"的会话，恶意/失控 LAN 客户端持续 touch 可让 片库×设备数 路 ffmpeg 全部保持活跃（每路 130-200%+ CPU=主机熔毁）。`producer_admission_check` 闸口在 spawn 前拒绝超限新建（transcode+remux 双路径同闸）；**check+预订必须在 sessions map 锁内原子完成**——无计数预订则 N 并行 ensure 在彼此插入前全体过闸=上限形同虚设（`pending_producers` 原子计数+`ProducerAdmission` RAII guard 持到 map 入册后，预订与在册 child 计数无缝交接不重不漏）。seek/回填的 respawn 不走闸口（同会话续持既有槽位——唤醒不同，走下方专门拒醒闸）。拒绝消息**必须纯 ASCII**（em-dash 曾被测试抓获——3DS 豆腐纪律同样约束错误文本）。**唤醒链必须同闸**——touch/reprioritize 的 wake 不受准入则攻击者轮换预置 N 挂起会话再并发 touch 全部=N 路 ffmpeg 满载绕过上限（分片请求即 touch=攻击面）：满员拒醒零代价留挂起下碰重试。**计数纪律：严禁持会话锁调 active_producer_count**（内部逐会话加锁，重入=self-deadlock）——touch 在锁会话前计数；reprioritize 循环外播种+循环内 freeze/wake 增量记账（map 锁全程在持故精确）。回归锁 `producer_admission_cap_counts_and_rejects`/`wake_denied_when_cap_full_then_wakes_after_free`
 - **冻结生产者内存上限=8+remux 两平台豁免冻结（2026-12-20 审计闭环）**——unix SIGSTOP 进程仍持 RSS（1080p 软解+x264 每路 50-150MB），轮换 touch 攻击可积累 片库×设备数 路冻结 ffmpeg=内存 exhaustion：准入上限只闸 CPU 不闸内存。`enforce_frozen_cap_locked` 在 reprioritize 尾部把超限最老冻结会话转 kill-suspend（child=None=Windows 同款形态，wake-respawn/frontier 续转全部既有机制）。**remux 两平台豁免冻结**（unix 对齐 Windows 裁决）——copy 路径 CPU 轻载非讨伐对象+分钟级自收敛；冻结的 remux 永不完成=内存常驻+done.flag 永不落盘，且 kill-convert 对 remux 不安全（wake-respawn 走 xcode_args 重编码命令会污染 copy 会话性质）。回归锁 `frozen_cap_kill_converts_oldest_beyond_limit`（上限+2 路冻结，最老 2 路 child=None+挂起旗保留、余量保留、计数精确收敛）
+- **孤儿转码 ffmpeg 启动清扫（v1.0.18 审计实证）**——正常退出路径 `LanServer::drop→stop→kill_all` 无泄漏；但 SIGKILL/崩溃/pkill 绕过 Drop 链，转码 ffmpeg reparent 到 init 空转烧 CPU（实证观察孤儿转满片源）。`tempclean::sweep_orphan_stream_procs` 在启动时按判别式收割：**ppid==1 + 命令行同含 ffmpeg 与 retrovid-hls**——存活实例的子进程 ppid=实例 pid 绝不误伤，多实例互不误伤。用 SIGTERM 非 SIGKILL 保住分片收尾+index 尾=续转资产完整。回归锁 `tests/tempclean_orphan.rs` 真孤儿端到端——**测试陷阱：静态色 `-t 300` 输入 50ms 转完干净退出，"孤儿"从未存活**——必须用无限输入+`-re` pacing
 - **观看门控（v0.9.15 用户裁决，推翻 v0.9.2"转码一旦开始不杀"铁律）**：用户原话"硬盘空间宝贵，不要偷偷占用，实时转码就够用了。用户想转换的话，让他去主界面转换"。规则：**观看才转，不看就停**——无观看活动的转码 SIGSTOP 挂起（零 CPU 零写盘进度不丢），挂起永不自动恢复，唯一唤醒通道是被再次观看（touch 即醒）；app 退出 kill_all 兜底。**严禁恢复任何形式的"空闲资产建设/睡前挂机转完"设计**——完整转换是主界面转换队列的职责，串流链不做
 - **demo/试转产物跳过 dedupe 直接覆盖**——试转是一次性预览非资产，同片重试增殖 _1/_2/_3 编号副本是纯磁盘浪费（实证 Avatar 试转 3 份 3.4MB 副本）；完整转换保留 dedupe 防误覆盖用户资产。字体名等用户可编辑样式字段必须 sanitize（逗号/换行破坏 ASS Style 行与 force_style 串的逗号分隔结构）
 - **remux/直发门必须判 pix_fmt 而非 codec 名**——hi10p（10-bit，动漫圈常见）codec_name 同样报 "h264" 但 3DS 硬解/浏览器软解全灭；实证链：yuv420p10le 合成片 ffprobe 报 codec=h264+profile="High 10"。门规：仅放行 yuv420p/yuvj420p，空值保守拒（转码链解码重编码 8-bit 是正确兜底）

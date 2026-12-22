@@ -23,6 +23,7 @@ C 级套件存在的原因：`tests/coverage_gate.rs` 门禁卡 TOTAL≥85% + wo
 - `tests/selfupdate_it.rs` / `tests/windows_hooks.rs` —— 自升级全链（macOS dmg / Windows zip）
 - `src/` 各模块 `#[cfg(test)]` 单测（lib 241+ 例）——状态机/协议/几何纯逻辑
 - `tests/app_state.rs` / `tests/worker_paths.rs` / `tests/test_dialog_lifecycle.rs` —— 队列/worker/生命周期断言测试
+- `tests/tempclean_orphan.rs` —— 孤儿转码 ffmpeg 启动清扫端到端（真孤儿制造→sweep→死亡断言，v1.0.18）
 
 ### B 级（有断言的交互覆盖）
 

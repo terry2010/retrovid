@@ -10,6 +10,34 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(colors::bg_deep()).inner_margin(egui::Margin::same(metrics::SPACE_MD as i8)))
         .show(ui, |ui| {
+            // 操作栏锚死底部——内嵌底面板先从剩余空间底部切走固定高，
+            // 之后内容流再怎么随文件多寡伸缩，按钮群都不会浮离底缘
+            //（用户实测：拖入文件后 ScrollArea 收缩，按钮悬浮中部投诉）。
+            // 发丝分隔线给按钮组一个"停靠"的视觉锚点
+            egui::Panel::bottom("queue_action_bar")
+                .frame(egui::Frame::NONE)
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    ui.add_space(metrics::SPACE_XS);
+                    crate::ui::theme::hairline(ui);
+                    ui.add_space(metrics::SPACE_XS);
+                    ui.horizontal(|ui| {
+                        let has_queued = state.queue.jobs.iter().any(|j| j.status == JobStatus::Queued);
+                        let is_running = state.running_job.is_some();
+                        if primary_button_enabled(ui, has_queued && !is_running, icon_text(icons::PLAY, t!(lang, "Start Conversion"))).clicked() {
+                            state.start_all();
+                        }
+                        if ui.add_enabled(is_running, egui::Button::new(icon_text(icons::STOP, t!(lang, "Cancel")))).clicked() {
+                            state.cancel_running();
+                        }
+                        if ui.button(icon_text(icons::TRASH, t!(lang, "Clear Finished"))).clicked() {
+                            state.clear_finished();
+                        }
+                        // v0.6：删除重复计数——状态栏摘要更全（含待转数+运行中文名）
+                    });
+                    ui.add_space(metrics::SPACE_XS);
+                });
+
             ui.horizontal(|ui| {
                 ui.label(
                     semibold(icon_text(icons::QUEUE, t!(lang, "Conversion Queue")), metrics::FONT_HEADING),
@@ -30,9 +58,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             let mut remove_job = None;
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if state.queue.jobs.is_empty() {
-                    // 专业 drop zone：虚线边界大区域——商业转换器的标志性空态
+                    // 专业 drop zone：虚线边界大区域——商业转换器的标志性空态。
+                    // 操作栏锚底后其空间已预切（v1.0.18），此处只留窄呼吸边距——
+                    // 旧 -90 是给内容流末尾按钮让位的魔法数，锚底后双倍扣减
+                    // 会让空态区底部横亘一条无意义空带
                     let avail = ui.available_size();
-                    let zone_h = (avail.y - 90.0).max(220.0);
+                    let zone_h = (avail.y - metrics::SPACE_LG).max(220.0);
                     let zone_w = avail.x;
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(zone_w, zone_h), egui::Sense::hover());
                     // 虚线边框
@@ -127,7 +158,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 // 文件名独占第一行——DEMO 徽章挪第二行（v0.9.21 重叠事故：
                                 // 徽章~50px+42字符截断在字号+0.5 后总宽撞进右侧 150px 预设下拉区，
                                 // 左右两段无宽度管理各自为政。第二行大小信息短、天然免疫）
-                                ui.label(semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::text()));
+                                // sense(click)：文件名显式纳入点击链+手型光标 affordance。
+                                // 诚实注记：hit_test 源码实证 hover 组件不是 click 候选、
+                                // 不可能遮挡下层 interact，且 harness 阴性对照复现不了用户
+                                // 实测的"点文件名无反应"——真机故障疑似 macOS 未聚焦窗口
+                                // 首击被点击穿透吞掉的多实例叠放假象，但显式点击链+光标
+                                // 反馈本身是正确 UX，保留为防御性增强
+                                let name_resp = ui.add(egui::Label::new(
+                                    semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::text()),
+                                ).sense(egui::Sense::click()))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if name_resp.clicked() {
+                                    clicked_job = Some(id);
+                                }
                                 // 大小 → 预估 + 进度
                                 let probe = state.probes.get(&id);
                                 let size_text = probe.map(|p| human_size(p.size_bytes)).unwrap_or_else(|| "?".into());
@@ -257,26 +300,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             if let Some(id) = remove_job {
                 state.remove_job(id);
             }
-
-            // 底部操作栏——发丝分隔线给按钮组一个"停靠"的视觉锚点，
-            // 漂浮在内容流里的按钮群读起来像临时拼装
-            ui.add_space(metrics::SPACE_XS);
-            crate::ui::theme::hairline(ui);
-            ui.add_space(metrics::SPACE_XS);
-            ui.horizontal(|ui| {
-                let has_queued = state.queue.jobs.iter().any(|j| j.status == JobStatus::Queued);
-                let is_running = state.running_job.is_some();
-                if primary_button_enabled(ui, has_queued && !is_running, icon_text(icons::PLAY, t!(lang, "Start Conversion"))).clicked() {
-                    state.start_all();
-                }
-                if ui.add_enabled(is_running, egui::Button::new(icon_text(icons::STOP, t!(lang, "Cancel")))).clicked() {
-                    state.cancel_running();
-                }
-                if ui.button(icon_text(icons::TRASH, t!(lang, "Clear Finished"))).clicked() {
-                    state.clear_finished();
-                }
-                // v0.6：删除重复计数——状态栏摘要更全（含待转数+运行中文名）
-            });
         });
 }
 

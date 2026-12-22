@@ -39,8 +39,19 @@ impl RetroVidApp {
         state.start_update_check(false);
         // 开发钩子：RETROVID_STREAM_WINDOW=1 启动即展开串流面板+起服务（截图/联调用）。
         // 延迟 2s 只为等启动稳定后截图干净——内嵌面板无视口 surface 问题（v1.0.18）
-        if std::env::var("RETROVID_STREAM_WINDOW").as_deref() == Ok("1") {
-            state.dev_open_stream_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+        // RETROVID_STREAM_WINDOW=1 展开 / =collapsed 收起条（视觉联调专用）——
+        // 显式值匹配：任意值（含空串/0）触发的松散匹配会把意外设了
+        // 该环境变量的 shell 会话变成谜之自动开窗
+        if let Ok(v) = std::env::var("RETROVID_STREAM_WINDOW") {
+            let mode = match v.as_str() {
+                "collapsed" => Some(crate::app::StreamPanelMode::Collapsed),
+                "1" | "expanded" => Some(crate::app::StreamPanelMode::Expanded),
+                _ => None,
+            };
+            if let Some(m) = mode {
+                state.dev_stream_mode = Some(m);
+                state.dev_open_stream_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+            }
         }
         // dev 演示导入：RETROVID_DEMO_IMPORT="/path/a.mkv;/path/b.mkv"（分号分隔）——
         // 截图/联调用，与拖放同路径入队，延迟 2s 与开窗钩子同拍
@@ -190,9 +201,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<te
 
     // 2.7 dev 钩子延迟开窗到期执行
     let now = std::time::Instant::now();
-    if state.dev_open_stream_at.is_some_and(|t| now >= t) {
+    if let Some(t) = state.dev_open_stream_at
+        && now >= t {
+        let mode = state.dev_stream_mode.take().unwrap_or(crate::app::StreamPanelMode::Expanded);
         state.dev_open_stream_at = None;
-        state.stream_panel = crate::app::StreamPanelMode::Expanded;
+        state.stream_panel = mode;
         if state.lan_server.is_none() {
             state.toggle_lan_server();
         }

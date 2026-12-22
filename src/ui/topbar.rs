@@ -6,6 +6,10 @@ use crate::ui::theme::{colors, icons, icon_text, metrics};
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let lang = state.lang();
     egui::Panel::top("topbar")
+        // egui 0.38 面板默认底缘分割线关闭——串流条紧贴其下时
+        // 线在 1x 下视觉穿过条带文字读作删除线（用户实测投诉+
+        // 品红标定实证线位 window y≈50=顶栏底缘而非条带内容）
+        .show_separator_line(false)
         .exact_size(52.0)
         .frame(egui::Frame::NONE.fill(colors::bg_panel()).inner_margin(egui::Margin::symmetric(metrics::SPACE_LG as i8, 0)))
         .show(ui, |ui| {

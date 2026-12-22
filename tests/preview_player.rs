@@ -136,21 +136,40 @@ fn fd_count() -> usize {
 }
 
 #[cfg(unix)]
-fn live_ffmpeg_children() -> usize {
-    // pgrep -P 数本进程的直接子进程中的 ffmpeg——泄漏的子进程会被 init
-    // 收养而非留存于此，故另一信号：僵尸态……简化——pgrep 全量 ffmpeg
-    // 含他进程噪声，改用 /dev/fd 为主信号、本函数仅辅助（计数波动容忍）
-    let out = std::process::Command::new("pgrep")
-        .args(["-P", &std::process::id().to_string()])
+fn live_marked_ffmpeg_children(marker: &str) -> usize {
+    // 精确归因（v1.0.18 审计根修）——旧实现 `pgrep -P` 无模式匹配=数本进程
+    // 全部子进程，同二进制兄弟测试并行开合的 ffmpeg 全在视野内，
+    // 负载下永不收敛=系统性 flaky（干净串行全量两轮实测 left=2）。
+    // 本测试用独占硬链输入，只有本测试 spawn 的 ffmpeg 命令行含该路径——
+    // 兄弟活动彻底不可见，真泄漏（带标记）仍必被捕获
+    let own = std::process::id().to_string();
+    let out = std::process::Command::new("ps")
+        .args(["-eo", "pid,ppid,args"])
         .output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).lines().count()).unwrap_or(0)
+    let Ok(out) = out else { return 0 };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| {
+            let mut parts = line.split_whitespace();
+            let (_, Some(ppid)) = (parts.next(), parts.next()) else { return false };
+            ppid == own && line.contains(marker)
+        })
+        .count()
 }
 
 #[cfg(unix)]
 #[test]
 fn preview_open_close_cycles_no_fd_leak() {
     if skip_on_headless_ci() { return; }
-    let input = make_input();
+    let shared_input = make_input();
+    // 独占硬链输入——命令行归因标记（兄弟测试共用 src.mkv 不会撞车）。
+    // 硬链零成本同内容；open 路径即 argv 里的 -i 参数串
+    let input = shared_input.parent().unwrap().join(format!("leaktest-{}.mkv", std::process::id()));
+    if input.exists() {
+        let _ = std::fs::remove_file(&input);
+    }
+    std::fs::hard_link(&shared_input, &input).expect("硬链独占输入");
+    let marker = input.file_name().unwrap().to_string_lossy().to_string();
     let bins = locate(None).unwrap();
     // 预热一轮（lazy 初始化/字体缓存一次性成本不计入）
     {
@@ -179,11 +198,12 @@ fn preview_open_close_cycles_no_fd_leak() {
     // 子进程计数轮询收敛（v1.0.1 flaky 根修）——本测试与同二进制兄弟测试并行，
     // 兄弟的 ffmpeg 子进程也在 pgrep -P 视野内：固定 600ms 窗口在负载/coverage
     // 构建下会误捕兄弟的活进程。轮询至零或 4s 上限——真泄漏永不收敛故仍捕获
-    let mut leftover = live_ffmpeg_children();
+    let mut leftover = live_marked_ffmpeg_children(&marker);
     let deadline = std::time::Instant::now() + Duration::from_secs(4);
     while leftover > 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(150));
-        leftover = live_ffmpeg_children();
+        leftover = live_marked_ffmpeg_children(&marker);
     }
+    let _ = std::fs::remove_file(&input);
     assert_eq!(leftover, 0, "ffmpeg 子进程残留——kill+wait 链断");
 }

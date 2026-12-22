@@ -11,6 +11,7 @@ use retrovid::app::AppState;
 use retrovid::queue::JobStatus;
 use std::path::PathBuf;
 use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::NodeT;
 use retrovid::ui;
 
 
@@ -231,4 +232,81 @@ fn queue_remove_and_clear_buttons() {
         let after = harness.state().queue.jobs.len();
         assert!(after < before, "移除生效 {before}→{after}");
     }
+}
+
+// ——— 操作栏锚底几何回归锁（v1.0.18 用户实测投诉修复）———
+
+#[test]
+fn queue_action_bar_pinned_to_bottom() {
+    let Some(app) = app_with_real_job() else { return };
+    let mut harness = new_harness_sized!(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::queue_panel::show(ui, app);
+        },
+        app
+    );
+    harness.run_steps(2);
+    let node = harness
+        .get_all_by_label_contains("Start Conversion")
+        .next()
+        .expect("按钮");
+    let bounds = node.accesskit_node().data().bounds().expect("按钮无 bounds");
+    // 950 高窗口：按钮底缘必须贴近面板底缘（留边框/边距公差 40px），
+    // 旧布局随 ScrollArea 收缩悬浮在中部（实测距底数百像素）
+    assert!(
+        (950.0f32 - bounds.y1 as f32).abs() < 40.0,
+        "操作栏必须锚底——按钮底缘 y={} 距窗口底 {}",
+        bounds.y1,
+        (950.0f32 - bounds.y1 as f32)
+    );
+}
+
+// ——— 文件名点击选中回归锁（v1.0.18 用户实测投诉：点文件名无反应）———
+
+#[test]
+fn queue_filename_click_selects_job() {
+    let Some(app) = app_with_real_job() else { return };
+    let id = app.queue.jobs[0].id;
+    let mut harness = new_harness_sized!(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::queue_panel::show(ui, app);
+        },
+        app
+    );
+    harness.run_steps(2);
+    // 文件名是静态文本节点（value 通道）——取其实际屏幕坐标中心，
+    // 注入真实指针事件走完整命中测试链（不是 accesskit 动作直达）
+    let pos = {
+        let mut found = None;
+        for role in [egui::accesskit::Role::Label, egui::accesskit::Role::Unknown] {
+            for n in harness.query_all_by_role(role) {
+                let d = n.accesskit_node().data();
+                let text = d.label().map(|s| s.to_string()).filter(|s| !s.is_empty())
+                    .or_else(|| d.value().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                if text.contains("hsbs.mkv")
+                    && let Some(b) = d.bounds() {
+                        found = Some(egui::pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0));
+                        break;
+                    }
+            }
+            if found.is_some() { break }
+        }
+        found.expect("文件名文本节点必须存在")
+    };
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        });
+    }
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().selected,
+        Some(id),
+        "点文件名必须选中行——与点行内空白等效（用户实测裁决）"
+    );
 }

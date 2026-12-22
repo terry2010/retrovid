@@ -218,6 +218,8 @@ pub struct AppState {
     pub startup_instant: std::time::Instant,
     /// dev 钩子：延迟开窗请求（首帧开窗必空白——见 mod.rs floating_window 注释）
     pub dev_open_stream_at: Option<std::time::Instant>,
+    /// dev 钩子目标态——RETROVID_STREAM_WINDOW=collapsed 视觉联调收起条用
+    pub dev_stream_mode: Option<StreamPanelMode>,
     /// dev 演示导入（截图/联调用）——RETROVID_DEMO_IMPORT 分号分隔多文件，
     /// 延迟到期后注入队列（与拖放同路径 add_files_with_subtitle_routing）
     pub dev_import_at: Option<(std::time::Instant, Vec<PathBuf>)>,
@@ -352,6 +354,7 @@ impl AppState {
         Self {
             startup_instant: std::time::Instant::now(),
             dev_open_stream_at: None,
+            dev_stream_mode: None,
             dev_import_at: None,
             dev_open_settings_at: None,
             queue: JobQueue::new(),
@@ -510,9 +513,13 @@ impl AppState {
 
     // ——— LAN 串流（v0.8）———
 
-    /// 开/关串流服务器——ffmpeg 路径缺失时报日志不启动
+    /// 开/关串流服务器——ffmpeg 路径缺失时报日志不启动。
+    /// 语义按运行态而非对象存在性裁决（v1.0.18 审计修复）：存在但未运行
+    /// =bind 失败/启动中途——此时用户看到的是「Start」，点击必须一键重试；
+    /// 旧实现按 is_some 判停，错误态重试要点两次（首击空drop无任何反馈）
     pub fn toggle_lan_server(&mut self) {
-        if self.lan_server.is_some() {
+        let running = self.lan_server.as_ref().is_some_and(|s| s.is_running());
+        if running {
             self.lan_server = None; // Drop 自动停
             self.log("[lan] server stopped");
             return;
@@ -521,6 +528,8 @@ impl AppState {
             self.log("[lan] ffmpeg unavailable, cannot start server");
             return;
         };
+        // 丢弃失败/半成品服务器再重建——Drop 清理链（kill_all/join）照旧
+        self.lan_server = None;
         let srv = crate::lanserver::LanServer::start(bins.ffmpeg.clone(), bins.ffprobe.clone(), self.settings.lan_port);
         self.lan_server = Some(srv);
         self.sync_stream_library();

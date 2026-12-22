@@ -409,54 +409,6 @@ impl Input3DFormat {
     }
 }
 
-/// 内容启发识别结果（第三层）
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ContentHint {
-    /// 左右半幅高度相似 → 可能 SBS 家族；外加每眼宽高比判断 half
-    SbsLike { half: bool },
-    OuLike { half: bool },
-    NotStereo,
-}
-
-/// 左右半幅相关性 + 眼部宽高比的内容启发判定
-///
-/// half 判定：SBS 全幅时单眼宽高比 ≈ 内容宽高比（一般 1.3-2.4）；
-/// HSBS 单眼被压缩一半，还原前看起来宽高比 ≈ 内容/2（常 < 1.1）
-pub fn content_hint(frame_w: u32, frame_h: u32, half_corr: f32, vert_corr: f32) -> ContentHint {
-    // 纯相关性判定——纹理弃权只在生产路径（content_hint_textured）启用，
-    // 高能量假设。f32::MAX 传参绕过地板
-    content_hint_textured(frame_w, frame_h, half_corr, vert_corr, f32::MAX)
-}
-
-/// v0.5.4：带纹理能量门槛的判定——低纹理画面（渐变/天空/纯色）无法可靠识别，
-/// 宁可弃权（用户手动选）不可误判（批量垃圾输出）。成本不对称：
-/// 漏判=手动选一下；误判=整批转换报废
-pub fn content_hint_textured(frame_w: u32, frame_h: u32, half_corr: f32, vert_corr: f32, texture_energy: f32) -> ContentHint {
-    // 纹理能量：平均绝对水平梯度。渐变/平坦画面趋零——相关性在这种
-    // 画面上无论对齐与否都虚高，无判别力
-    const TEXTURE_FLOOR: f32 = 2.0;
-    if texture_energy < TEXTURE_FLOOR {
-        return ContentHint::NotStereo;
-    }
-    // half_corr: 左右半幅相关性（0-1）；vert_corr: 上下半幅相关性
-    // v0.5.4：阈值 0.75→0.85——实测真实 SBS 0.89-0.99 有余量，
-    // 0.75 对黑边/对称构图 2D 内容太松
-    const STEREO_THRESH: f32 = 0.85;
-    if half_corr >= STEREO_THRESH && half_corr > vert_corr {
-        // 左右结构。单眼显示宽高比 = (w/2)/h
-        let eye_ar = (frame_w as f32 / 2.0) / frame_h as f32;
-        // HSBS：眼是压缩的，"还原后"宽高比才正常；若 eye_ar < 1.1 说明眼睛瘦长 → half
-        let half = eye_ar < 1.1;
-        ContentHint::SbsLike { half }
-    } else if vert_corr >= STEREO_THRESH && vert_corr > half_corr {
-        let eye_ar = frame_w as f32 / (frame_h as f32 / 2.0);
-        let half = eye_ar < 1.1;
-        ContentHint::OuLike { half }
-    } else {
-        ContentHint::NotStereo
-    }
-}
-
 #[cfg(test)]
 mod tests {
     // —— zimg 几何整数预算单测（crop/缩放宽度全偶数硬约束）——
@@ -546,25 +498,6 @@ mod tests {
         assert_eq!(Input3DFormat::from_filename("random 3d movie.mkv"), Some(Input3DFormat::Sbs));
     }
 
-    #[test]
-    fn content_hint_logic() {
-        // 1920x1080 SBS 全幅：眼 960x1080 → ar 0.89 → half=true? 
-        // 等等——SBS 全幅单眼是 960x1080 竖长！这里 half=false 因为眼睛本来就是竖的?
-        // 实际：SBS 全幅眼内容 ar ≈ 内容 ar（两眼各宽一半但内容本身是宽幅压缩排列）
-        // 用例：HSBS 1916x1078（Avatar）眼 958x1078 ar=0.89 <1.1 → half=true ✓
-        assert_eq!(content_hint(1916, 1078, 0.9, 0.3), ContentHint::SbsLike { half: true });
-        // 2D 电影：左右半幅相关性低
-        assert_eq!(content_hint(1920, 1080, 0.3, 0.2), ContentHint::NotStereo);
-        // OU 全幅 1920x1080：眼 1920x540 ar=3.56 → half=false
-        assert_eq!(content_hint(1920, 1080, 0.3, 0.85), ContentHint::OuLike { half: false });
-        // v0.5.4：纹理地板——低能量画面即使高相关也弃权
-        assert_eq!(content_hint_textured(1920, 1080, 0.99, 0.3, 0.5), ContentHint::NotStereo);
-        assert_eq!(content_hint_textured(1920, 1080, 0.99, 0.3, 5.0), ContentHint::SbsLike { half: true });
-        // v0.5.4：阈值提升——0.8 相关不再足够（防黑边/对称误判）
-        assert_eq!(content_hint(1920, 1080, 0.8, 0.3), ContentHint::NotStereo);
-        // HOU：眼 1920x540 但纵向压缩，ar 3.56/... hmm HOU 眼宽1920半高540压缩 → 还原后 1920x1080
-        // 压缩态眼 ar=3.56 不瘦长 → 此启发对 HOU 不敏感，eye_ar<1.1 永不成立 → half=false（已知局限）
-    }
 
     #[test]
     fn split_chains_are_nonempty_and_labeled() {

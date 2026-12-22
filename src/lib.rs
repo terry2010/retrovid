@@ -3,6 +3,7 @@ pub mod ffmpeg;
 pub mod i18n;
 pub mod lanserver;
 pub mod input3d;
+pub mod stereodetect;
 pub mod presets;
 pub mod procx;
 pub mod preview;

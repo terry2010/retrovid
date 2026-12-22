@@ -3,7 +3,7 @@ use crate::ffmpeg::command::{build_args, ConvertSpec};
 use crate::ffmpeg::probe::{self, ProbeResult};
 use crate::ffmpeg::progress::{calc_eta, calc_progress, ProgressParser};
 use crate::ffmpeg::FFmpegBins;
-use crate::input3d::{ContentHint, Input3DFormat};
+use crate::input3d::Input3DFormat;
 use crate::presets::Preset;
 use crate::queue::Job;
 use crate::subtitles::ass_generate::generate_for_job;
@@ -132,44 +132,62 @@ impl Converter {
         None
     }
 
-    /// 内容启发识别：抽一帧，比较左/右半幅与上/下半幅的相关性
+    /// 内容启发识别（v1.2 换引擎——docs/STEREO_DETECT.md）：
+    /// 多帧采样+stereodetect 网格NCC偏移搜索+投票表决,
+    /// 替换 v0.5.x 单帧零偏移 Pearson 旧链（零偏移对高视差场景假阴性、
+    /// 对对称构图假阳性,是其 v0.5.4 阈值被迫调紧 0.85 的实战根源）
     fn detect_by_content(&self, input: &Path, probe: &ProbeResult) -> Option<Input3DFormat> {
-        // 抽取中间时刻一帧缩小图
-        let mid = probe.duration_secs / 2.0;
-        // run_capture_timeout（v1.0.1 挂死根修）——抽帧在 probe 线程跑，
-        // 病理输入无限阻塞会钉死串行 probe 队列（后续文件 3D/位深全灭）
-        let args: Vec<String> = [
-            "-hide_banner", "-loglevel", "error",
-            "-ss", &format!("{:.1}", mid),
-            "-i", &input.to_string_lossy(),
-            "-frames:v", "1",
-            "-vf", "scale=160:-2,format=gray",
-            "-f", "rawvideo", "-pix_fmt", "gray", "-",
-        ].iter().map(|s| s.to_string()).collect();
-        let (out_bytes, _, success) = crate::ffmpeg::run_capture_timeout(
-            &self.bins.ffmpeg, &args, std::time::Duration::from_secs(30),
-        ).ok()?;
-        if !success || out_bytes.len() < 1000 {
-            return None;
+        self.detect_content_stereo(&input.to_string_lossy(), probe.duration_secs, None)
+    }
+
+    /// 内容级立体检测主入口——本地路径/远程URL同形(ffmpeg -i 无差别)。
+    /// 逐帧喂投票器带早停:≥3有效样本且全票同向即收工
+    /// （典型3帧vs旧链1帧,成本增幅3倍可接受;疑难片才跑满6帧序列——
+    /// probe 串行队列成本纪律见 docs/STEREO_DETECT.md §2.3）。
+    /// headers: 远程直链反爬头(ffmpeg -headers 串,yt-dlp JSON同源);
+    /// 本地 None——网络重连装甲也随之不注入
+    pub fn detect_content_stereo(&self, input: &str, duration_secs: f64, headers: Option<&str>) -> Option<Input3DFormat> {
+        use crate::stereodetect::{analyze_frame, StereoVote};
+        // 采样点:时长×[0.30,0.42,0.50,0.618,0.70,0.80]——61.8%黄金分割在列
+        const FRACS: [f64; 6] = [0.30, 0.42, 0.50, 0.618, 0.70, 0.80];
+        let mut vote = StereoVote::default();
+        // 远程取帧每次seek拉1-3MB纯网络,超时放宽;本地秒回
+        let timeout = std::time::Duration::from_secs(if headers.is_some() { 30 } else { 15 });
+        for f in FRACS {
+            let t = duration_secs * f;
+            let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
+            if let Some(h) = headers {
+                args.push("-headers".into());
+                args.push(h.to_string());
+                for kv in ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"] {
+                    args.push(kv.into());
+                }
+            }
+            args.extend([
+                "-ss".into(), format!("{t:.1}"),
+                "-i".into(), input.to_string(),
+                "-frames:v".into(), "1".into(),
+                // 定宽变高——★不得pad(Gee标本校准实证):pad补黑占帧高50%
+                // 触发maxCropFrac超限回退,裁剪作废→活跃AR恒1.78→万片皆half。
+                // scale=320:-2保宽比,字节数len/320=height仍可解析;
+                // 真实内嵌黑边由letterbox裁剪处理(40%回退语义正确保护)
+                "-vf".into(), "scale=320:-2,format=gray".into(),
+                "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "gray".into(), "-".into(),
+            ]);
+            let Ok((out, _, ok)) = crate::ffmpeg::run_capture_timeout(&self.bins.ffmpeg, &args, timeout) else { continue };
+            if !ok || out.len() % 320 != 0 {
+                continue; // 取帧失败/宽度异常——该帧不算票,不绑架判决
+            }
+            let fh = out.len() / 320;
+            if !(16..=1024).contains(&fh) {
+                continue; // 退化尺寸
+            }
+            vote.add(analyze_frame(&out, 320, fh));
+            if vote.samples() >= StereoVote::VOTE_MIN && vote.unanimous() {
+                break; // 早停——全票同向,成本纪律的承重墙
+            }
         }
-        let out_stdout = out_bytes;
-        // 实际宽度 160，行高 = len/160
-        let w = 160usize;
-        let h = out_stdout.len() / w;
-        if h < 10 {
-            return None;
-        }
-        let pixels = &out_stdout[..w * h];
-        let half_corr = horizontal_half_correlation(pixels, w, h);
-        let vert_corr = vertical_half_correlation(pixels, w, h);
-        let energy = texture_energy(pixels, w, h);
-        match crate::input3d::content_hint_textured(probe.width, probe.height, half_corr, vert_corr, energy) {
-            ContentHint::SbsLike { half: true } => Some(Input3DFormat::SbsHalf),
-            ContentHint::SbsLike { half: false } => Some(Input3DFormat::Sbs),
-            ContentHint::OuLike { half: true } => Some(Input3DFormat::OuHalf),
-            ContentHint::OuLike { half: false } => Some(Input3DFormat::Ou),
-            ContentHint::NotStereo => None,
-        }
+        vote.result()
     }
 
     /// 准备字幕：抽取内嵌轨 / 生成布局 ASS。返回 (prep, 解析后的文本事件数)
@@ -435,91 +453,6 @@ pub fn dedupe_output_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-// —— 半幅相关性计算（内容启发用，纯函数可测）——
-
-/// 左右半幅相关性：比较左半与右半的列均值相似度（简化 Pearson）
-pub fn horizontal_half_correlation(gray: &[u8], w: usize, h: usize) -> f32 {
-    let half = w / 2;
-    if half < 4 || h < 4 {
-        return 0.0;
-    }
-    // 采样若干行，计算左右半幅对应位置像素的相似度
-    let mut sum_xy = 0f64;
-    let mut sum_x = 0f64;
-    let mut sum_y = 0f64;
-    let mut sum_x2 = 0f64;
-    let mut sum_y2 = 0f64;
-    let mut n = 0f64;
-    for y in (0..h).step_by(2) {
-        for x in 0..half {
-            let l = gray[y * w + x] as f64;
-            let r = gray[y * w + half + x] as f64;
-            sum_x += l;
-            sum_y += r;
-            sum_xy += l * r;
-            sum_x2 += l * l;
-            sum_y2 += r * r;
-            n += 1.0;
-        }
-    }
-    pearson(sum_x, sum_y, sum_xy, sum_x2, sum_y2, n)
-}
-
-/// 纹理能量：平均绝对水平梯度（v0.5.4——低纹理画面弃权 3D 识别用）
-pub fn texture_energy(gray: &[u8], w: usize, h: usize) -> f32 {
-    if w < 4 || h < 4 {
-        return 0.0;
-    }
-    let mut sum = 0f64;
-    let mut n = 0f64;
-    for y in (0..h).step_by(2) {
-        for x in 1..w {
-            sum += (gray[y * w + x] as f64 - gray[y * w + x - 1] as f64).abs();
-            n += 1.0;
-        }
-    }
-    if n == 0.0 { 0.0 } else { (sum / n) as f32 }
-}
-
-/// 上下半幅相关性
-pub fn vertical_half_correlation(gray: &[u8], w: usize, h: usize) -> f32 {
-    let half_h = h / 2;
-    if half_h < 4 || w < 4 {
-        return 0.0;
-    }
-    let mut sum_xy = 0f64;
-    let mut sum_x = 0f64;
-    let mut sum_y = 0f64;
-    let mut sum_x2 = 0f64;
-    let mut sum_y2 = 0f64;
-    let mut n = 0f64;
-    for y in 0..half_h {
-        for x in (0..w).step_by(2) {
-            let t = gray[y * w + x] as f64;
-            let b = gray[(half_h + y) * w + x] as f64;
-            sum_x += t;
-            sum_y += b;
-            sum_xy += t * b;
-            sum_x2 += t * t;
-            sum_y2 += b * b;
-            n += 1.0;
-        }
-    }
-    pearson(sum_x, sum_y, sum_xy, sum_x2, sum_y2, n)
-}
-
-fn pearson(sx: f64, sy: f64, sxy: f64, sx2: f64, sy2: f64, n: f64) -> f32 {
-    if n == 0.0 {
-        return 0.0;
-    }
-    let num = sxy - sx * sy / n;
-    let den = ((sx2 - sx * sx / n) * (sy2 - sy * sy / n)).sqrt();
-    if den == 0.0 {
-        return 0.0;
-    }
-    (num / den) as f32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,54 +496,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn correlation_identical_halves() {
-        // 构造左右完全相同的图像 → 相关性 1.0
-        let w = 16;
-        let h = 16;
-        let mut img = vec![0u8; w * h];
-        for y in 0..h {
-            for x in 0..w / 2 {
-                let v = ((x * 13 + y * 7) % 255) as u8;
-                img[y * w + x] = v;
-                img[y * w + w / 2 + x] = v;
-            }
-        }
-        let c = horizontal_half_correlation(&img, w, h);
-        assert!(c > 0.99, "完全相同半幅相关性≈1: {c}");
-    }
-
-    #[test]
-    fn correlation_different_halves() {
-        // 左右无关 → 相关性低
-        let w = 64;
-        let h = 64;
-        let mut img = vec![0u8; w * h];
-        let mut seed = 12345u64;
-        let mut rand = || {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (seed >> 33) as u8
-        };
-        for v in img.iter_mut() {
-            *v = rand();
-        }
-        let c = horizontal_half_correlation(&img, w, h);
-        assert!(c.abs() < 0.3, "随机半幅相关性≈0: {c}");
-    }
-
-    #[test]
-    fn vertical_correlation_identical() {
-        let w = 16;
-        let h = 16;
-        let mut img = vec![0u8; w * h];
-        for y in 0..h / 2 {
-            for x in 0..w {
-                let v = ((x * 11 + y * 5) % 255) as u8;
-                img[y * w + x] = v;
-                img[(h / 2 + y) * w + x] = v;
-            }
-        }
-        let c = vertical_half_correlation(&img, w, h);
-        assert!(c > 0.99);
-    }
 }

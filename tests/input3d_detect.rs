@@ -1,4 +1,4 @@
-//! 3D 检测测试——Input3DFormat 全链合法性、文件名/元数据/内容三层检测、
+//! 3D 检测测试——Input3DFormat 全链合法性、文件名/元数据/内容三层检测（内容层v1.2换stereodetect引擎）、
 //! 真实视频内容层、半帧相关性边界、Job::input_is_3d 矩阵
 //! （v1.0.12 重组：自 coverage_boost*/coverage_wave 归位）
 
@@ -12,7 +12,6 @@ use retrovid::input3d::Input3DFormat;
 use retrovid::ffmpeg::probe::ProbeResult;
 use retrovid::ffmpeg::probe::AudioStreamInfo;
 use retrovid::worker::Converter;
-use retrovid::worker::{horizontal_half_correlation, vertical_half_correlation};
 use std::path::PathBuf;
 
 
@@ -151,24 +150,6 @@ fn detect3d_content_layer_real_video() {
     assert!(got.is_none() || matches!(got, Some(Input3DFormat::Sbs | Input3DFormat::SbsHalf | Input3DFormat::Ou | Input3DFormat::OuHalf)));
 }
 
-
-
-#[test]
-fn correlation_functions_edge_cases() {
-    // 全零帧
-    let zeros = vec![0u8; 160 * 90];
-    let c1 = horizontal_half_correlation(&zeros, 160, 90);
-    let c2 = vertical_half_correlation(&zeros, 160, 90);
-    assert!((c1 - 1.0).abs() < 0.01 || c1.is_nan() || c1 == 0.0, "全零帧相关性: {c1}");
-    assert!((c2 - 1.0).abs() < 0.01 || c2.is_nan() || c2 == 0.0, "全零帧: {c2}");
-    // 随机帧——左右无关应低相关
-    let mut noise = vec![0u8; 160 * 90];
-    for (i, b) in noise.iter_mut().enumerate() {
-        *b = ((i * 31 + 7) % 256) as u8;
-    }
-    let c3 = horizontal_half_correlation(&noise, 160, 90);
-    assert!(c3.abs() <= 1.0, "相关系数有界: {c3}");
-}
 
 // ——— 自 coverage_boost7.rs 归位 ———
 

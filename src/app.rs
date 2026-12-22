@@ -181,6 +181,23 @@ pub struct ProbeEvent {
     pub result: Result<(ProbeResult, Option<crate::input3d::Input3DFormat>), String>,
 }
 
+/// 远程条目内容级 3D 检测事件（v1.2——docs/STEREO_DETECT.md §6.3 远程拓覆盖）。
+/// worker 自带 resolve:书签语义下页面URL是唯一持久事实,直链会过期——
+/// 检测worker对每条目新鲜解析一次(yt-dlp),拿直链+反爬头后直接取帧,
+/// ★不依赖LAN服务器运行态★(用户从不串流只转换的场景也能检测)
+pub struct Detect3dEvent {
+    pub id: u64,
+    pub detected: Option<crate::input3d::Input3DFormat>,
+}
+
+/// 检测请求——proxy_mode 随请求快照(settings运行期可变)
+pub struct Detect3dRequest {
+    pub id: u64,
+    pub url: String,
+    pub site: crate::lanserver::remote::Site,
+    pub proxy_mode: String,
+}
+
 /// 更新检查状态机（v1.0.1）——用户裁决：API 不可达/异常=按无新版处理
 #[derive(Debug, Clone, PartialEq)]
 pub enum UpdateState {
@@ -270,6 +287,11 @@ pub struct AppState {
     pub worker_pid: Arc<std::sync::atomic::AtomicU32>,
     probe_tx: Sender<(u64, PathBuf)>,
     probe_rx: Receiver<ProbeEvent>,
+    detect3d_tx: Sender<Detect3dRequest>,
+    detect3d_rx: Receiver<Detect3dEvent>,
+    /// 已派发的检测——会话内不重跑(网络失败/未决不重试;
+    /// 跨重启重试合理——网络环境可能已变)
+    detect3d_queued: std::collections::HashSet<u64>,
     /// 更新检查一次性结果通道——线程回报后清空
     update_rx: Option<Receiver<Option<crate::updatecheck::UpdateInfo>>>,
     /// 在途检查是否为手动触发——手动=显式意图，完成时绕过一次性门闩直弹窗
@@ -366,6 +388,38 @@ impl AppState {
             });
         }
 
+        // 远程内容级 3D 检测线程（v1.2——串行worker,一次一条;
+        // 网络IO本质并行不了多少且反爬纪律要求温柔）。
+        // 覆盖统一性:URL输入/机上入队/settings恢复书签三路径同一扫描触发——
+        // worker 自解析免去了三路径各自喂直链的管道分叉
+        let (detect3d_tx, detect3d_work_rx) = mpsc::channel::<Detect3dRequest>();
+        let (detect3d_result_tx, detect3d_rx) = mpsc::channel::<Detect3dEvent>();
+        if let Some(b) = &bins {
+            let bins = b.clone();
+            std::thread::spawn(move || {
+                let converter = Converter::new(bins);
+                while let Ok(req) = detect3d_work_rx.recv() {
+                    let detected = (|| {
+                        let ytdlp = crate::lanserver::remote::locate_ytdlp()?;
+                        let proxy = crate::lanserver::proxysense::for_site(req.site, &req.proxy_mode);
+                        let rv = crate::lanserver::remote::resolve(&ytdlp, &req.url, proxy.as_deref()).ok()?;
+                        let dur = rv.entry.duration_secs as f64;
+                        if dur < 4.0 {
+                            return None; // 太短采样无意义
+                        }
+                        converter.detect_content_stereo(&rv.video_url, dur, Some(&rv.headers))
+                    })();
+                    crate::lanserver::transcode::slog(&format!(
+                        "[detect3d] id={} result={:?}", req.id,
+                        detected.map(|d| format!("{d:?}")).unwrap_or_else(|| "none".into())
+                    ));
+                    if detect3d_result_tx.send(Detect3dEvent { id: req.id, detected }).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
         let mut app = Self {
             startup_instant: std::time::Instant::now(),
             dev_open_stream_at: None,
@@ -400,6 +454,9 @@ impl AppState {
             cancel_flag,
             probe_tx,
             probe_rx,
+            detect3d_tx,
+            detect3d_rx,
+            detect3d_queued: std::collections::HashSet::new(),
             update_rx: None,
             update_check_manual: false,
             update_state: UpdateState::Idle,
@@ -689,6 +746,52 @@ impl AppState {
                 self.online_push_busy = false;
             }
         }
+    }
+
+    /// 远程条目 3D 检测扫描派发（v1.2）——资格:远程+Auto+未检测+未派发。
+    /// 统一覆盖 URL输入/机上入队/settings恢复书签三路径;串行worker
+    /// 自然限速,启动时书签恢复潮也不会形成并发风暴
+    pub fn scan_detect3d(&mut self) {
+        if self.bins.is_none() {
+            return; // ffmpeg 缺失——检测无从谈起,不派发
+        }
+        for job in &self.queue.jobs {
+            let Some(rmeta) = &job.remote else { continue };
+            if !matches!(job.input3d, crate::input3d::Input3DFormat::Auto)
+                || job.detected3d.is_some()
+                || self.detect3d_queued.contains(&job.id)
+            {
+                continue;
+            }
+            self.detect3d_queued.insert(job.id);
+            let _ = self.detect3d_tx.send(Detect3dRequest {
+                id: job.id,
+                url: rmeta.url.clone(),
+                site: rmeta.site,
+                proxy_mode: self.settings.proxy_mode.clone(),
+            });
+        }
+    }
+
+    /// 检测写回排水——仅当用户未手工覆盖且仍 Auto 时写入
+    /// （检测耗时数秒~数十秒,期间用户可能已手动指定——手工永远优先）。
+    /// 写回后刷投影——串流 ServeItem 的 stereo 随 resolved_input3d 更新,
+    /// 布局失配弃旧重建机制会纠正已开会话
+    pub fn drain_detect3d(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(ev) = self.detect3d_rx.try_recv() {
+            let Some(d) = ev.detected else { continue };
+            let Some(job) = self.queue.get_mut(ev.id) else { continue };
+            if matches!(job.input3d, crate::input3d::Input3DFormat::Auto) && job.detected3d.is_none() {
+                job.detected3d = Some(d);
+                self.log(crate::i18n::trf(self.lang(), "3D format detected: {}", &[&format!("{d:?}")]));
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_stream_library();
+        }
+        changed
     }
 
     /// 删除推送（兼容入口——机上解钉路径）——队列拔除即持久化拔除
@@ -1354,6 +1457,8 @@ impl AppState {
         self.poll_online_push();
         self.poll_subtitle_fetch();
         changed |= self.drain_remote_inbox();
+        self.scan_detect3d();
+        changed |= self.drain_detect3d();
         while let Ok(ev) = self.event_rx.try_recv() {
             changed = true;
             match ev {

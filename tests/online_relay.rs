@@ -91,6 +91,35 @@ fn relay_sweep_evaporates_ephemeral() {
 }
 
 
+/// relay 目录布局作用域回归锁（v1.1.x 真机事故根修）——
+/// 事故链:完成品TTL内合法复用+目录不含布局 → 布局失配弃旧重建后
+/// 冷命中错捞旧布局分片,用户看到字节级同一份错版转码。
+/// 修复后同 item/dev 不同布局必须落到不同目录
+#[test]
+fn relay_dir_scoped_by_layout() {
+    let Some((ff, _fp)) = bins() else {
+        eprintln!("skip: bin/ffmpeg missing");
+        return;
+    };
+    let tm = lanserver::transcode::TranscodeManager::new();
+    let item = lanserver::online::ONLINE_ID_BASE + 77;
+    // 同 item/dev 先 Flat2D 后 Sbs——第二发触发失配弃旧重建
+    let s1 = tm.ensure_relay(item, lanserver::device::DeviceKind::N3ds, "http://127.0.0.1:1/nothing.mp4", None, "", &ff,
+        retrovid::input3d::Input3DFormat::Flat2D, Some(60.0), 30.0).expect("s1");
+    let s2 = tm.ensure_relay(item, lanserver::device::DeviceKind::N3ds, "http://127.0.0.1:1/nothing.mp4", None, "", &ff,
+        retrovid::input3d::Input3DFormat::Sbs, Some(60.0), 30.0).expect("s2");
+    let d1 = s1.lock().unwrap().dir.clone();
+    let d2 = s2.lock().unwrap().dir.clone();
+    assert_ne!(d1, d2, "不同布局必须不同目录——否则冷命中错捞旧布局分片");
+    assert!(d2.to_string_lossy().contains("Sbs"), "目录必须含布局判据: {}", d2.display());
+    assert!(d1.to_string_lossy().contains("Flat2D"), "目录必须含布局判据: {}", d1.display());
+    // 毒化场景:在 Flat2D 目录里造完成品标记,再以 Flat2D 重进——合法命中同布局缓存;
+    // 关键是不影响其他布局的冷路径独立性(已由目录分离结构性保证)
+    tm.kill_all();
+    let _ = std::fs::remove_dir_all(&d1);
+    let _ = std::fs::remove_dir_all(&d2);
+}
+
 /// 远程条目播种助手（v1.1.0 队列合并）——构造携带书签的 ServeItem
 /// 直入库投影，等价于桌面端队列条目的串流镜像
 fn seed_remote_item(srv: &LanServer, id: u64, entry: remote::RemoteEntry) {

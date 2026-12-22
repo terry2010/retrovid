@@ -833,7 +833,12 @@ impl TranscodeManager {
         // 启动清扫整根归零=跨重启零持久（合规构造性保证而非纪律遵守），
         // LRU 资产统计不混淆。进程内续转/冷命中机制照常（同会话瞬态无害）
         let dir = if ephemeral {
-            relay_root().join(format!("{item:x}-{}", dev.key()))
+            // layout 必须在路径里（v1.1.x 真机事故根修）：relay 完成品在 TTL 内
+            // 合法复用，若目录不含布局——布局失配弃旧重建后 cache_complete 冷命中
+            // 错捞旧布局分片,新会话静默指向旧内容,用户看到的是字节级同一份
+            // 错版转码（全幅SBS误选事故实证）。含布局则翻格式=换目录,
+            // 翻回旧格式还能秒切保质期内缓存, TTL 统一兜底蒸发
+            relay_root().join(format!("{item:x}-{}-{layout:?}", dev.key()))
         } else {
             cache_dir(input.local_path().expect("local input for cache_dir"), dev, layout, remux)
         };

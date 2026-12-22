@@ -1252,6 +1252,7 @@ async fn hls_playlist_relay(
             d,
             &rv.video_url,
             rv.audio_url.as_deref(),
+            &rv.headers,
             &shared.ffmpeg,
             Some(rv.entry.duration_secs as f64),
             rv.fps,

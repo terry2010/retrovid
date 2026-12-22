@@ -103,6 +103,29 @@ pub struct RemoteVideo {
     pub audio_url: Option<String>,
     /// 源帧率——转码 fps 封顶判定需要（yt-dlp formats 元数据）；0=未知
     pub fps: f64,
+    /// ffmpeg `-headers` 格式（"K: v\r\n" 串）——实证：B站 CDN 无浏览器
+    /// UA+Referer 必 403（2026-12 探针矩阵：bare/Lavf/noref 全 403，
+    /// browser+ref 206）。yt-dlp format JSON 自带所需头，照抄即浏览器形态
+    pub headers: String,
+}
+
+/// yt-dlp http_headers JSON → ffmpeg -headers 串。
+/// 纪律：剔除 Accept-Encoding（媒体流禁 gzip）；键/值内 CR/LF 剥离
+/// （防头注入——来源虽是我们捆绑的 yt-dlp 输出，纵深防御不嫌多）
+fn ffmpeg_headers(v: &serde_json::Value) -> String {
+    let mut out = String::new();
+    if let Some(obj) = v.get("http_headers").and_then(|x| x.as_object()) {
+        for (k, val) in obj {
+            if k.eq_ignore_ascii_case("accept-encoding") {
+                continue;
+            }
+            let Some(vs) = val.as_str() else { continue };
+            let k2 = k.replace(['\r', '\n'], "");
+            let v2 = vs.replace(['\r', '\n'], "");
+            out.push_str(&format!("{k2}: {v2}\r\n"));
+        }
+    }
+    out
 }
 
 /// 错误三分类——人话化映射的输入（stderr 原文不上屏纪律）
@@ -216,6 +239,7 @@ fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, 
         fps: f64,
         abr: f64,
         tbr: f64,
+        headers: String,
     }
     let mut vids: Vec<Fmt> = Vec::new();
     let mut auds: Vec<Fmt> = Vec::new();
@@ -234,6 +258,7 @@ fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, 
             fps: f.get("fps").and_then(|x| x.as_f64()).unwrap_or(0.0),
             abr: f.get("abr").and_then(|x| x.as_f64()).unwrap_or(0.0),
             tbr: f.get("tbr").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            headers: ffmpeg_headers(f),
         };
         let has_v = vc != "none";
         let has_a = ac != "none";
@@ -271,7 +296,21 @@ fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, 
             .then_with(|| b.tbr.partial_cmp(&a.tbr).unwrap_or(std::cmp::Ordering::Equal)));
         auds.first().map(|a| a.url.clone())
     };
+    let mut headers = if !chosen.headers.is_empty() {
+        chosen.headers.clone()
+    } else {
+        auds.first().map(|a| a.headers.clone()).unwrap_or_default()
+    };
+    // B站 CDN 硬约束（2026-12 探针矩阵实证）：无 Range 的裸 GET 一律
+    // HTTP 567 拒答，任意 range 形态（开/闭）即 206。ffmpeg 初始请求
+    // 原生不发 Range——经 -headers 注入补足（本地抓包实证 verbatim 到达）。
+    // 已知边角：reconnect 重连时 ffmpeg 自发 Range 与本注入并存（双 Range
+    // 头行为未定义）——长流重连是小概率路径，初连覆盖主场景，见 URL_RELAY.md
+    if site == Site::Bilibili && !headers.is_empty() {
+        headers.push_str("Range: bytes=0-\r\n");
+    }
     Ok(RemoteVideo {
+        headers,
         entry: RemoteEntry {
             site,
             vid,

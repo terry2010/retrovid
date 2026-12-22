@@ -116,6 +116,27 @@ fn wake_admission_open(tm_pending: &std::sync::atomic::AtomicUsize, map: &Sessio
 }
 
 #[allow(clippy::too_many_arguments)] // 命令构建参数族内聚——ensure 同先例
+/// CA 证书束探测——martin-riedl 静态 ffmpeg 内嵌 openssl 的编译期默认
+/// 搜索路径在 macOS 上不存在（实证：upos CDN TLS verify failed 连环 403
+/// 误诊三小时——真凶是证书束不在搜索路径非头部问题）。SSL_CERT_FILE 是
+/// openssl 标准 env 覆盖位，逐候选路径探测首个存在者。仅 relay 输入需要
+/// （本地文件无 TLS），不覆盖用户已有 env（自定义 CA  setups 尊重）
+fn ssl_cert_file_env() -> Option<(&'static str, std::ffi::OsString)> {
+    if std::env::var_os("SSL_CERT_FILE").is_some() {
+        return None;
+    }
+    for cand in [
+        "/etc/ssl/cert.pem",                    // macOS 系统束
+        "/etc/ssl/certs/ca-certificates.crt",   // Debian/Ubuntu
+        "/etc/pki/tls/certs/ca-bundle.crt",     // RHEL/Fedora
+    ] {
+        if std::path::Path::new(cand).exists() {
+            return Some(("SSL_CERT_FILE", std::ffi::OsString::from(cand)));
+        }
+    }
+    None
+}
+
 fn xcode_args(
     prof: &device::DeviceProfile,
     input: &SessionInput,
@@ -192,26 +213,28 @@ fn xcode_args(
                 args.push(a.into());
             }
         }
-        SessionInput::Remote { video, audio } => {
-            let net_flags: [&str; 6] = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"];
-            for f in net_flags {
-                args.push(f.into());
-            }
-            if let Some((_, t)) = resume {
-                args.push("-ss".into());
-                args.push(format!("{t:.3}").into());
-            }
-            args.push("-i".into());
-            args.push(video.as_str().into());
-            if let Some(au) = audio {
-                // 第二输入：弹性标志+seek 各自重发
+        SessionInput::Remote { video, audio, headers } => {
+            // 输入选项发射器——网络弹性+CDN 反爬头逐输入各发一份
+            // （ffmpeg input option 只作用于下一个 -i 的硬语义）
+            let emit_input_opts = |args: &mut Vec<std::ffi::OsString>| {
                 for f in ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"] {
                     args.push(f.into());
+                }
+                if !headers.is_empty() {
+                    args.push("-headers".into());
+                    args.push(headers.as_str().into());
                 }
                 if let Some((_, t)) = resume {
                     args.push("-ss".into());
                     args.push(format!("{t:.3}").into());
                 }
+            };
+            emit_input_opts(&mut args);
+            args.push("-i".into());
+            args.push(video.as_str().into());
+            if let Some(au) = audio {
+                // 第二输入：弹性标志+头+seek 各自重发
+                emit_input_opts(&mut args);
                 args.push("-i".into());
                 args.push(au.as_str().into());
                 for a in ["-map", "0:V:0", "-map", "1:a:0?"] {
@@ -486,7 +509,13 @@ fn seg_frontier(dir: &Path) -> u32 {
 pub enum SessionInput {
     Local(PathBuf),
     /// video/audio 直链——audio None=合并轨单输入
-    Remote { video: String, audio: Option<String> },
+    Remote {
+        video: String,
+        audio: Option<String>,
+        /// ffmpeg -headers 串（"K: v\r\n"×N）——CDN 反爬实证必需
+        /// （B站无浏览器 UA+Referer 必 403）；空串=裸连（YouTube 桥不需要）
+        headers: String,
+    },
 }
 
 impl SessionInput {
@@ -503,6 +532,10 @@ impl SessionInput {
             Self::Local(p) => p.file_name().unwrap_or_default().to_string_lossy().to_string(),
             Self::Remote { audio, .. } => format!("remote:{}", if audio.is_some() { "split" } else { "muxed" }),
         }
+    }
+    /// remote 判定——TLS 证书束注入等输入形态分叉用
+    fn is_remote(&self) -> bool {
+        matches!(self, Self::Remote { .. })
     }
     /// Local 路径——cache_key 等纯本地机制用；Remote  panic 防护返回 None
     fn local_path(&self) -> Option<&Path> {
@@ -719,6 +752,7 @@ impl TranscodeManager {
         dev: DeviceKind,
         video: &str,
         audio: Option<&str>,
+        headers: &str,
         ffmpeg: &Path,
         input_secs: Option<f64>,
         src_fps: f64,
@@ -726,6 +760,7 @@ impl TranscodeManager {
         let input = SessionInput::Remote {
             video: video.to_string(),
             audio: audio.map(|a| a.to_string()),
+            headers: headers.to_string(),
         };
         self.ensure_inner(item, dev, &input, ffmpeg, crate::input3d::Input3DFormat::Flat2D, input_secs, false, src_fps, false, true)
     }
@@ -933,11 +968,17 @@ impl TranscodeManager {
         // 预订 guard 持到本函数结束——覆盖 map 插入点，配额交接无缝
         let _admission = self.producer_admission_check()?;
 
-        let mut child = Command::new(ffmpeg)
-            .args(&args)
+        let mut cmd = Command::new(ffmpeg);
+        cmd.args(&args)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .hide_console()
+            .hide_console();
+        // relay 输入的 TLS 证书束修正（静态 ffmpeg macOS 实证——见函数注释）
+        if input.is_remote()
+            && let Some((k, v)) = ssl_cert_file_env() {
+                cmd.env(k, v);
+            }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("ffmpeg spawn: {e}"))?;
 

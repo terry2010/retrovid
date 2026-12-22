@@ -7,7 +7,7 @@
 mod common;
 
 use retrovid::lanserver::remote::{self, RemoteEntry, Site};
-use retrovid::lanserver::{self, LanServer};
+use retrovid::lanserver;
 
 fn bins() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     let ff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg");
@@ -71,6 +71,7 @@ fn relay_sweep_evaporates_ephemeral() {
         lanserver::device::DeviceKind::N3ds,
         "http://127.0.0.1:1/nothing.mp4",
         None,
+        "",
         &ff,
         Some(60.0),
         30.0,
@@ -94,7 +95,7 @@ fn relay_sweep_evaporates_ephemeral() {
 #[test]
 #[ignore]
 fn bilibili_end_to_end_live() {
-    let (ff, fp) = bins().expect("bin/ffmpeg 必须在");
+    let (ff, _fp) = bins().expect("bin/ffmpeg 必须在");
     let ytdlp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/yt-dlp");
     assert!(ytdlp.exists(), "bin/yt-dlp 必须在");
     // 固定测试片——短小而稳定（B站官方账号内容变动风险自担，失败换片重试）
@@ -104,7 +105,7 @@ fn bilibili_end_to_end_live() {
     assert!(!rv.video_url.is_empty());
     // 转码会话建立——ephemeral 形态+目录正确
     let tm = lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure_relay(1 << 40, lanserver::device::DeviceKind::N3ds, &rv.video_url, rv.audio_url.as_deref(), &ff, Some(rv.entry.duration_secs as f64), rv.fps).expect("ensure");
+    let sess = tm.ensure_relay(1 << 40, lanserver::device::DeviceKind::N3ds, &rv.video_url, rv.audio_url.as_deref(), &rv.headers, &ff, Some(rv.entry.duration_secs as f64), rv.fps).expect("ensure");
     // 等首分片（网络链放宽 40s）
     let pl = sess.lock().unwrap().playlist();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);

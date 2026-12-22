@@ -52,7 +52,7 @@ fn harness_for(app: AppState) -> Harness<'static, AppState> {
 fn english_ui_renders() {
     let mut h = harness_for(app_with_job("en"));
     h.run_steps(3);
-    assert!(h.get_all_by_label_contains("Conversion Queue").count() > 0, "英文队列标题");
+    assert!(h.get_all_by_label_contains("Video Queue").count() > 0, "英文队列标题");
     assert!(h.get_all_by_label_contains("Start Conversion").count() > 0, "英文按钮");
     assert!(h.get_all_by_label_contains("Details").count() > 0, "英文详情");
 }
@@ -61,7 +61,7 @@ fn english_ui_renders() {
 fn chinese_ui_renders() {
     let mut h = harness_for(app_with_job("zh"));
     h.run_steps(3);
-    assert!(h.get_all_by_label_contains("转换队列").count() > 0, "中文队列标题");
+    assert!(h.get_all_by_label_contains("视频队列").count() > 0, "中文队列标题");
     assert!(h.get_all_by_label_contains("开始转换").count() > 0, "中文按钮");
     assert!(h.get_all_by_label_contains("详情").count() > 0, "中文详情");
 }
@@ -70,7 +70,7 @@ fn chinese_ui_renders() {
 fn japanese_ui_renders() {
     let mut h = harness_for(app_with_job("ja"));
     h.run_steps(3);
-    assert!(h.get_all_by_label_contains("変換キュー").count() > 0, "日文队列标题");
+    assert!(h.get_all_by_label_contains("動画キュー").count() > 0, "日文队列标题");
     assert!(h.get_all_by_label_contains("変換開始").count() > 0, "日文按钮");
     assert!(h.get_all_by_label_contains("詳細").count() > 0, "日文详情");
 }

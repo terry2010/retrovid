@@ -19,6 +19,10 @@ pub struct ConversionTask {
     pub job: Job,
     pub preset: crate::presets::Preset,
     pub spec: ConvertSpec,
+    /// 远程转换上下文（URL Relay——job.remote 存在时 Some）：
+    /// yt-dlp 路径+代理配置快照——worker 线程无 settings 通路，
+    /// 派发时快照同出口语义随任务走
+    pub remote_ctx: Option<(std::path::PathBuf, String)>,
     pub work_dir: PathBuf,
 }
 
@@ -246,6 +250,10 @@ pub struct AppState {
     pub online_push_input: String,
     /// 推送解析 worker 回传——解析是 yt-dlp 阻塞调用必须出 UI 线程
     pub online_push_rx: Option<std::sync::mpsc::Receiver<Result<crate::lanserver::remote::RemoteEntry, String>>>,
+    /// 平台字幕拉取（URL Relay——远程条目原生字幕权益）：
+    /// (job_id, 结果)——成功 Some(缓存路径) 即置为外挂源，下游全链零分叉
+    pub sub_fetch_rx: Option<std::sync::mpsc::Receiver<(u64, Result<Option<std::path::PathBuf>, String>)>>,
+    pub sub_fetch_busy: bool,
     /// 推送进行中/错误反馈（行内展示）
     pub online_push_busy: bool,
     pub online_push_error: Option<String>,
@@ -358,7 +366,7 @@ impl AppState {
             });
         }
 
-        Self {
+        let mut app = Self {
             startup_instant: std::time::Instant::now(),
             dev_open_stream_at: None,
             dev_stream_mode: None,
@@ -380,6 +388,8 @@ impl AppState {
             lan_server: None,
             online_push_input: String::new(),
             online_push_rx: None,
+            sub_fetch_rx: None,
+            sub_fetch_busy: false,
             online_push_busy: false,
             online_push_error: None,
             stream_panel: StreamPanelMode::Hidden,
@@ -402,7 +412,11 @@ impl AppState {
             update_archive_warning: crate::selfupdate::running_from_temp_archive(),
             selfupdate_started_at: None,
             file_opener_available: crate::procx::file_opener_available(),
-        }
+        };
+        // 远程队列条目启动恢复（URL Relay 队列合并——书签在 app 生命周期内
+        // 就是队列条目本身，与 LAN 服务器运行态无关）
+        app.restore_remote_jobs();
+        app
     }
 
     pub fn log(&mut self, msg: impl Into<String>) {
@@ -552,69 +566,87 @@ impl AppState {
     /// 推送元数据在推送时解析持久化（书签语义）；注册幂等键=URL 天然去重
     pub fn sync_online_state(&mut self) {
         let Some(srv) = &self.lan_server else { return };
-        use crate::lanserver::remote::{RemoteEntry, Site};
+        use crate::lanserver::remote::Site;
         *srv.shared.online.proxy_setting.lock().unwrap() = self.settings.proxy_mode.clone();
         {
             let mut terms = srv.shared.online.quick_terms.lock().unwrap();
             terms.insert(Site::YouTube, self.settings.quick_terms_youtube.clone());
             terms.insert(Site::Bilibili, self.settings.quick_terms_bilibili.clone());
         }
-        for push in &self.settings.online_pushes {
+    }
+
+    /// 启动恢复——settings.online_pushes → 远程队列条目（URL Relay 队列合并）。
+    /// 幂等键=URL：已存在的条目跳过（server 重启重建场景不重复入队）
+    pub fn restore_remote_jobs(&mut self) {
+        use crate::lanserver::remote::{RemoteEntry, Site};
+        let pushes = self.settings.online_pushes.clone();
+        for push in pushes {
+            if self.queue.jobs.iter().any(|j| j.remote.as_ref().map(|r| r.url.as_str()) == Some(push.url.as_str())) {
+                continue;
+            }
             let Some(site) = (match push.site.as_str() {
                 "youtube" => Some(Site::YouTube),
                 "bilibili" => Some(Site::Bilibili),
                 _ => None,
             }) else { continue };
-            srv.shared.online.register(RemoteEntry {
+            let preset = push.preset_id.clone().unwrap_or_else(|| self.settings.default_preset.clone());
+            let id = self.queue.add_remote(RemoteEntry {
                 site,
-                vid: String::new(),
+                vid: push.vid.clone(),
                 url: push.url.clone(),
                 title: push.title.clone(),
                 duration_secs: push.duration_secs,
                 uploader: push.uploader.clone(),
-            }, true);
+            }, &preset, None);
+            if let Some(j) = self.queue.get_mut(id) {
+                if let Some(f) = push.input3d {
+                    j.input3d = f;
+                }
+                if let Some(f) = push.output3d {
+                    j.output3d = f;
+                }
+            }
         }
     }
 
     /// 推送在线视频——解析元数据（阻塞数秒，worker 化于 UI 层调度）、
     /// 注册+持久化。返回错误或 None=成功（UI 层反馈用）
     pub fn push_online_url(&mut self, entry: crate::lanserver::remote::RemoteEntry) {
-        // settings 持久化（书签语义——链接不是内容）
-        if !self.settings.online_pushes.iter().any(|p| p.url == entry.url) {
-            self.settings.online_pushes.push(crate::settings::OnlinePush {
-                url: entry.url.clone(),
-                site: entry.site.key().to_string(),
-                title: entry.title.clone(),
-                duration_secs: entry.duration_secs,
-                uploader: entry.uploader.clone(),
-            });
-            let _ = self.settings.save();
+        // 队列合并裁决——推送即入队（视频队列一等条目）：
+        // 标题/详情参数编辑/串流投影全部走本地文件同款管道；
+        // 持久化由 sync_remote_persistence 镜像自动完成
+        if self.queue.jobs.iter().any(|j| j.remote.as_ref().map(|r| r.url.as_str()) == Some(entry.url.as_str())) {
+            self.log("[online] already in queue");
+            return;
         }
-        if let Some(srv) = &self.lan_server {
-            srv.shared.online.register(entry, true);
-        }
+        let preset = self.settings.default_preset.clone();
+        let id = self.queue.add_remote(entry, &preset, None);
+        self.selected = Some(id);
+        self.sync_stream_library();
     }
 
     /// 启动推送解析 worker——URL 站点白名单校验在 UI 线程前置，
     /// yt-dlp 解析出 worker 线程（数秒阻塞不可上 UI）
     pub fn start_online_push(&mut self) {
         let url = self.online_push_input.trim().to_string();
+        crate::lanserver::transcode::slog(&format!("[online] push start: len={} busy={}", url.len(), self.online_push_busy));
         if url.is_empty() || self.online_push_busy {
             return;
         }
         if crate::lanserver::remote::detect_site(&url).is_none() {
+            crate::lanserver::transcode::slog("[online] push reject: unsupported site");
             self.online_push_error = Some("unsupported site (YouTube/bilibili only)".into());
             return;
         }
-        let Some(srv) = &self.lan_server else {
-            self.online_push_error = Some("server not running".into());
-            return;
-        };
-        let Some(ytdlp) = srv.shared.online.ytdlp_path() else {
+        // 队列合并后解析不再依赖服务器运行态——yt-dlp+代理配置即全部前提
+        // （URL 输入口在队列面板，用户加书签与串流开关无关）
+        let Some(ytdlp) = crate::lanserver::remote::locate_ytdlp() else {
+            crate::lanserver::transcode::slog("[online] push reject: yt-dlp missing");
             self.online_push_error = Some("yt-dlp missing".into());
             return;
         };
-        let proxy_setting = srv.shared.online.proxy_setting.lock().unwrap().clone();
+        crate::lanserver::transcode::slog(&format!("[online] push worker spawn: {}", ytdlp.display()));
+        let proxy_setting = self.settings.proxy_mode.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.online_push_busy = true;
         self.online_push_error = None;
@@ -629,6 +661,7 @@ impl AppState {
                     crate::lanserver::remote::RemoteError::Restricted => "video restricted (region/age/login)".to_string(),
                     crate::lanserver::remote::RemoteError::Network(m) => format!("resolve failed: {m}"),
                 });
+            crate::lanserver::transcode::slog(&format!("[online] resolve result: {}", if r.is_ok() { "ok" } else { "err" }));
             let _ = tx.send(r);
         });
     }
@@ -641,6 +674,7 @@ impl AppState {
                 self.online_push_rx = None;
                 self.online_push_busy = false;
                 self.online_push_input.clear();
+                crate::lanserver::transcode::slog(&format!("[online] register: {}", &entry.title));
                 self.push_online_url(entry);
                 self.log("[online] pushed");
             }
@@ -657,7 +691,7 @@ impl AppState {
         }
     }
 
-    /// 删除推送——注册表+settings 双拔
+    /// 删除推送（兼容入口——机上解钉路径）——队列拔除即持久化拔除
     pub fn unpin_online(&mut self, id: u64) {
         if let Some(srv) = &self.lan_server {
             if let Some(e) = srv.shared.online.get(id) {
@@ -725,19 +759,146 @@ impl AppState {
                 let output3d = j.output3d.resolve(preset_requires_sbs);
                 crate::lanserver::ServeItem {
                     id: j.id,
-                    name: j.input.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| j.input.display().to_string()),
+                    name: j.file_name(),
                     input_path: j.input.clone(),
                     output_path: output,
                     subtitle,
                     stereo,
                     input3d,
                     output3d,
+                    remote: j.remote.clone(),
                 }
             })
             .collect();
         let mut lib = srv.shared.library.write().unwrap();
         if *lib != items {
             *lib = items;
+        }
+        drop(lib);
+        self.sync_remote_persistence();
+    }
+
+    /// 平台字幕缓存目录——config/websubs（持久小文件，跨会话复用）
+    pub fn websub_cache_dir() -> std::path::PathBuf {
+        let base = crate::settings::Settings::path().parent().map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::env::temp_dir());
+        base.join("websubs")
+    }
+
+    /// 启动平台字幕拉取（详情面板远程条目）——yt-dlp 重活在 worker 线程，
+    /// 完成经 poll_subtitle_fetch 置为外挂字幕源（下游烧录/mux/vtt 全链零分叉）
+    pub fn start_subtitle_fetch(&mut self, id: u64) {
+        if self.sub_fetch_busy {
+            return;
+        }
+        let Some(job) = self.queue.get(id) else { return };
+        let Some(rmeta) = job.remote.clone() else { return };
+        let Some(ytdlp) = crate::lanserver::remote::locate_ytdlp() else {
+            self.log("[subs] yt-dlp missing");
+            return;
+        };
+        // canonical 名——站点+vid 消毒（文件名安全字符集）
+        let stem = format!("{}-{}", rmeta.site.key(), rmeta.vid.replace(|c: char| !c.is_alphanumeric(), "_"));
+        let cache = Self::websub_cache_dir();
+        let proxy_mode = self.settings.proxy_mode.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.sub_fetch_busy = true;
+        self.sub_fetch_rx = Some(rx);
+        std::thread::spawn(move || {
+            let proxy = crate::lanserver::proxysense::for_site(rmeta.site, &proxy_mode);
+            let r = crate::lanserver::remote::fetch_subtitles(&ytdlp, &rmeta.url, proxy.as_deref(), &cache, &stem);
+            let _ = tx.send((id, r));
+        });
+    }
+
+    pub fn poll_subtitle_fetch(&mut self) {
+        let Some(rx) = &self.sub_fetch_rx else { return };
+        match rx.try_recv() {
+            Ok((id, Ok(Some(path)))) => {
+                self.sub_fetch_rx = None;
+                self.sub_fetch_busy = false;
+                if let Some(j) = self.queue.get_mut(id) {
+                    j.subtitles.source = crate::subtitles::SubtitleSource::External(path.clone());
+                    // 外挂池登记——下拉框可见性
+                    if !self.external_subtitles.contains(&path) {
+                        self.external_subtitles.push(path);
+                    }
+                }
+                self.log("[subs] platform subtitles ready");
+            }
+            Ok((_id, Ok(None))) => {
+                self.sub_fetch_rx = None;
+                self.sub_fetch_busy = false;
+                self.log("[subs] no platform subtitles available");
+            }
+            Ok((_id, Err(e))) => {
+                self.sub_fetch_rx = None;
+                self.sub_fetch_busy = false;
+                self.log(format!("[subs] fetch failed: {e}"));
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.sub_fetch_rx = None;
+                self.sub_fetch_busy = false;
+            }
+        }
+    }
+
+    /// 机上入队排水（URL Relay 队列合并）——lanserver 信箱里的
+    /// (预分配id, 书签) 逐一落成真队列条目。幂等键=URL：
+    /// 机上重复点同一结果不产生队列垃圾
+    pub fn drain_remote_inbox(&mut self) -> bool {
+        let Some(srv) = &self.lan_server else { return false };
+        let pending: Vec<_> = std::mem::take(&mut *srv.shared.remote_add_inbox.lock().unwrap());
+        if pending.is_empty() {
+            return false;
+        }
+        let preset = self.settings.default_preset.clone();
+        for (id, entry) in pending {
+            if self.queue.jobs.iter().any(|j| j.remote.as_ref().map(|r| r.url.as_str()) == Some(entry.url.as_str())) {
+                continue;
+            }
+            self.queue.add_remote(entry, &preset, Some(id));
+        }
+        self.sync_stream_library();
+        true
+    }
+
+    /// 远程队列条目 → settings.online_pushes 镜像持久化（URL Relay 队列合并）：
+    /// 队列即真相——条目增删/参数修改（预设/3D 格式）全部按书签语义落盘，
+    /// 下次启动原样恢复。指纹比对防抖，逐帧调用成本可忽略
+    pub fn sync_remote_persistence(&mut self) {
+        let mut pushes: Vec<crate::settings::OnlinePush> = Vec::new();
+        for j in &self.queue.jobs {
+            let Some(r) = &j.remote else { continue };
+            pushes.push(crate::settings::OnlinePush {
+                url: r.url.clone(),
+                site: r.site.key().to_string(),
+                title: r.title.clone(),
+                duration_secs: r.duration_secs,
+                uploader: r.uploader.clone(),
+                vid: r.vid.clone(),
+                preset_id: Some(j.preset_id.clone()),
+                input3d: if matches!(j.input3d, crate::input3d::Input3DFormat::Auto) { None } else { Some(j.input3d) },
+                output3d: if matches!(j.output3d, crate::input3d::Output3DFormat::Auto) { None } else { Some(j.output3d) },
+            });
+        }
+        // 指纹比对——内容同则不写盘（逐帧调用的写放大防御）
+        let same = pushes.len() == self.settings.online_pushes.len()
+            && pushes.iter().zip(self.settings.online_pushes.iter()).all(|(a, b)| {
+                a.url == b.url && a.title == b.title && a.input3d == b.input3d
+                    && a.preset_id == b.preset_id && a.output3d == b.output3d
+                    && a.vid == b.vid
+            });
+        if !same {
+            // 启动恢复前的空队列不得清掉书签——restore 还没跑完的竞态防御
+            // （restore 在 new() 内同步完成，此防线是双保险）
+            let restoring_empty = pushes.is_empty() && !self.settings.online_pushes.is_empty()
+                && self.queue.jobs.iter().any(|j| j.remote.is_some());
+            if !restoring_empty {
+                self.settings.online_pushes = pushes;
+                let _ = self.settings.save();
+            }
         }
     }
 
@@ -791,7 +952,13 @@ impl AppState {
         // （probe 通常 <400ms，但慢盘/大文件不保证）。缺失时同步补探一次，
         // 保证零尺寸预设/61% 试转起点的输入数据完整
         let fallback_probe;
-        let probe_ref = match self.probes.get(&job_id) {
+        // 远程条目（URL Relay）——input 是 URL 非文件，probe 链无通路：
+        // 时长/几何元数据已由 yt-dlp 书签携带，转换时 worker 下载相
+        // 对落盘的真文件补 probe（fill_input_geometry 在 worker 重填）
+        let probe_ref = if job.remote.is_some() {
+            None
+        } else {
+            match self.probes.get(&job_id) {
             Some(pr) => Some(pr),
             None => {
                 fallback_probe = self.bins.as_ref()
@@ -809,6 +976,7 @@ impl AppState {
                     }
                 fallback_probe.as_ref()
             }
+        }
         };
         // 3d-convert 类预设 width/height=0=跟随源尺寸——单点解析：probe 尺寸回填，
         // 下游（命令构建/ASS 布局/预览比例）全部自动正确
@@ -824,6 +992,7 @@ impl AppState {
         let work_dir = crate::tempclean::secure_temp_subdir("retrovid-subs");
         let spec = ConvertSpec {
             input: job.input.clone(),
+            audio_input: None, // 远程分离轨时 worker 下载相填充
             output: output.clone(),
             preset: preset.clone(),
             audio_track: job.audio_track,
@@ -834,9 +1003,16 @@ impl AppState {
             // 完整转换不受影响的条件：job.seek_secs 目前仅测试弹窗显式定位才为 Some
             seek_secs: job.seek_secs.or_else(|| {
                 job.demo_secs.and_then(|demo| {
-                    probe_ref.map(|pr| {
-                        let max_start = (pr.duration_secs - demo as f64 - 1.0).max(0.0);
-                        (pr.duration_secs * 0.61).clamp(0.0, max_start)
+                    // 远程条目无 probe——时长书签（yt-dlp 元数据）同数学
+                    let dur = probe_ref.map(|pr| pr.duration_secs)
+                        .or_else(|| if job.remote.is_some() && job.duration_us > 0 {
+                            Some(job.duration_us as f64 / 1e6)
+                        } else {
+                            None
+                        });
+                    dur.map(|dsecs| {
+                        let max_start = (dsecs - demo as f64 - 1.0).max(0.0);
+                        (dsecs * 0.61).clamp(0.0, max_start)
                     })
                 })
             }),
@@ -855,7 +1031,12 @@ impl AppState {
         };
         let mut spec = spec;
         crate::ffmpeg::command::fill_input_geometry(&mut spec, probe_ref);
-        Some(ConversionTask { job_id, job, preset, spec, work_dir })
+        let remote_ctx = if job.remote.is_some() {
+            crate::lanserver::remote::locate_ytdlp().map(|yd| (yd, self.settings.proxy_mode.clone()))
+        } else {
+            None
+        };
+        Some(ConversionTask { job_id, job, preset, spec, work_dir, remote_ctx })
     }
 
     /// 开始全部排队任务
@@ -1168,6 +1349,11 @@ impl AppState {
         let mut changed = self.poll_update_check();
         changed |= self.poll_selfupdate();
         changed |= self.handle_probe_events();
+        // 推送解析+机上入队排水（URL Relay——原依附串流面板开合，
+        // 队列合并后输入口在队列面板，轮询必须逐帧无条件）
+        self.poll_online_push();
+        self.poll_subtitle_fetch();
+        changed |= self.drain_remote_inbox();
         while let Ok(ev) = self.event_rx.try_recv() {
             changed = true;
             match ev {
@@ -1316,9 +1502,85 @@ fn process_task(
 ) {
     {
         let id = task.job_id;
-        // 1. 字幕准备（抽取/生成 ASS）
-        let prep = converter.prepare_subtitles(&task.job.input, &task.job, &task.preset, &task.work_dir);
         let mut spec = task.spec.clone();
+        // 0. 远程下载相（URL Relay 队列合并——job.remote 存在时）：
+        //    解析页面 URL（新鲜签名）→窗口化顺序落盘→spec 改指本地真文件。
+        //    此后 probe/几何/字幕/转码全部走本地文件既有机理零分叉
+        let mut dl_temps: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(rmeta) = &task.job.remote {
+            let phase_result = (|| -> Result<(), String> {
+                let Some((ytdlp, proxy_mode)) = &task.remote_ctx else {
+                    return Err("yt-dlp missing — cannot resolve remote video".into());
+                };
+                let _ = tx.send(JobEvent::Log { id, line: format!("resolving {} …", rmeta.url) });
+                let proxy = crate::lanserver::proxysense::for_site(rmeta.site, proxy_mode);
+                let rv = crate::lanserver::remote::resolve(ytdlp, &rmeta.url, proxy.as_deref())
+                    .map_err(|e| match e {
+                        crate::lanserver::remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
+                        crate::lanserver::remote::RemoteError::Restricted => "video restricted (region/age/login)".to_string(),
+                        crate::lanserver::remote::RemoteError::Network(m) => format!("resolve failed: {m}"),
+                    })?;
+                // 窗口化下载——上游头/代理三态与串流桥同规；进度映射 0~30%
+                let headers = crate::lanserver::relaybridge::parse_ffmpeg_headers(&rv.headers);
+                let vdest = task.work_dir.join(format!("dl_{}_v", id));
+                let txp = tx.clone();
+                let cancel_v = cancel.clone();
+                let target = crate::lanserver::relaybridge::UpstreamTarget {
+                    url: rv.video_url.clone(),
+                    headers: headers.clone(),
+                    proxy: proxy.clone(),
+                };
+                let downloaded = crate::lanserver::relaybridge::download_to_file(
+                    &target, &vdest, &cancel_v,
+                    move |done, total| {
+                        if let Some(t) = total.filter(|t| *t > 0) {
+                            let frac = (done as f32 / t as f32).min(1.0) * 0.3;
+                            let _ = txp.send(JobEvent::Progress { id, progress: frac, out_time_us: 0, eta_secs: None });
+                        }
+                    },
+                );
+                let nbytes = match downloaded {
+                    Ok(n) => n,
+                    Err(e) if e == "cancelled" => return Err("cancelled".into()),
+                    Err(e) => return Err(format!("download failed: {e}")),
+                };
+                let _ = tx.send(JobEvent::Log { id, line: format!("downloaded {:.1} MB", nbytes as f64 / 1048576.0) });
+                dl_temps.push(vdest.clone());
+                spec.input = vdest.clone();
+                // 分离音频轨——同规下载，spec.audio_input 配对
+                if let Some(aurl) = &rv.audio_url {
+                    let adest = task.work_dir.join(format!("dl_{}_a", id));
+                    let atarget = crate::lanserver::relaybridge::UpstreamTarget {
+                        url: aurl.clone(),
+                        headers,
+                        proxy,
+                    };
+                    crate::lanserver::relaybridge::download_to_file(&atarget, &adest, cancel, |_, _| {})
+                        .map_err(|e| if e == "cancelled" { "cancelled".into() } else { format!("audio download failed: {e}") })?;
+                    dl_temps.push(adest.clone());
+                    spec.audio_input = Some(adest);
+                }
+                // 真文件补 probe——zimg 几何/隔行标记以落盘实物为准
+                if let Ok(pr) = converter.probe(&vdest) {
+                    crate::ffmpeg::command::fill_input_geometry(&mut spec, Some(&pr));
+                }
+                Ok(())
+            })();
+            if let Err(e) = phase_result {
+                for f in &dl_temps {
+                    let _ = std::fs::remove_file(f);
+                }
+                if e == "cancelled" {
+                    let _ = tx.send(JobEvent::Cancelled { id });
+                } else {
+                    let _ = tx.send(JobEvent::Failed { id, error: e });
+                }
+                return;
+            }
+        }
+        // 1. 字幕准备（抽取/生成 ASS）——远程条目同链：用户拖入/平台拉取的
+        //   字幕都是本地文件路径，下载相后 spec.input 已是本地实物零分叉
+        let prep = converter.prepare_subtitles(&spec.input, &task.job, &task.preset, &task.work_dir);
         match prep {
             Ok(p) => {
                 if let Some(warn) = p.warning {
@@ -1343,8 +1605,11 @@ fn process_task(
         // 2. 执行转换
         let txp = tx.clone();
         let txl = tx.clone();
+        let is_remote = task.job.remote.is_some();
         let mut sink = FnSink {
             progress: move |p, t, eta| {
+                // 远程任务进度权重：下载相已占 0~30%，转码相缩放 30~100%
+                let p = if is_remote { 0.3 + p * 0.7 } else { p };
                 let _ = txp.send(JobEvent::Progress { id, progress: p, out_time_us: t, eta_secs: eta });
             },
             log: move |line| {
@@ -1372,7 +1637,9 @@ fn process_task(
         // 荒谬块——它对大文件会白白再做一遍内嵌轨抽取+ASS 生成）
         for f in [task.work_dir.join(format!("burn_{}.ass", task.job.id)),
                   task.work_dir.join(format!("mux_{}.ass", task.job.id)),
-                  task.work_dir.join(format!("extracted_{}.srt", task.job.id))] {
+                  task.work_dir.join(format!("extracted_{}.srt", task.job.id)),
+                  task.work_dir.join(format!("dl_{}_v", task.job.id)),
+                  task.work_dir.join(format!("dl_{}_a", task.job.id))] {
             let _ = std::fs::remove_file(f);
         }
     }
@@ -1443,12 +1710,103 @@ mod tests {
         assert_eq!(app.selected, Some(id2), "最新拖入必须成为选中——用户拖入即想操作");
     }
 
+
+    /// 远程条目持久化往返（URL Relay 队列合并核心不变量）——
+    /// 入队→镜像落 settings→清空队列→恢复=书签参数（3D 格式/预设）原样复活
+    #[test]
+    fn remote_job_persistence_roundtrip() {
+        crate::test_support::isolate_config();
+        use crate::lanserver::remote::{RemoteEntry, Site};
+        let mut app = crate::app::AppState::default();
+        // isolate_config 纪律——不碰真实 settings.toml
+        app.settings.online_pushes.clear();
+        let entry = RemoteEntry {
+            site: Site::Bilibili,
+            vid: "170001".into(),
+            url: "https://www.bilibili.com/video/av170001".into(),
+            title: "TestVR".into(),
+            duration_secs: 923,
+            uploader: "up".into(),
+        };
+        let id = app.queue.add_remote(entry, "3ds-sbs", None);
+        // 用户详情面板设定——持久化必须携带
+        if let Some(j) = app.queue.get_mut(id) {
+            j.input3d = crate::input3d::Input3DFormat::SbsHalf;
+        }
+        app.sync_remote_persistence();
+        assert_eq!(app.settings.online_pushes.len(), 1, "镜像必须落 settings");
+        assert_eq!(app.settings.online_pushes[0].title, "TestVR");
+        assert_eq!(app.settings.online_pushes[0].input3d, Some(crate::input3d::Input3DFormat::SbsHalf));
+        assert_eq!(app.settings.online_pushes[0].vid, "170001");
+        // 清空队列模拟重启——恢复后书签参数原样
+        app.queue.jobs.clear();
+        app.restore_remote_jobs();
+        let j = app.queue.jobs.iter().find(|j| j.remote.is_some()).expect("必须恢复入队");
+        assert_eq!(j.input3d, crate::input3d::Input3DFormat::SbsHalf, "3D 设定必须随书签复活");
+        assert_eq!(j.preset_id, "3ds-sbs");
+        assert_eq!(j.duration_us, 923 * 1_000_000, "时长书签必须就位（probe 无通路）");
+    }
+
+    /// 远程条目幂等——同 URL 推送/恢复不得重复入队
+    #[test]
+    fn remote_job_dedupe_by_url() {
+        crate::test_support::isolate_config();
+        use crate::lanserver::remote::{RemoteEntry, Site};
+        let mut app = crate::app::AppState::default();
+        app.settings.online_pushes.clear();
+        let mk = || RemoteEntry {
+            site: Site::YouTube,
+            vid: "x".into(),
+            url: "https://www.youtube.com/watch?v=x".into(),
+            title: "t".into(),
+            duration_secs: 10,
+            uploader: "u".into(),
+        };
+        app.push_online_url(mk());
+        app.push_online_url(mk());
+        assert_eq!(app.queue.jobs.iter().filter(|j| j.remote.is_some()).count(), 1, "同 URL 幂等");
+    }
+
+    /// 远程投影——ServeItem 必须携带书签+布局解析（串流链的 3D 真相源）
+    #[test]
+    fn remote_projection_carries_layout() {
+        crate::test_support::isolate_config();
+        use crate::lanserver::remote::{RemoteEntry, Site};
+        let mut app = crate::app::AppState::default();
+        app.settings.online_pushes.clear();
+        let entry = RemoteEntry {
+            site: Site::Bilibili,
+            vid: "v".into(),
+            url: "https://www.bilibili.com/video/av1".into(),
+            title: "VR".into(),
+            duration_secs: 100,
+            uploader: "u".into(),
+        };
+        let id = app.queue.add_remote(entry, "3ds-sbs", None);
+        if let Some(j) = app.queue.get_mut(id) {
+            j.input3d = crate::input3d::Input3DFormat::SbsHalf;
+        }
+        // 需 LAN 服务器投影——测试环境直启
+        app.toggle_lan_server();
+        if app.lan_server.is_none() {
+            eprintln!("skip: ffmpeg missing");
+            return;
+        }
+        let lib = app.lan_server.as_ref().unwrap().shared.library.read().unwrap().clone();
+        let it = lib.iter().find(|i| i.id == id).expect("必须投影");
+        assert!(it.remote.is_some(), "书签必须随行");
+        assert_eq!(it.input3d, crate::input3d::Input3DFormat::SbsHalf, "布局必须解析投影——串流 3D 的命根");
+        assert_eq!(it.name, "VR", "投影名必须是标题非 URL");
+        app.lan_server = None;
+    }
+
     /// stereo 投影回归哨兵——v0.9.11 首日事故：probe 检测结果写在 detected3d，
     /// 而 sync_stream_library 裸读 input3d（Auto 永不命中任何族），导致 3D 片
     /// stereo 永远 None、frame-packing SEI 从未注入、3DS 自动 3D 全灭。
     /// server.log 实证转码命令缺 frame-packing——此测试锁死该断链
     #[test]
     fn stereo_projection_resolves_auto() {
+        crate::test_support::isolate_config();
         use crate::input3d::Input3DFormat;
         // 启 LAN 服务——sync_stream_library 的前提
         let mut app = crate::app::AppState {
@@ -1505,6 +1863,7 @@ mod tests {
     /// 串流页/3DS 索引消失。正确语义：条目保留+半截产物屏蔽（回退实时转码输入）
     #[test]
     fn demo_job_still_projects_to_stream_library() {
+        crate::test_support::isolate_config();
         let mut app = crate::app::AppState {
             lan_server: Some(crate::lanserver::LanServer::start(
                 std::path::PathBuf::from("/bin/true"), std::path::PathBuf::from("/bin/true"), 0,

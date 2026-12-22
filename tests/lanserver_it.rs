@@ -130,7 +130,7 @@ fn file_serve_range_semantics() {
     let f = dir.join("blob.bin");
     let data: Vec<u8> = (0..10000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(&f, &data).unwrap();
-    let items = vec![ServeItem { id: 1, name: "blob".into(), input_path: f.clone(), output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 1, name: "blob".into(), input_path: f.clone(), output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 全量
     let (st, hd, body) = http_get(port, "/file/1", "x");
@@ -162,7 +162,7 @@ fn hls_live_transcode_end_to_end() {
         eprintln!("e2e 资产缺失——跳过（先跑 e2e 资产生成）");
         return;
     }
-    let items = vec![ServeItem { id: 7, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 7, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 请求 playlist——触发转码会话，最多等 12s（服务器内部等待）
     let (st, hd, body) = http_get(port, "/live/7/psp/index.m3u8", "Tilefinch/0.1 (PSP)");
@@ -203,7 +203,7 @@ fn fullwindow_and_pending_segment_e2e() {
     // 资产时长——预写总量的真理来源
     let ffp = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/ffprobe");
     let probe = retrovid::ffmpeg::probe::probe(&ffp, &input);
-    let items = vec![ServeItem { id: 77, name: "3ds".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 77, name: "3ds".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/live/77/3ds/index.m3u8", "Mozilla/5.0 (New Nintendo 3DS)");
     assert_eq!(st, 200, "playlist 200");
@@ -237,7 +237,7 @@ fn vod_remux_end_to_end() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 9, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 9, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 触发转码
     let (st, _, _) = http_get(port, "/live/9/psp/index.m3u8", "Tilefinch/0.1");
@@ -291,6 +291,7 @@ fn subtitle_vtt_end_to_end() {
         input_path: input,
         output_path: None,
         subtitle: retrovid::lanserver::SubtitleProjection::External(srt), stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D,
+        remote: None,
     }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // vtt 服务
@@ -326,6 +327,7 @@ fn embedded_subtitle_extraction() {
         input_path: with_subs,
         output_path: None,
         subtitle: retrovid::lanserver::SubtitleProjection::Embedded(0), stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D,
+        remote: None,
     }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/sub/13", "x");
@@ -341,7 +343,7 @@ fn player_injects_upgrade_poll_when_live() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 21, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 21, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // mkv 输入对 PSP 必走 live——初始页应含轮询脚本引用正确端点
     let (st, _, body) = http_get(port, "/player/21", "Tilefinch/0.1");
@@ -370,7 +372,7 @@ fn player_no_upgrade_when_progressive() {
     // faststart mp4——对 pc 直发
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let mp4 = retrovid::test_support::e2e_assets_dir().join("2d.mp4");
-    let items = vec![ServeItem { id: 23, name: "2d".into(), input_path: mp4, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 23, name: "2d".into(), input_path: mp4, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/player/23", "Mozilla/5.0 (Macintosh) Safari");
     assert_eq!(st, 200);
@@ -386,7 +388,7 @@ fn player_stereo_hint() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 25, name: "3d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::Sbs, input3d: retrovid::input3d::Input3DFormat::Sbs, output3d: retrovid::input3d::Output3DFormat::Sbs }];
+    let items = vec![ServeItem { id: 25, name: "3d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::Sbs, input3d: retrovid::input3d::Input3DFormat::Sbs, output3d: retrovid::input3d::Output3DFormat::Sbs, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/player/25", "Mozilla/5.0 (Nintendo 3DS)");
     assert_eq!(st, 200);
@@ -510,7 +512,7 @@ fn index_shows_transcode_progress() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 31, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 31, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 触发转码
     http_get(port, "/live/31/psp/index.m3u8", "Tilefinch/0.1");
@@ -541,7 +543,7 @@ fn player_live_shows_expectation_hint() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 33, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 33, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/player/33", "Tilefinch/0.1");
     assert_eq!(st, 200);
@@ -558,7 +560,7 @@ fn remux_slice_end_to_end() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 41, name: "2d".into(), input_path: input.clone(), output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 41, name: "2d".into(), input_path: input.clone(), output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let t0 = std::time::Instant::now();
     let (st, _, _) = http_get(port, "/live/41/3ds/index.m3u8", "Mozilla/5.0 (Nintendo 3DS)");
@@ -595,7 +597,7 @@ fn player_upgrade_targets_hls_not_mp4() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 43, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 43, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/player/43", "Mozilla/5.0 (Nintendo 3DS)");
     assert_eq!(st, 200);
@@ -613,7 +615,7 @@ fn player_upgrade_targets_hls_not_mp4() {
 fn n3ds_always_hls_even_for_compatible_mp4() {
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let mp4 = retrovid::test_support::e2e_assets_dir().join("2d.mp4");
-    let items = vec![ServeItem { id: 45, name: "2d".into(), input_path: mp4, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 45, name: "2d".into(), input_path: mp4, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/player/45", "Mozilla/5.0 (Nintendo 3DS)");
     assert_eq!(st, 200);
@@ -631,7 +633,7 @@ fn playlist_surgery_seek_simulation() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 51, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 51, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     http_get(port, "/live/51/3ds/index.m3u8", "Mozilla/5.0 (Nintendo 3DS)");
     // 等切片完成（remux 秒级）
@@ -670,7 +672,7 @@ fn player_seg_param_flows_to_src() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 53, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 53, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     http_get(port, "/live/53/3ds/index.m3u8", "x"); // 触发会话
     let (st, _, body) = http_get(port, "/player/53?seg=3", "Mozilla/5.0 (Nintendo 3DS)");
@@ -696,7 +698,7 @@ fn windowing_engine_replaces_upgrade_button() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 55, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 55, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/player/55", "Mozilla/5.0 (Nintendo 3DS)");
     assert_eq!(st, 200);
@@ -720,7 +722,7 @@ fn fake_vod_playlist_always_vod_shaped() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 57, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 57, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     let (st, _, body) = http_get(port, "/live/57/3ds/index.m3u8", "x");
     assert_eq!(st, 200);
@@ -739,7 +741,7 @@ fn jumpbar_endpoint_grows_with_progress() {
     if !input.exists() {
         return;
     }
-    let items = vec![ServeItem { id: 61, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D }];
+    let items = vec![ServeItem { id: 61, name: "2d".into(), input_path: input, output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 触发会话
     http_get(port, "/live/61/3ds/index.m3u8", "x");
@@ -778,9 +780,9 @@ fn endpoint_matrix_devices_and_items() {
     let ext_sub = video.with_extension("srt");
     std::fs::write(&ext_sub, "1\n00:00:01,000 --> 00:00:02,000\nhi\n").unwrap();
     let items = vec![
-        ServeItem { id: 1, name: "平面无字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
-        ServeItem { id: 2, name: "外挂字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::External(ext_sub.clone()), stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
-        ServeItem { id: 3, name: "立体片".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::Embedded(0), stereo: StereoKind::Sbs, input3d: retrovid::input3d::Input3DFormat::Sbs, output3d: retrovid::input3d::Output3DFormat::Sbs },
+        ServeItem { id: 1, name: "平面无字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None },
+        ServeItem { id: 2, name: "外挂字幕".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::External(ext_sub.clone()), stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None },
+        ServeItem { id: 3, name: "立体片".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::Embedded(0), stereo: StereoKind::Sbs, input3d: retrovid::input3d::Input3DFormat::Sbs, output3d: retrovid::input3d::Output3DFormat::Sbs, remote: None },
     ];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 设备族索引页矩阵
@@ -855,7 +857,7 @@ fn rich_state_endpoints_during_transcode() {
         return;
     }
     let items = vec![
-        ServeItem { id: 88, name: "富状态".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+        ServeItem { id: 88, name: "富状态".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None },
     ];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 触发转码
@@ -909,7 +911,7 @@ fn endpoint_error_branches() {
         return;
     }
     let items = vec![
-        ServeItem { id: 55, name: "无字幕item".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+        ServeItem { id: 55, name: "无字幕item".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None },
     ];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // 严格资源端点——显式 item 查找，不存在必须 404
@@ -947,7 +949,7 @@ fn vod_and_diag_asset_endpoints() {
         return;
     }
     let items = vec![
-        ServeItem { id: 77, name: "vod测试".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D },
+        ServeItem { id: 77, name: "vod测试".into(), input_path: video.clone(), output_path: None, subtitle: SubtitleProjection::None, stereo: StereoKind::None, input3d: retrovid::input3d::Input3DFormat::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None },
     ];
     let Some((mut srv, port)) = start_with_items(items) else { return };
     // /vod——无 remux 产物时的行为（404/受控）与存在 item 的决策路径

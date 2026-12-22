@@ -994,6 +994,7 @@ impl TestDialogState {
             }
         let spec = ConvertSpec {
             input: job.input.clone(),
+            audio_input: None,
             output: output.clone(),
             preset: preset.clone(),
             audio_track: job.audio_track,

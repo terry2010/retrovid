@@ -580,6 +580,72 @@ fn exe_name() -> &'static str {
     if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" }
 }
 
+/// 平台原生字幕拉取（URL Relay 队列合并——用户裁决：远程条目字幕权益
+/// 与本地对齐）——yt-dlp --write-subs --convert-subs srt 全机重活外包，
+/// 优先级链 zh*>en*>ja*（CJK 用户主权语言优先），danmaku 伪轨天然
+/// 不在链上（弹幕烧录是设计文档明示排除项）。
+/// 成功返回缓存路径（canonical 命名——跨会话复用，重名即已拉取）；
+/// 无可用轨=None（不是错误——很多片本来就没 CC）
+pub fn fetch_subtitles(
+    ytdlp: &std::path::Path,
+    url: &str,
+    proxy: Option<&str>,
+    cache_dir: &std::path::Path,
+    canonical_stem: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
+    let work = cache_dir.join(format!("fetch-{canonical_stem}"));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("mkdir: {e}"))?;
+    let mut cmd = ytdlp_cmd(ytdlp, proxy);
+    cmd.current_dir(&work);
+    for a in [
+        "--skip-download",
+        "--write-subs",
+        "--write-auto-subs",
+        "--sub-langs", "zh-Hans*,zh-Hant*,zh*,en*,ja*",
+        "--convert-subs", "srt",
+        "--no-playlist",
+        "-o", "subprobe.%(ext)s",
+    ] {
+        cmd.arg(a);
+    }
+    cmd.arg(url);
+    let out = run_timeout(&mut cmd, std::time::Duration::from_secs(60))
+        .map_err(|e| format!("yt-dlp subs: {e}"))?;
+    if !out.status.success() {
+        let tail = String::from_utf8_lossy(&out.stderr);
+        let tail = tail.lines().last().unwrap_or("unknown");
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(format!("subtitle fetch failed: {tail}"));
+    }
+    // 优先级择一——文件名形态 subprobe.<lang>.srt；多轨命中取链序最先
+    let priority = ["zh-Hans", "zh-Hant", "zh", "en", "ja"];
+    let mut picked: Option<std::path::PathBuf> = None;
+    if let Ok(rd) = std::fs::read_dir(&work) {
+        let files: Vec<_> = rd.flatten().map(|f| f.path()).collect();
+        for lang in priority {
+            // 精确 lang 或 lang-地区变体（en / en-US 皆中）
+            if let Some(f) = files.iter().find(|f| {
+                let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                name.starts_with("subprobe.") && name.ends_with(".srt")
+                    && name.trim_start_matches("subprobe.").trim_end_matches(".srt").starts_with(lang)
+            }) {
+                picked = Some(f.clone());
+                break;
+            }
+        }
+    }
+    let dest = cache_dir.join(format!("{canonical_stem}.srt"));
+    let result = if let Some(f) = picked {
+        std::fs::copy(&f, &dest).map_err(|e| format!("cache copy: {e}"))?;
+        Some(dest)
+    } else {
+        None
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

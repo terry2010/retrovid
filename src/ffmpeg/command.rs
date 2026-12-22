@@ -8,6 +8,9 @@ use std::path::PathBuf;
 #[derive(Debug, Clone)]
 pub struct ConvertSpec {
     pub input: PathBuf,
+    /// 分离音频轨第二输入（URL Relay 远程转换——YouTube/B站高清格式
+    /// 音视频分轨，下载落两个临时文件；-map 0:v + -map 1:a 配对）
+    pub audio_input: Option<PathBuf>,
     pub output: PathBuf,
     pub preset: Preset,
     /// 音轨选择：None=首轨
@@ -72,6 +75,12 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
         }
     args.push("-i".into());
     args.push(spec.input.to_string_lossy().to_string());
+    // 分离音频轨第二输入（远程转换）——必须紧跟主输入：
+    // ffmpeg 输入序号按 -i 出现序，音频轨恒为输入 1
+    if let Some(ain) = &spec.audio_input {
+        args.push("-i".into());
+        args.push(ain.to_string_lossy().to_string());
+    }
 
     // 字幕第二输入必须紧跟主输入——ffmpeg 选项位置敏感：-map 等输出选项
     // 出现在输入文件之前即报错（外挂 mux 历史 bug——e2e 只测内嵌从未暴露）
@@ -259,9 +268,14 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
 
     // —— 音频映射（一旦用了 -map 就必须显式配对所有流）——
     args.push("-map".into());
-    match spec.audio_track {
-        Some(n) => args.push(format!("0:a:{n}")),
-        None => args.push("0:a?".into()),
+    if spec.audio_input.is_some() {
+        // 分离轨模式——音频恒取输入 1 首轨（视频轨无音频可映射）
+        args.push("1:a?".into());
+    } else {
+        match spec.audio_track {
+            Some(n) => args.push(format!("0:a:{n}")),
+            None => args.push("0:a?".into()),
+        }
     }
 
     // —— 字幕映射 ——
@@ -476,6 +490,7 @@ mod tests {
         let preset = reg.get(preset_id).unwrap().clone();
         ConvertSpec {
             input: PathBuf::from("/in/movie.mkv"),
+            audio_input: None,
             output: PathBuf::from("/out/movie.mkv"),
             preset,
             audio_track: None,

@@ -754,6 +754,7 @@ impl TranscodeManager {
         audio: Option<&str>,
         headers: &str,
         ffmpeg: &Path,
+        layout: crate::input3d::Input3DFormat,
         input_secs: Option<f64>,
         src_fps: f64,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
@@ -762,7 +763,11 @@ impl TranscodeManager {
             audio: audio.map(|a| a.to_string()),
             headers: headers.to_string(),
         };
-        self.ensure_inner(item, dev, &input, ffmpeg, crate::input3d::Input3DFormat::Flat2D, input_secs, false, src_fps, false, true)
+        // layout 真实化（v1.1.0 队列合并根修——Flat2D 硬编码摘除）：
+        // 远程条目布局=用户在详情面板的设定（Auto 已由投影链解析），
+        // 立体几何/SEI 信令与本地文件同管道——布局失配弃旧重建机制
+        // 使用户改设置后下次请求自动产出正确几何
+        self.ensure_inner(item, dev, &input, ffmpeg, layout, input_secs, false, src_fps, false, true)
     }
 
     /// remux 切片模式——codec 兼容输入免重编码直接分片：

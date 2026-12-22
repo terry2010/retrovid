@@ -1,4 +1,5 @@
 use crate::input3d::Input3DFormat;
+use crate::lanserver::remote::RemoteEntry;
 use crate::subtitles::SubtitleOptions;
 use std::path::PathBuf;
 
@@ -47,6 +48,11 @@ pub struct Job {
     /// 3D 输出格式覆盖（#4——Auto=按预设推导）
     pub output3d: crate::input3d::Output3DFormat,
     pub error: Option<String>,
+    /// 远程书签（URL Relay 队列合并——Some 即在线条目）：
+    /// 存页面 URL+元数据不存直连（签名 URL 会过期，播放/转换时重新解析）。
+    /// input 字段对远程条目=页面 URL 的 PathBuf 化（仅身份/查重用途，
+    /// 磁盘上不存在——probe/直发链必须按 remote 分叉，禁止拿它当文件）
+    pub remote: Option<RemoteEntry>,
 }
 
 impl Job {
@@ -70,10 +76,25 @@ impl Job {
             output_name: None,
             output3d: crate::input3d::Output3DFormat::Auto,
             error: None,
+            remote: None,
         }
     }
 
+    /// 远程条目构造（URL Relay——docs/URL_RELAY.md 队列合并裁决）：
+    /// 书签语义——页面 URL 即身份，元数据先入站（标题/时长），
+    /// 直连解析延迟到播放/转换时（签名 URL 保质期以小时计，缓存无意义）
+    pub fn new_remote(id: u64, entry: RemoteEntry, preset_id: String) -> Self {
+        let mut j = Self::new(id, PathBuf::from(&entry.url), preset_id);
+        // 时长元数据即 probe 真相——ffprobe 对远程无通路也不需要
+        j.duration_us = entry.duration_secs * 1_000_000;
+        j.remote = Some(entry);
+        j
+    }
+
     pub fn file_name(&self) -> String {
+        if let Some(r) = &self.remote {
+            return r.title.clone();
+        }
         self.input.file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| self.input.to_string_lossy().to_string())
@@ -125,6 +146,20 @@ impl JobQueue {
         self.next_id += 1;
         let id = self.next_id;
         self.jobs.push(Job::new(id, input, preset_id.to_string()));
+        id
+    }
+
+    /// 远程条目入队——id 可外供（机上搜索入队路径预分配，
+    /// 重定向到播放页时条目身份必须已确定）；None=自增
+    pub fn add_remote(&mut self, entry: RemoteEntry, preset_id: &str, forced_id: Option<u64>) -> u64 {
+        let id = forced_id.unwrap_or_else(|| {
+            self.next_id += 1;
+            self.next_id
+        });
+        if id > self.next_id {
+            self.next_id = id;
+        }
+        self.jobs.push(Job::new_remote(id, entry, preset_id.to_string()));
         id
     }
 

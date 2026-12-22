@@ -41,10 +41,19 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// 注册上游目标返回键——键空间独立小整数十进位（URL 路径短，3DS 友好）
+    /// 注册上游目标返回键——键空间独立小整数十进位（URL 路径短，3DS 友好）。
+    /// URL 幂等去重（v1.1.0 队列合并——播放列表每次重载都重注册：
+    /// 解析缓存让签名 URL 稳定，同 URL+代理+头的目标恒等同，
+    /// 不去重则注册表随 seek/重载无界膨胀）
     pub fn register(&self, t: UpstreamTarget) -> u64 {
+        let mut map = self.targets.lock().unwrap();
+        for (k, existing) in map.iter() {
+            if existing.url == t.url && existing.proxy == t.proxy && existing.headers == t.headers {
+                return *k;
+            }
+        }
         let key = self.next_key.fetch_add(1, Ordering::Relaxed) + 1;
-        self.targets.lock().unwrap().insert(key, Arc::new(t));
+        map.insert(key, Arc::new(t));
         key
     }
 
@@ -88,7 +97,7 @@ pub fn parse_range(h: Option<&str>) -> (u64, Option<u64>) {
 
 /// 单次上游窗口拉取——返回 (状态码, 字节, 总长（content-range 解析）)
 /// 网络/协议错误即 Err——调用方决定截断语义
-fn fetch_window(
+pub(crate) fn fetch_window(
     target: &UpstreamTarget,
     start: u64,
     end: u64,
@@ -236,6 +245,52 @@ pub async fn relay_upstream(
         b = b.header("Content-Length", l.to_string());
     }
     b.body(body).unwrap_or_else(|_| axum::http::Response::new(axum::body::Body::empty()))
+}
+
+/// 顺序窗口化下载（URL Relay 队列合并——远程转换worker专用）：
+/// 与 stream_windows 同一份窗口化原语，消费形态=顺序落盘而非流式喂 ffmpeg。
+/// 顺序消费无重组复杂度——逐窗追加，短读即 EOF。
+/// cancel 轮询粒度=窗口（1MB——取消响应亚秒级）；
+/// progress(已下载字节, 总量)——总量自首窗 content-range 得知后稳定。
+/// 返回总字节数；MAX_RELAY_BYTES 封顶与串流同规（蒸发尺寸纪律）
+pub fn download_to_file(
+    target: &UpstreamTarget,
+    dest: &std::path::Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(dest).map_err(|e| format!("create: {e}"))?;
+    let mut pos = 0u64;
+    let mut total = None;
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let wend = pos + WINDOW - 1;
+        let (status, body, t) = fetch_window(target, pos, wend)?;
+        if status == 416 || body.is_empty() {
+            break;
+        }
+        if t.is_some() {
+            total = t;
+        }
+        f.write_all(&body).map_err(|e| format!("write: {e}"))?;
+        pos += body.len() as u64;
+        progress(pos, total);
+        if (body.len() as u64) < WINDOW {
+            break; // 短读=EOF
+        }
+        if let Some(tt) = total
+            && pos >= tt {
+                break;
+            }
+        if pos >= MAX_RELAY_BYTES {
+            return Err("download exceeds relay size cap".into());
+        }
+    }
+    f.flush().map_err(|e| format!("flush: {e}"))?;
+    Ok(pos)
 }
 
 #[cfg(test)]

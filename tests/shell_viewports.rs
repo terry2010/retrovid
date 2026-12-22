@@ -35,7 +35,7 @@ fn settings_viewport_branch_executes() {
     h.run_steps(4);
     // viewport 宿主代码已执行；主窗口内容仍应渲染
     use egui_kittest::kittest::Queryable;
-    assert!(h.query_all_by_label_contains("Conversion Queue").count() > 0 || h.query_all_by_label_contains("RetroVid").count() > 0);
+    assert!(h.query_all_by_label_contains("Video Queue").count() > 0 || h.query_all_by_label_contains("RetroVid").count() > 0);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn queue_with_running_job_full_shell() {
     h.run_steps(3);
     // 最小断言（v1.0.12 P2）：运行中任务的队列面板必须渲染
     use egui_kittest::kittest::Queryable;
-    assert!(h.query_all_by_label_contains("Conversion Queue").count() > 0, "运行中任务队列面板未渲染");
+    assert!(h.query_all_by_label_contains("Video Queue").count() > 0, "运行中任务队列面板未渲染");
 }
 
 // ——— 自 coverage_boost3.rs 归位 ———
@@ -87,7 +87,7 @@ fn full_app_shell_renders() {
     use egui_kittest::kittest::Queryable;
     // 顶栏/队列/Details共存
     assert!(harness.get_all_by_label_contains("RetroVid").count() > 0);
-    assert!(harness.get_all_by_label_contains("Conversion Queue").count() > 0);
+    assert!(harness.get_all_by_label_contains("Video Queue").count() > 0);
 }
 
 
@@ -127,6 +127,6 @@ fn full_app_shell_smoke() {
     harness.set_size(egui::vec2(1200.0, 800.0));
     harness.run_steps(3);
     assert_exists!(harness, "RetroVid");
-    assert_exists!(harness, "Conversion Queue");
+    assert_exists!(harness, "Video Queue");
     assert_exists!(harness, "Details");
 }

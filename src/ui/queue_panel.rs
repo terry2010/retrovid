@@ -40,7 +40,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 
             ui.horizontal(|ui| {
                 ui.label(
-                    semibold(icon_text(icons::QUEUE, t!(lang, "Conversion Queue")), metrics::FONT_HEADING),
+                    semibold(icon_text(icons::QUEUE, t!(lang, "Video Queue")), metrics::FONT_HEADING),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(icon_text(icons::PLUS, t!(lang, "Add Files"))).clicked()
@@ -51,6 +51,29 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                             state.add_files(files);
                         }
                 });
+            });
+            // 在线视频 URL 输入行（URL Relay 队列合并——视频队列的一等入口）：
+            // 粘贴 YouTube/B站链接→后台 yt-dlp 解析→以标题入队，
+            // 详情参数（3D 格式等）与本地文件同款编辑
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let input_w = (ui.available_width() - 150.0).max(160.0);
+                let resp = ui.add_sized(
+                    [input_w, metrics::SPACE_LG],
+                    egui::TextEdit::singleline(&mut state.online_push_input)
+                        .hint_text(crate::i18n::tr(lang, "Paste YouTube / bilibili URL…")),
+                );
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let busy = state.online_push_busy;
+                if ui.add_enabled(!busy, egui::Button::new(crate::i18n::tr(lang, "Add URL"))).clicked() || (enter && !busy) {
+                    state.start_online_push();
+                }
+                if busy {
+                    ui.spinner();
+                }
+                if let Some(err) = &state.online_push_error {
+                    ui.label(egui::RichText::new(err).size(metrics::FONT_SMALL).color(colors::danger()));
+                }
             });
             ui.add_space(metrics::SPACE_SM);
 
@@ -164,16 +187,47 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 // 实测的"点文件名无反应"——真机故障疑似 macOS 未聚焦窗口
                                 // 首击被点击穿透吞掉的多实例叠放假象，但显式点击链+光标
                                 // 反馈本身是正确 UX，保留为防御性增强
-                                let name_resp = ui.add(egui::Label::new(
-                                    semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::text()),
-                                ).sense(egui::Sense::click()))
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                // 远程条目站点徽标（URL Relay——B站粉底/YouTube 红底字符牌，
+                                // 与机上列表同款视觉语言；不用官方 logo 是商标纪律）
+                                let is_remote = job.remote.is_some();
+                                let name_resp = ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    // 远程条目站点徽标（URL Relay——B站粉底/YouTube 红底字符牌，
+                                    // 与机上列表同款视觉语言；不用官方 logo 是商标纪律）
+                                    if let Some(r) = &job.remote {
+                                        let (tag, bg) = match r.site {
+                                            crate::lanserver::remote::Site::Bilibili => ("B", egui::Color32::from_rgb(251, 114, 153)),
+                                            crate::lanserver::remote::Site::YouTube => ("Y", egui::Color32::from_rgb(230, 60, 60)),
+                                        };
+                                        egui::Frame::NONE
+                                            .fill(bg)
+                                            .corner_radius(4)
+                                            .inner_margin(egui::Margin::symmetric(4, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(egui::RichText::new(tag).size(metrics::FONT_SMALL).color(egui::Color32::WHITE).strong());
+                                            });
+                                    }
+                                    ui.add(egui::Label::new(
+                                        semibold(truncate_name(&job.file_name(), 42), metrics::FONT_BODY).color(colors::text()),
+                                    ).sense(egui::Sense::click()))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                }).inner;
+                                let _ = is_remote;
                                 if name_resp.clicked() {
                                     clicked_job = Some(id);
                                 }
                                 // 大小 → 预估 + 进度
                                 let probe = state.probes.get(&id);
-                                let size_text = probe.map(|p| human_size(p.size_bytes)).unwrap_or_else(|| "?".into());
+                                let size_text = if let Some(r) = &job.remote {
+                                    // 远程无本地文件尺寸——时长+UP主是用户关心的事实
+                                    let mut s = r.duration_fmt();
+                                    if !r.uploader.is_empty() {
+                                        s.push_str(&format!(" · {}", truncate_name(&r.uploader, 16)));
+                                    }
+                                    s
+                                } else {
+                                    probe.map(|p| human_size(p.size_bytes)).unwrap_or_else(|| "?".into())
+                                };
                                 let est = probe.and_then(|p| {
                                     state.registry.get(&job.preset_id).map(|preset| {
                                         human_size(estimate_output_size(preset, p.duration_secs))

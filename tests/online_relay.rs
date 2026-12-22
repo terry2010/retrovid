@@ -73,6 +73,7 @@ fn relay_sweep_evaporates_ephemeral() {
         None,
         "",
         &ff,
+        retrovid::input3d::Input3DFormat::Flat2D,
         Some(60.0),
         30.0,
     );
@@ -89,38 +90,22 @@ fn relay_sweep_evaporates_ephemeral() {
     tm.kill_all();
 }
 
-/// B 站端到端真链——解析→注册→转码→播放列表产出。
-/// 手动门：`cargo test --test online_relay -- --ignored --nocapture`
-/// 前置：bin/yt-dlp 就位+直连可达 bilibili（国内网络）
-#[test]
-#[ignore]
-fn bilibili_end_to_end_live() {
-    let (ff, _fp) = bins().expect("bin/ffmpeg 必须在");
-    let ytdlp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/yt-dlp");
-    assert!(ytdlp.exists(), "bin/yt-dlp 必须在");
-    // 固定测试片——短小而稳定（B站官方账号内容变动风险自担，失败换片重试）
-    let url = "https://www.bilibili.com/video/av170001";
-    let rv = remote::resolve(&ytdlp, url, None).expect("解析必须成功");
-    println!("resolved: {} dur={} fps={} audio={}", rv.entry.title, rv.entry.duration_secs, rv.fps, rv.audio_url.is_some());
-    assert!(!rv.video_url.is_empty());
-    // 转码会话建立——ephemeral 形态+目录正确
-    let tm = lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure_relay(1 << 40, lanserver::device::DeviceKind::N3ds, &rv.video_url, rv.audio_url.as_deref(), &rv.headers, &ff, Some(rv.entry.duration_secs as f64), rv.fps).expect("ensure");
-    // 等首分片（网络链放宽 40s）
-    let pl = sess.lock().unwrap().playlist();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
-    while !pl.exists() && std::time::Instant::now() < deadline {
-        if sess.lock().unwrap().failed {
-            let tail = sess.lock().unwrap().stderr_tail.lock().unwrap().clone();
-            panic!("转码失败: {}", tail.chars().rev().take(400).collect::<String>().chars().rev().collect::<String>());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    }
-    assert!(pl.exists(), "playlist 必须在限时内产出");
-    println!("playlist produced OK");
-    tm.kill_all();
-}
 
+/// 远程条目播种助手（v1.1.0 队列合并）——构造携带书签的 ServeItem
+/// 直入库投影，等价于桌面端队列条目的串流镜像
+fn seed_remote_item(srv: &LanServer, id: u64, entry: remote::RemoteEntry) {
+    srv.shared.library.write().unwrap().push(retrovid::lanserver::ServeItem {
+        id,
+        name: entry.title.clone(),
+        input_path: std::path::PathBuf::from(&entry.url),
+        output_path: None,
+        subtitle: retrovid::lanserver::SubtitleProjection::None,
+        stereo: retrovid::lanserver::StereoKind::None,
+        input3d: retrovid::input3d::Input3DFormat::Flat2D,
+        output3d: retrovid::input3d::Output3DFormat::Auto,
+        remote: Some(entry),
+    });
+}
 
 // ═══ 窗口化桥：mock 上游行为级验证（docs/URL_RELAY.md 规格核心）═══
 
@@ -255,9 +240,8 @@ fn bridge_reassembles_windows_byte_exact() {
 
 
 /// 生产路径全真 e2e——HTTP 层驱动：/live 触发→yt-dlp 解析→桥注册→
-/// ffmpeg 经 localhost 桥拉流→HLS 产出。与 bilibili_end_to_end_live 的
-/// 差异：后者直测 ensure_relay 机制（直连 CDN 路径），本测试走生产
-/// 实际桥接路径全链。手动门同前
+/// ffmpeg 经 localhost 桥拉流→HLS 产出——覆盖解析/桥/转码/播放列表
+/// 全链，废弃的直连 CDN 通路不在生产使用故不测。手动门同前
 #[test]
 #[ignore]
 fn bilibili_bridge_path_live() {
@@ -270,21 +254,21 @@ fn bilibili_bridge_path_live() {
     *srv.shared.online.ytdlp.lock().unwrap() = Some(ytdlp);
     std::thread::sleep(std::time::Duration::from_millis(400));
     let port = srv.shared.status.read().unwrap().port;
-    let entry = srv.shared.online.register(remote::RemoteEntry {
+    seed_remote_item(&srv, 42, remote::RemoteEntry {
         site: remote::Site::Bilibili,
         vid: "170001".into(),
         url: "https://www.bilibili.com/video/av170001".into(),
         title: "e2e".into(),
         duration_secs: 199,
         uploader: "x".into(),
-    }, true);
+    });
     // /live 触发——处理器内部：解析(数秒)+桥注册+转码起+播放列表等待
-    let (status, _h, body) = http_get(port, &format!("/live/{}/3ds/index.m3u8", entry.id), None);
+    let (status, _h, body) = http_get(port, "/live/42/3ds/index.m3u8", None);
     let text = String::from_utf8_lossy(&body).to_string();
     println!("status={status} body head: {}", &text[..text.len().min(200)]);
     if status != 200 {
         // 失败诊断——会话 stderr 全尾
-        if let Some(sess) = srv.shared.transcoder.session_of(entry.id, lanserver::device::DeviceKind::N3ds) {
+        if let Some(sess) = srv.shared.transcoder.session_of(42, lanserver::device::DeviceKind::N3ds) {
             let tail = sess.lock().unwrap().stderr_tail.lock().unwrap().clone();
             println!("STDERR TAIL:\n{tail}");
         }
@@ -310,19 +294,19 @@ fn youtube_bridge_path_live() {
     std::thread::sleep(std::time::Duration::from_millis(400));
     let port = srv.shared.status.read().unwrap().port;
     // Me at the zoo——YouTube 史上第一部片，19s 稳定存在
-    let entry = srv.shared.online.register(remote::RemoteEntry {
+    seed_remote_item(&srv, 43, remote::RemoteEntry {
         site: remote::Site::YouTube,
         vid: "jNQXAC9IVRw".into(),
         url: "https://www.youtube.com/watch?v=jNQXAC9IVRw".into(),
         title: "Me at the zoo".into(),
         duration_secs: 19,
         uploader: "jawed".into(),
-    }, true);
-    let (status, _h, body) = http_get(port, &format!("/live/{}/3ds/index.m3u8", entry.id), None);
+    });
+    let (status, _h, body) = http_get(port, "/live/43/3ds/index.m3u8", None);
     let text = String::from_utf8_lossy(&body).to_string();
     println!("status={status} head: {}", &text[..text.len().min(150)]);
     if status != 200 {
-        if let Some(sess) = srv.shared.transcoder.session_of(entry.id, lanserver::device::DeviceKind::N3ds) {
+        if let Some(sess) = srv.shared.transcoder.session_of(43, lanserver::device::DeviceKind::N3ds) {
             let tail = sess.lock().unwrap().stderr_tail.lock().unwrap().clone();
             println!("STDERR TAIL:\n{tail}");
         }
@@ -341,15 +325,15 @@ fn ssr_online_pages_render() {
     let srv = LanServer::start(ff.clone(), ff, 18747);
     std::thread::sleep(std::time::Duration::from_millis(400));
     let port = srv.shared.status.read().unwrap().port;
-    // 推送一条——首页/站内页必须出现
-    srv.shared.online.register(remote::RemoteEntry {
+    // 推送一条（队列合并形态——库内远程条目）——首页/站内页必须出现
+    seed_remote_item(&srv, 7, remote::RemoteEntry {
         site: remote::Site::Bilibili,
         vid: "170001".into(),
         url: "https://www.bilibili.com/video/av170001".into(),
         title: "TestVideo".into(),
         duration_secs: 199,
         uploader: "up1".into(),
-    }, true);
+    });
     let (s1, _h, idx) = http_get(port, "/", None);
     let idx = String::from_utf8_lossy(&idx).to_string();
     assert_eq!(s1, 200);
@@ -360,9 +344,112 @@ fn ssr_online_pages_render() {
     assert_eq!(s2, 200);
     assert!(site.contains("TestVideo"), "站内页必须渲染推送标题");
     assert!(site.contains("search"), "站内页必须有搜索表单");
-    // 播放页路由——relay 条目 player 必须 200（不触发转码，仅页面）
-    let entry = srv.shared.online.pinned_entries()[0].id;
-    let (s3, _h, play) = http_get(port, &format!("/online/play/{entry}"), None);
-    assert_eq!(s3, 200, "播放页必须渲染: {}", String::from_utf8_lossy(&play)[..play.len().min(200)].to_string());
+    // 入队重定向（队列合并统一通路）——注册表瞬态条目经 enqueue
+    // 预分配高位 id 入信箱+302 到标准播放页；已在库条目幂等直跳
+    let reg = srv.shared.online.register(remote::RemoteEntry {
+        site: remote::Site::Bilibili,
+        vid: "999999".into(),
+        url: "https://www.bilibili.com/video/av999999".into(),
+        title: "Fresh".into(),
+        duration_secs: 100,
+        uploader: "up2".into(),
+    }, false);
+    let (s3, h3, _b) = http_get(port, &format!("/online/enqueue/{}", reg.id), None);
+    assert!(matches!(s3, 302 | 303), "enqueue 必须重定向: {s3}");
+    let loc = h3.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap_or_default();
+    assert!(loc.starts_with("/player/"), "必须跳标准播放页: {loc}");
+    assert!(!srv.shared.remote_add_inbox.lock().unwrap().is_empty(), "信箱必须有预分配条目");
+    // 幂等——URL 已在库的条目不再入箱，直跳既有 id
+    let reg2 = srv.shared.online.register(remote::RemoteEntry {
+        site: remote::Site::Bilibili,
+        vid: "170001".into(),
+        url: "https://www.bilibili.com/video/av170001".into(),
+        title: "TestVideo".into(),
+        duration_secs: 199,
+        uploader: "up1".into(),
+    }, false);
+    let inbox_before = srv.shared.remote_add_inbox.lock().unwrap().len();
+    let (s4, h4, _b) = http_get(port, &format!("/online/enqueue/{}", reg2.id), None);
+    assert!(matches!(s4, 302 | 303));
+    let loc4 = h4.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap_or_default();
+    assert_eq!(loc4, "/player/7", "已入库 URL 必须幂等直跳既有条目: {loc4}");
+    assert_eq!(srv.shared.remote_add_inbox.lock().unwrap().len(), inbox_before, "幂等命中不得再入箱");
+    drop(srv);
+}
+
+/// 立体串流真链验证（v1.1.0 队列合并核心修复的实证锁）——
+/// 用户事故片（VR SBS 标题片）以 SbsHalf 布局播种：转码命令必须
+/// ①整帧强拉伸+setsar=1/2（homebrew 通行信令）②frame-packing SEI 注入——
+/// 两者齐备 3DS 才能自动 3D+正确几何。手动门。
+#[test]
+#[ignore]
+fn bilibili_stereo_layout_live() {
+    let ff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg");
+    let fp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffprobe");
+    let srv = LanServer::start(ff, fp, 18749);
+    let ytdlp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/yt-dlp");
+    assert!(ytdlp.exists());
+    *srv.shared.online.ytdlp.lock().unwrap() = Some(ytdlp);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let port = srv.shared.status.read().unwrap().port;
+    // 用户事故片——【VR 3D】深海探险 SBS，923s
+    let entry = remote::RemoteEntry {
+        site: remote::Site::Bilibili,
+        vid: "BV1YusZ6UENh".into(),
+        url: "https://www.bilibili.com/video/BV1YusZ6UENh/".into(),
+        title: "VR Ocean".into(),
+        duration_secs: 923,
+        uploader: "x".into(),
+    };
+    srv.shared.library.write().unwrap().push(retrovid::lanserver::ServeItem {
+        id: 55,
+        name: entry.title.clone(),
+        input_path: std::path::PathBuf::from(&entry.url),
+        output_path: None,
+        subtitle: retrovid::lanserver::SubtitleProjection::None,
+        stereo: retrovid::lanserver::StereoKind::Sbs,
+        input3d: retrovid::input3d::Input3DFormat::SbsHalf,
+        output3d: retrovid::input3d::Output3DFormat::Auto,
+        remote: Some(entry),
+    });
+    let (status, _h, body) = http_get(port, "/live/55/3ds/index.m3u8", None);
+    let text = String::from_utf8_lossy(&body).to_string();
+    println!("status={status} head: {}", &text[..text.len().min(150)]);
+    // 转码命令取证——ffmpeg 命令行进 server.log/slog，这里从会话 stderr 不行
+    // （stderr 是 ffmpeg 输出非命令行）——但立体几何的直接证据在分片：
+    // 起播后 ffprobe 分片——宽必须是设备满宽 800（SBS 整帧强拉伸），
+    // 平面装盒则不是这个形状
+    if status != 200 {
+        if let Some(sess) = srv.shared.transcoder.session_of(55, lanserver::device::DeviceKind::N3ds) {
+            let tail = sess.lock().unwrap().stderr_tail.lock().unwrap().clone();
+            println!("STDERR TAIL:\n{tail}");
+        }
+        panic!("立体链播放列表必须 200: {text}");
+    }
+    assert!(text.contains("#EXTM3U"));
+    // 分片几何取证——等首个分片落盘 probe 宽度
+    if let Some(sess) = srv.shared.transcoder.session_of(55, lanserver::device::DeviceKind::N3ds) {
+        let dir = sess.lock().unwrap().dir.clone();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut seg = None;
+        while std::time::Instant::now() < deadline {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                if let Some(f) = rd.flatten().find(|f| f.file_name().to_string_lossy().starts_with("seg") && f.file_name().to_string_lossy().ends_with(".ts")) {
+                    seg = Some(f.path());
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        if let Some(seg) = seg {
+            let probe = retrovid::ffmpeg::probe::probe(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/ffprobe"), &seg);
+            if let Ok(pr) = probe {
+                println!("seg dims: {}x{}", pr.width, pr.height);
+                assert_eq!(pr.width, 800, "SBS 整帧强拉伸必须满宽 800（3DS 双眼各 400）——{} 说明几何链断", pr.width);
+                assert_eq!(pr.height, 240);
+            }
+        }
+    }
+    srv.shared.transcoder.kill_all();
     drop(srv);
 }

@@ -332,9 +332,15 @@ pub fn output_stem_for(job: &Job, preset: &Preset) -> String {
             // 显示语义）。消毒：分隔符/控制字符→下划线，.. 压平，前导点剥除
             return sanitize_output_stem(custom.trim());
         }
-    let stem = job.input.file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "output".into());
+    // 远程条目（URL Relay 队列合并）——input 是 URL 无文件茎，标题即命名；
+    // 消毒同款不变量（标题可含 /\.. 等——B站标题啥都有）
+    let stem = if let Some(r) = &job.remote {
+        sanitize_output_stem(&r.title)
+    } else {
+        job.input.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "output".into())
+    };
     format!("{}.{}", stem, preset_name_tag(&preset.meta.id))
 }
 

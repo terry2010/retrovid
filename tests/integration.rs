@@ -48,6 +48,7 @@ fn spec_for(input: &Path, output: &Path) -> ConvertSpec {
     let job = Job::new(1, input.to_path_buf(), "3ds-2d".into());
     ConvertSpec {
         input: input.to_path_buf(),
+        audio_input: None,
         output: output.to_path_buf(),
         preset: preset.clone(),
         audio_track: None,

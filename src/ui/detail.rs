@@ -106,11 +106,19 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                             });
                         ui.add_space(metrics::SPACE_SM);
                     }
+                    // 远程条目（URL Relay 队列合并）——字幕区块与本地同款：
+                    // 用户拖入的 .srt/.ass 经下载落盘后的本地转换链零分叉工作，
+                    // 串流 vtt 路由读外挂文件本身亦与视频来源无关；
+                    // 平台原生字幕轨（YouTube/B站 CC）见 show_subtitle_section 内分支。
+                    // 音轨选择无链——下载轨是 yt-dlp 格式选择的单轨产物，无多轨可择
+                    let is_remote = job.remote.is_some();
                     show_input_section(ui, id, &job, probe.as_ref(), lang);
                     ui.add_space(metrics::SPACE_SM);
                     show_output_section(ui, state, id, &job, probe.as_ref(), lang);
-                    ui.add_space(metrics::SPACE_SM);
-                    show_audio_section(ui, state, id, &job, probe.as_ref(), lang);
+                    if !is_remote {
+                        ui.add_space(metrics::SPACE_SM);
+                        show_audio_section(ui, state, id, &job, probe.as_ref(), lang);
+                    }
                     show_input3d_section(ui, state, id, &job, lang);
                     show_subtitle_section(ui, state, id, &job, probe.as_ref(), lang);
                     ui.add_space(metrics::SPACE_SM);
@@ -561,6 +569,21 @@ fn show_subtitle_section(
                         && let Some(j) = state.queue.get_mut(id) {
                             j.subtitles.source = SubtitleSource::External(pool_file.clone());
                         }
+                }
+                // 平台原生字幕（URL Relay 远程条目专属）——点击即拉取，
+                // 落缓存后自动置为外挂源并入下方外挂池（权益对齐裁决）
+                if job.remote.is_some() {
+                    let busy = state.sub_fetch_busy;
+                    let label = if busy {
+                        t!(lang, "Platform subtitles (fetching…)").to_string()
+                    } else {
+                        t!(lang, "Platform subtitles (download)").to_string()
+                    };
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if ui.selectable_label(false, label).clicked() {
+                            state.start_subtitle_fetch(id);
+                        }
+                    });
                 }
                 if ui.selectable_label(false, t!(lang, "External file…")).clicked()
                     && let Some(f) = rfd::FileDialog::new()

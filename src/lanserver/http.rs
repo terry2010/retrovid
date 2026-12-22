@@ -77,7 +77,7 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/live/{id}/{dev}/{seg}", get(hls_segment))
         .route("/online/{site}", get(online_site_page))
         .route("/online/{site}/search", get(online_search))
-        .route("/online/play/{oid}", get(online_player_page))
+        .route("/online/enqueue/{oid}", get(online_enqueue))
         .route("/relay/up/{key}", get(super::relaybridge::relay_upstream))
         .route("/online/related/{oid}", get(online_related_page))
         .route("/{dev}", get(index_manual))
@@ -141,6 +141,12 @@ fn acodec_of(pr: &crate::ffmpeg::probe::ProbeResult) -> &str {
 }
 
 fn decide(shared: &Shared, item: &ServeItem, dev: DeviceKind) -> PlayPlan {
+    // 远程条目（URL Relay 队列合并）——唯一通路实时转码：
+    // 无本地文件可直发可 remux，probe 链对 URL 路径无意义。
+    // 显式分支而非依赖 probe 失败的 incidental 正确性
+    if item.remote.is_some() {
+        return PlayPlan::LiveTranscode(item.input_path.clone());
+    }
     // v0.9.0 架构转向：3DS 永远 HLS——diag 实证 progressive seek 在该平台
     // 结构性死亡（seeked 事件说谎、位置纹丝不动），HLS VOD 是唯一可拖通路。
     // 切片免重编码把就绪压到分钟级，progressive 在 3DS 无任何存在价值
@@ -566,13 +572,17 @@ async fn hls_playlist(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let d = parse_dev(&dev);
-    // relay 条目分流（URL Relay——docs/URL_RELAY.md）——id 高位空间在线注册表
-    if id >= super::online::ONLINE_ID_BASE {
-        return hls_playlist_relay(shared, id, d, peer, params).await;
-    }
+    // 队列合并后无 id 高位分流（v1.1.0 拆除）——一切条目经库投影裁决：
+    // 注册表瞬态播放已死（搜索/相关结果点击一律先入队转正），
+    // 高位入队 id 与注册表 id 在此不再具有路由意义
     let Some(item) = item_by_id(&shared, id) else {
         return (StatusCode::NOT_FOUND, "no such item").into_response();
     };
+    // 远程条目分支（URL Relay 队列合并）——唯一通路=解析→桥→实时转码；
+    // 无直发无 remux（input_path 是 URL 非文件，probe/直发链碰它会死）
+    if item.remote.is_some() {
+        return hls_playlist_remote(shared, item, id, d, peer, params).await;
+    }
     // 触发/复用会话
     // 转码输入：产物优先——已按设备预设缩放+loudnorm，转码负载大降且音量稳定；
     // 产物不存在/不兼容时退回原始输入（decide 同款选择逻辑）
@@ -1084,13 +1094,21 @@ async fn online_site_page(State(shared): State<Arc<Shared>>, Path(site): Path<St
     let dev = ua_dev(&headers);
     let has_ytdlp = shared.online.ytdlp_path().is_some();
     let terms = shared.online.terms_for(st);
-    let pinned: Vec<_> = shared.online.pinned_entries().into_iter().filter(|e| e.meta.site == st).collect();
-    let rows: Vec<pages::OnlineRow> = pinned.iter().map(|e| pages::OnlineRow {
-        id: e.id,
-        title: e.meta.title.clone(),
-        duration: e.meta.duration_fmt(),
-        uploader: e.meta.uploader.clone(),
-    }).collect();
+    // 推送区真相源迁移（URL Relay 队列合并）——库内远程条目即推送列表，
+    // 直链标准播放页（不再是注册表瞬态条目：参数编辑/3D 几何全随队列）
+    let rows: Vec<pages::OnlineRow> = shared.library.read().unwrap().iter()
+        .filter_map(|it| {
+            let r = it.remote.as_ref()?;
+            if r.site != st {
+                return None;
+            }
+            Some(pages::OnlineRow {
+                id: it.id,
+                title: r.title.clone(),
+                duration: r.duration_fmt(),
+                uploader: r.uploader.clone(),
+            })
+        }).collect();
     Html(pages::online_site(st, dev, has_ytdlp, &terms, &rows)).into_response()
 }
 
@@ -1147,28 +1165,30 @@ async fn online_search(
 }
 
 /// 在线播放器页——恒 LiveTranscode 形态（远程源无直发语义）
-async fn online_player_page(State(shared): State<Arc<Shared>>, Path(oid): Path<u64>, headers: HeaderMap) -> Response {
-    let dev = ua_dev(&headers);
+/// 机上入队+播放（URL Relay 队列合并的统一入口）——
+/// 搜索/相关推荐的结果点击都经此：条目落入桌面视频队列（书签持久化
+/// 随行）后按库内一等条目播放。id 高位段预分配——desktop 自增 id
+/// 在 add_remote forced-id 逻辑下被顶上去，双向零碰撞
+async fn online_enqueue(State(shared): State<Arc<Shared>>, Path(oid): Path<u64>) -> Response {
     let Some(entry) = shared.online.get(oid) else {
         return (StatusCode::NOT_FOUND, "no such online entry").into_response();
     };
-    let src = format!("/live/{oid}/{}/index.m3u8", dev.key());
-    let upgrade = pages::PlayerUpgrade {
-        livestat_url: format!("/livestat/{oid}/{}", dev.key()),
-        jumpbar_url: format!("/jumpbar/{oid}/{}", dev.key()),
-        playlist_url: format!("/live/{oid}/{}/index.m3u8", dev.key()),
-    };
-    // 相关推荐尾链——B站专属（YouTube 无免风控通道）
-    let tail = if entry.meta.site == remote::Site::Bilibili {
-        format!("<div style=\"padding:8px\"><a style=\"color:#8cf\" href=\"/online/related/{oid}\">related videos &gt;&gt;</a></div>")
-    } else {
-        String::new()
-    };
-    (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache, no-store")],
-        pages::player(&entry.meta.title, &src, dev, None, Some(&upgrade), false, &[], &tail),
-    ).into_response()
+    // 幂等——URL 已在库（队列投影）即直跳既有条目：
+    // 重复点同一搜索结果不产队列垃圾，且参数设定（3D 格式等）保留
+    {
+        let lib = shared.library.read().unwrap();
+        if let Some(existing) = lib.iter().find(|it| it.remote.as_ref().map(|r| r.url.as_str()) == Some(entry.meta.url.as_str())) {
+            return axum::response::Redirect::to(&format!("/player/{}", existing.id)).into_response();
+        }
+    }
+    // 高位段预分配——ONLINE_ID_BASE 之上再开一层，
+    // 与注册表 id（低位在线空间）/桌面自增 id 全不相交
+    static NEXT_ENQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(super::online::ONLINE_ID_BASE + (1u64 << 40));
+    let id = NEXT_ENQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    shared.remote_add_inbox.lock().unwrap().push((id, entry.meta.clone()));
+    axum::response::Redirect::to(&format!("/player/{id}")).into_response()
 }
+
 
 /// 相关推荐页——B站 API 直连（无风控实证）；YouTube 404
 async fn online_related_page(State(shared): State<Arc<Shared>>, Path(oid): Path<u64>, headers: HeaderMap) -> Response {
@@ -1199,46 +1219,52 @@ async fn online_related_page(State(shared): State<Arc<Shared>>, Path(oid): Path<
     }
 }
 
-/// relay playlist 触发——解析编排（会话内缓存）+ensure_relay 后走共享尾。
-/// 解析是 yt-dlp 阻塞子进程——spawn_blocking 出 tokio 工作线程（2-4s 是常态）
-async fn hls_playlist_relay(
+/// 远程队列条目播放（URL Relay 队列合并的统一通路）——
+/// 与本地条目的分叉仅在输入装配段：解析（缓存/TTL）→窗口化桥注册→
+/// localhost URL 进 ensure_relay；布局取自条目投影（用户详情面板设定），
+/// serve_playlist_tail 之后的路径与本地完全同管道
+async fn hls_playlist_remote(
     shared: Arc<Shared>,
+    item: ServeItem,
     id: u64,
     d: DeviceKind,
     peer: std::net::SocketAddr,
     params: std::collections::HashMap<String, String>,
 ) -> Response {
-    let Some(entry) = shared.online.get(id) else {
-        return (StatusCode::NOT_FOUND, "no such online entry").into_response();
+    let Some(rmeta) = item.remote.clone() else {
+        return (StatusCode::NOT_FOUND, "not a remote item").into_response();
     };
-    // 快路径——会话已在（重载/扩窗/续播）：跳过解析直接服务
-    if shared.transcoder.dir_of(id, d).is_none() {
-        // 解析+建会话——阻塞段进 spawn_blocking
-        let (entry_c, ytdlp, proxy_setting) = (
-            entry.clone(),
-            shared.online.ytdlp_path(),
-            shared.online.proxy_setting.lock().unwrap().clone(),
-        );
+    // 无 dir_of 短路（v1.1.0 自省根修）——解析经 1h TTL 缓存实质免费，
+    // 而 ensure_relay 必须每次抵达：其内部布局失配弃旧重建是用户
+    // 在详情面板改 3D 格式后的唯一生效通道，短路会让设定永远不落流
+    {
+        let ytdlp = shared.online.ytdlp_path();
+        let proxy_setting = shared.online.proxy_setting.lock().unwrap().clone();
+        let page_url = rmeta.url.clone();
+        let site = rmeta.site;
+        let shared_c = shared.clone();
         let resolved = tokio::task::spawn_blocking(move || {
+            let shared = shared_c;
+            // TTL 缓存——命中免 yt-dlp 重跑（2-8s）；过期重解析自愈签名过期
+            {
+                let cache = shared.resolve_cache.lock().unwrap();
+                if let Some((rv, at)) = cache.get(&page_url)
+                    && at.elapsed() < std::time::Duration::from_secs(3600) {
+                        return Ok(rv.clone());
+                    }
+            }
             let Some(yd) = ytdlp else {
                 return Err(remote::RemoteError::Network("yt-dlp missing".into()));
             };
-            {
-                let cached = entry_c.resolved.lock().unwrap();
-                if let Some(rv) = cached.as_ref() {
-                    return Ok(rv.clone());
-                }
-            }
-            let proxy = super::proxysense::for_site(entry_c.meta.site, &proxy_setting);
-            let rv = remote::resolve(&yd, &entry_c.meta.url, proxy.as_deref())?;
-            *entry_c.resolved.lock().unwrap() = Some(rv.clone());
+            let proxy = super::proxysense::for_site(site, &proxy_setting);
+            let rv = remote::resolve(&yd, &page_url, proxy.as_deref())?;
+            shared.resolve_cache.lock().unwrap().insert(page_url, (rv.clone(), std::time::Instant::now()));
             Ok(rv)
         })
         .await;
         let rv = match resolved {
             Ok(Ok(rv)) => rv,
             Ok(Err(e)) => {
-                // 错误三分类人话化——ASCII 约束（3DS 字体豆腐纪律）
                 let msg = match e {
                     remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
                     remote::RemoteError::Restricted => "video restricted (region/age/login required)".to_string(),
@@ -1248,11 +1274,9 @@ async fn hls_playlist_relay(
             }
             Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
         };
-        // 窗口化桥接管取流（§11.3 两站统一架构）——上游目标注册，
-        // ffmpeg 只见 localhost 裸 HTTP：TLS/反爬头/range/代理全在桥层
+        // 窗口化桥接管取流——上游目标注册，ffmpeg 只见 localhost 裸 HTTP
         let port = shared.status.read().unwrap().port;
         let upstream_of = |url: &str, proxy: Option<String>| {
-            // 空串哨兵透传——桥层三分显式直连/自动/代理（relaybridge.rs 注释）
             shared.bridge.register(super::relaybridge::UpstreamTarget {
                 url: url.to_string(),
                 headers: super::relaybridge::parse_ffmpeg_headers(&rv.headers),
@@ -1260,13 +1284,15 @@ async fn hls_playlist_relay(
             })
         };
         let proxy_setting2 = shared.online.proxy_setting.lock().unwrap().clone();
-        let proxy = super::proxysense::for_site(entry.meta.site, &proxy_setting2);
+        let proxy = super::proxysense::for_site(rmeta.site, &proxy_setting2);
         let vkey = upstream_of(&rv.video_url, proxy.clone());
         let vurl = format!("http://127.0.0.1:{port}/relay/up/{vkey}");
         let aurl = rv.audio_url.as_deref().map(|a| {
             let k = upstream_of(a, proxy);
             format!("http://127.0.0.1:{port}/relay/up/{k}")
         });
+        // 布局=条目投影（详情面板用户设定 resolved_input3d）——3D 几何
+        // 与 SEI 信令的正确性源头；用户改布局→投影更新→会话失配重建
         let sess = shared.transcoder.ensure_relay(
             id,
             d,
@@ -1274,24 +1300,18 @@ async fn hls_playlist_relay(
             aurl.as_deref(),
             "",
             &shared.ffmpeg,
+            item.input3d,
             Some(rv.entry.duration_secs as f64),
             rv.fps,
         );
         match sess {
-            Ok(s) => return serve_playlist_tail(&shared, s, id, d, peer, &params).await,
-            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+            Ok(s) => serve_playlist_tail(&shared, s, id, d, peer, &params).await,
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
         }
     }
-    // 已有会话——走既有 id 键控路径重建 sess 引用服务
-    // （dir_of 存在即会话在册——借 state_of 的 map 通道不可取，直接 ensure 快路径
-    //  会重复解析；最小实现：playlist 路径从 dir 派生走静态服务）
-    // 简化：ensure 快路径不需要输入——但 ensure_relay 签名要求 URL。
-    // 正确做法：TranscodeManager 加 session_of 借用——见 transcode.rs
-    match shared.transcoder.session_of(id, d) {
-        Some(s) => serve_playlist_tail(&shared, s, id, d, peer, &params).await,
-        None => (StatusCode::NOT_FOUND, "session gone").into_response(),
-    }
 }
+
+
 
 async fn serve_hls_file(path: &std::path::Path, no_cache: bool) -> Response {
     let req = Request::new(Body::empty());

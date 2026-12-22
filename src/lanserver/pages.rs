@@ -399,15 +399,18 @@ pub struct OnlineRow {
     pub uploader: String,
 }
 
-fn online_rows_html(rows: &[OnlineRow]) -> String {
+/// 行渲染——link 模板按区分裂开：
+/// 推送区=队列一等条目直链 /player/（参数已随队列持久）；
+/// 搜索/相关结果=注册表瞬态条目走 /online/enqueue/（点击即入队转正）
+fn online_rows_html(rows: &[OnlineRow], link_tpl: &str) -> String {
     let mut out = String::new();
     for r in rows {
         let up = if r.uploader.is_empty() { String::new() } else { format!(" — {}", esc(&r.uploader)) };
         out.push_str(&format!(
             "<div style=\"padding:8px 4px;border-bottom:1px solid #333\">\
-             <a style=\"color:#8cf;text-decoration:none;font-size:15px\" href=\"/online/play/{}\">{} {}</a>\
+             <a style=\"color:#8cf;text-decoration:none;font-size:15px\" href=\"{}\">{} {}</a>\
              <span style=\"color:#888;font-size:12px\"> {}{}</span></div>",
-            r.id, PLAY_TRI, esc(&r.title), esc(&r.duration), up
+            link_tpl.replace("{}", &r.id.to_string()), PLAY_TRI, esc(&r.title), esc(&r.duration), up
         ));
     }
     out
@@ -458,7 +461,7 @@ pub fn online_site(site: Site, _dev: DeviceKind, has_ytdlp: bool, terms: &[Strin
     }
     if !pinned.is_empty() {
         body.push_str("<div style=\"padding:6px 0;color:#888;font-size:13px\">— pushed —</div>");
-        body.push_str(&online_rows_html(pinned));
+        body.push_str(&online_rows_html(pinned, "/player/{}"));
     } else {
         body.push_str("<div style=\"padding:8px 0;color:#666;font-size:13px\">push videos from the RetroVid stream panel</div>");
     }
@@ -490,7 +493,7 @@ pub fn online_results(site: Site, _dev: DeviceKind, query: &str, rows: &[OnlineR
     if rows.is_empty() && error.is_none() {
         body.push_str("<div style=\"color:#666;padding:8px 0\">no results</div>");
     }
-    body.push_str(&online_rows_html(rows));
+    body.push_str(&online_rows_html(rows, "/online/enqueue/{}"));
     body.push_str("</body></html>");
     body
 }

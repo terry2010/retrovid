@@ -19,8 +19,6 @@ const COLLAPSED_H: f32 = 36.0;
 const DIAG_EXTRA_H: f32 = 150.0;
 /// QR 边长——3DS 扫码实证尺寸，与白底衬逻辑沿用浮窗版
 const QR_SIZE: f32 = 132.0;
-/// 在线推送行高（URL Relay）——输入行+推送 chips 行紧凑两行合一
-const ONLINE_H: f32 = 34.0;
 
 /// 顶部条入口——mod.rs 在 topbar 之后调用（Panel::top 顺序=自上而下）
 pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
@@ -43,9 +41,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             if !running {
                 56.0
             } else if diag_open {
-                EXPANDED_H + ONLINE_H + DIAG_EXTRA_H
+                EXPANDED_H + DIAG_EXTRA_H
             } else {
-                EXPANDED_H + ONLINE_H
+                EXPANDED_H
             }
         }
         StreamPanelMode::Collapsed => COLLAPSED_H,
@@ -140,62 +138,11 @@ fn expanded_ui(ui: &mut egui::Ui, state: &mut AppState, diag_open: bool) {
                 diag_block(ui, state, lang, diag_open);
             }
             // —— 在线推送行（URL Relay）——栖身播放列尾部零新增布局层：
-            // 输入+按钮一行，chips 溢出由面板加高吸收
-            online_push_row(ui, state, lang);
         });
     });
 }
 
 /// 在线推送行（URL Relay——docs/URL_RELAY.md）——
-/// 输入框+推送钮+状态反馈单行紧凑态；推送 chips 带 ✕ 删除
-fn online_push_row(ui: &mut egui::Ui, state: &mut AppState, lang: crate::i18n::Lang) {
-    ui.add_space(metrics::SPACE_SM);
-    ui.horizontal(|ui| {
-        section_label(ui, t!(lang, "Online"));
-        let width = 200.0;
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut state.online_push_input)
-                .desired_width(width)
-                .hint_text(t!(lang, "Paste YouTube/bilibili URL"))
-                .font(egui::FontId::new(metrics::FONT_SMALL, egui::FontFamily::Proportional))
-        );
-        // 回车即推送——输入框内快捷键语义
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            state.start_online_push();
-        }
-        if state.online_push_busy {
-            ui.add(egui::Spinner::new().size(14.0));
-        } else if ui.small_button(t!(lang, "Push")).clicked() {
-            state.start_online_push();
-        }
-        if let Some(err) = &state.online_push_error {
-            ui.label(egui::RichText::new(truncate(err, 40)).size(metrics::FONT_SMALL).color(colors::danger()));
-        }
-    });
-    // 推送 chips——紧凑横排 ✕ 删除（注册表读，pin 序）
-    let Some(srv) = &state.lan_server else { return };
-    let pinned = srv.shared.online.pinned_entries();
-    if pinned.is_empty() {
-        return;
-    }
-    let mut unpin_id = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for e in pinned.iter().take(8) {
-            let badge = e.meta.site.badge();
-            let label = format!("[{}] {}", badge, truncate(&e.meta.title, 18));
-            if ui.small_button(egui::RichText::new(&label).size(metrics::FONT_SMALL)).clicked() {
-                unpin_id = Some(e.id);
-            }
-        }
-        if pinned.len() > 8 {
-            dim_text(ui, crate::i18n::trf(lang, "+{} more", &[&(pinned.len() - 8).to_string()]));
-        }
-    });
-    if let Some(id) = unpin_id {
-        state.unpin_online(id);
-    }
-}
 
 fn qr_block(ui: &mut egui::Ui, state: &mut AppState, url: &str) {
     let fresh = state.stream_qr.as_ref().is_none_or(|(u, _)| u != url);

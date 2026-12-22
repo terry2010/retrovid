@@ -62,6 +62,18 @@ pub struct OnlinePush {
     pub title: String,
     pub duration_secs: u64,
     pub uploader: String,
+    /// 站内 id（相关推荐 API 用）——队列合并后持久化补齐；
+    /// 旧版书签此字段缺失，serde 默认空串=相关推荐不可用的降级而非错误
+    #[serde(default)]
+    pub vid: String,
+    /// 队列条目参数持久化（URL Relay 队列合并——书签不止链接，
+    /// 用户调好的 3D/预设参数也是书签的一部分）
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    #[serde(default)]
+    pub input3d: Option<crate::input3d::Input3DFormat>,
+    #[serde(default)]
+    pub output3d: Option<crate::input3d::Output3DFormat>,
 }
 
 fn default_proxy_mode() -> String {

@@ -37,6 +37,15 @@ pub struct Shared {
     pub online: online::OnlineState,
     /// 窗口化中转桥注册表（URL Relay——见 relaybridge.rs 模块头）
     pub bridge: relaybridge::Bridge,
+    /// 解析缓存——page_url → (RemoteVideo, 解析时刻)。
+    /// 签名直连保质期以小时计（YouTube expire 参数约 6h），TTL 1h 保守：
+    /// 命中即免 2-8s 的 yt-dlp 重跑，过期重解析顺便自愈 403/ip 漂移
+    pub resolve_cache: Mutex<std::collections::HashMap<String, (remote::RemoteVideo, std::time::Instant)>>,
+    /// 机上入队信箱（URL Relay 队列合并）——设备端点搜索结果/相关推荐
+    /// =入队+播放。axum handler 预分配 id 入箱（重定向目标需即刻确定），
+    /// app 逐帧 drain 成真队列条目；秒级内的播放请求经库投影竞态收敛
+    /// （60fps drain vs 播放页加载+video 标签链的数百毫秒物理延迟）
+    pub remote_add_inbox: Mutex<Vec<(u64, remote::RemoteEntry)>>,
 }
 
 /// 服务条目——转换队列文件的投影（input 为内容源，output 存在时优先直发）
@@ -59,6 +68,11 @@ pub struct ServeItem {
     pub input3d: crate::input3d::Input3DFormat,
     /// 输出产物的 3D 布局（已按预设解析 Auto）——tc_input=产物时的 vf 真相
     pub output3d: crate::input3d::Output3DFormat,
+    /// 远程书签（URL Relay 队列合并）——Some 即在线条目：
+    /// input_path 是其页面 URL 的 PathBuf 化非磁盘文件，
+    /// decide/probe/直发链一律按此分叉（远程条无直发无 remux，
+    /// 唯一通路=解析→桥→实时转码）
+    pub remote: Option<crate::lanserver::remote::RemoteEntry>,
 }
 
 /// 立体排布——x264 frame-packing SEI arrangement_type 的直接映射
@@ -168,6 +182,8 @@ impl LanServer {
             probe_cache: Mutex::new(std::collections::HashMap::new()),
             online: online::OnlineState::default(),
             bridge: relaybridge::Bridge::default(),
+            resolve_cache: Mutex::new(std::collections::HashMap::new()),
+            remote_add_inbox: Mutex::new(Vec::new()),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();
@@ -351,6 +367,8 @@ mod tests {
             probe_cache: Mutex::new(std::collections::HashMap::new()),
             online: online::OnlineState::default(),
             bridge: relaybridge::Bridge::default(),
+            resolve_cache: Mutex::new(std::collections::HashMap::new()),
+            remote_add_inbox: Mutex::new(Vec::new()),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();
@@ -399,6 +417,8 @@ mod tests {
             probe_cache: Mutex::new(std::collections::HashMap::new()),
             online: online::OnlineState::default(),
             bridge: relaybridge::Bridge::default(),
+            resolve_cache: Mutex::new(std::collections::HashMap::new()),
+            remote_add_inbox: Mutex::new(Vec::new()),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();

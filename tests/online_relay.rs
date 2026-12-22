@@ -332,3 +332,37 @@ fn youtube_bridge_path_live() {
     srv.shared.transcoder.kill_all();
     drop(srv);
 }
+
+
+/// SSR 页面链冒烟——首页在线区/站内页/搜索路由的结构断言（离线快测）
+#[test]
+fn ssr_online_pages_render() {
+    let ff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg");
+    let srv = LanServer::start(ff.clone(), ff, 18747);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let port = srv.shared.status.read().unwrap().port;
+    // 推送一条——首页/站内页必须出现
+    srv.shared.online.register(remote::RemoteEntry {
+        site: remote::Site::Bilibili,
+        vid: "170001".into(),
+        url: "https://www.bilibili.com/video/av170001".into(),
+        title: "TestVideo".into(),
+        duration_secs: 199,
+        uploader: "up1".into(),
+    }, true);
+    let (s1, _h, idx) = http_get(port, "/", None);
+    let idx = String::from_utf8_lossy(&idx).to_string();
+    assert_eq!(s1, 200);
+    assert!(idx.contains("/online/bilibili"), "首页必须有 B站卡链接: {}", &idx[..idx.len().min(400)]);
+    assert!(idx.contains("/online/youtube"), "首页必须有 YT卡链接");
+    let (s2, _h, site) = http_get(port, "/online/bilibili", None);
+    let site = String::from_utf8_lossy(&site).to_string();
+    assert_eq!(s2, 200);
+    assert!(site.contains("TestVideo"), "站内页必须渲染推送标题");
+    assert!(site.contains("search"), "站内页必须有搜索表单");
+    // 播放页路由——relay 条目 player 必须 200（不触发转码，仅页面）
+    let entry = srv.shared.online.pinned_entries()[0].id;
+    let (s3, _h, play) = http_get(port, &format!("/online/play/{entry}"), None);
+    assert_eq!(s3, 200, "播放页必须渲染: {}", String::from_utf8_lossy(&play)[..play.len().min(200)].to_string());
+    drop(srv);
+}

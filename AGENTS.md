@@ -36,6 +36,7 @@ open target/release/RetroVid.app # 实机验证打包品
 
 - **`docs/MOBIPEG.md`**（v1.0, 2026-12-15）：mobipeg/Mobiclip 3DS 原生格式 spike 全记录——裸 ffmpeg 直转已实测打通（moflex3d 单/双文件两路径）、3DS 解码硬件格局（moflex=老 3DS 唯一硬解路径）、encode.py 缺陷清单、集成成本（二进制 +64.7MB 或自编译合并，mobipeg ffmpeg 无 libass 不能替换现有捆绑）。若做"拷 SD 卡原生播放"产品线从这里读起
 - `docs/LAN_STREAMING.md`：LAN 串流方案规格
+- **`docs/URL_RELAY.md`**（v1.0, 2026-12-22）：YouTube/Bilibili→掌机纯中转（不下载）设计全录——四实证事实（ffmpeg 无 HTTPS 代理/gir 闭合小窗 range 硬约束/ip 出口绑定/B 站直连零校验）、法律推理（浏览器类比+四道防线+蒸发 TTL 是合规参数）、产品形态（三入口一出口/站点卡/快捷词）、PR-1 B站→PR-2 YouTube 分期。若做"在线观看"产品线从这里读起
 
 ## 关键架构约束（改动前必读）
 

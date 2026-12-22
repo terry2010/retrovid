@@ -104,6 +104,11 @@ pub fn index(dev: DeviceKind, rows: &[Row], server_url: &str) -> String {
             body.push_str("</div>");
         }
     }
+    // 在线观看区（URL Relay）——站点卡在片库之上：新功能是头条语义
+    // （PSP minimal 形态跳过——Tilefinch 布局引擎撑不起卡片，站点页直链可达）
+    if !matches!(dev, DeviceKind::Psp) {
+        body.push_str(&online_section(dev));
+    }
     // 诊断入口——平台实证工具（v0.8.4）；3DS 浏览器问题排查的第一步
     body.push_str("<div style=\"font-size:12px;padding:4px 0\"><a style=\"color:#8a8\" href=\"/diag\">diag</a></div>");
     format!("{head}{body}</body></html>")
@@ -167,7 +172,8 @@ pub struct SubTrack {
     pub srclang: String,
 }
 
-pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<SubTrack>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, u32)]) -> String {
+#[allow(clippy::too_many_arguments)]
+pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option<SubTrack>, upgrade: Option<&PlayerUpgrade>, stereo: bool, jumps: &[(String, u32)], tail_html: &str) -> String {
     let name_e = esc(name);
     let src = esc(src_url);
     // beacon 日志的 src 走 JS 字符串上下文——esc() 的 HTML 实体在 <script>
@@ -359,9 +365,134 @@ pub fn player(name: &str, src_url: &str, dev: DeviceKind, subtitle_track: Option
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{name_e}</title></head>\
          <body style=\"margin:0;background:#000\">{video}{hint3d}{upgrade_js}{jumpbar_js}{jump_bar}\
-         <div style=\"padding:8px\"><a style=\"color:#69f\" href=\"{src}\">{name_e}</a></div>\
+         <div style=\"padding:8px\"><a style=\"color:#69f\" href=\"{src}\">{name_e}</a></div>{tail_html}\
          </body></html>"
     )
+}
+
+// ———— 在线观看（URL Relay）页面群————
+// ASCII/英文文案纪律：3DS NetFront 字体无中文/日文宽字形保障（既有一致纪律）
+
+use super::remote::Site;
+
+/// 首页在线区——站点字符牌卡（商标纪律：自制字符徽标不用官方 logo）
+fn online_section(_dev: DeviceKind) -> String {
+    let mut out = String::from("<hr><div style=\"padding:6px 0\"><b>Online</b> ");
+    for (site, label) in [(Site::YouTube, "YouTube"), (Site::Bilibili, "bilibili")] {
+        out.push_str(&format!(
+            "<a href=\"/online/{}\" style=\"text-decoration:none\">\
+             <span style=\"display:inline-block;background:{};color:#fff;font-weight:bold;\
+             width:22px;height:22px;line-height:22px;text-align:center;border-radius:4px;margin:0 2px\">{}</span>\
+             <span style=\"color:#69f;font-size:13px\">{}</span></a> ",
+            site.key(), site.badge_color(), site.badge(), label
+        ));
+    }
+    out.push_str("</div>");
+    out
+}
+
+/// 在线列表行——搜索/相关/推送三处共用形态
+pub struct OnlineRow {
+    pub id: u64,
+    pub title: String,
+    pub duration: String,
+    pub uploader: String,
+}
+
+fn online_rows_html(rows: &[OnlineRow]) -> String {
+    let mut out = String::new();
+    for r in rows {
+        let up = if r.uploader.is_empty() { String::new() } else { format!(" — {}", esc(&r.uploader)) };
+        out.push_str(&format!(
+            "<div style=\"padding:8px 4px;border-bottom:1px solid #333\">\
+             <a style=\"color:#8cf;text-decoration:none;font-size:15px\" href=\"/online/play/{}\">{} {}</a>\
+             <span style=\"color:#888;font-size:12px\"> {}{}</span></div>",
+            r.id, PLAY_TRI, esc(&r.title), esc(&r.duration), up
+        ));
+    }
+    out
+}
+
+fn online_head(title: &str) -> String {
+    format!(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{}</title></head><body style=\"margin:8px;font-family:sans-serif;background:#111;color:#eee\">",
+        esc(title)
+    )
+}
+
+/// 站内页——搜索框（纯 form GET 无 JS 依赖）+快捷词链+推送列表
+pub fn online_site(site: Site, _dev: DeviceKind, has_ytdlp: bool, terms: &[String], pinned: &[OnlineRow]) -> String {
+    let label = match site {
+        Site::YouTube => "YouTube",
+        Site::Bilibili => "bilibili",
+    };
+    let mut body = online_head(label);
+    body.push_str(&format!(
+        "<div style=\"padding:4px 0\"><a style=\"color:#69f;font-size:12px\" href=\"/\">&lt;&lt; library</a></div>\
+         <h4 style=\"margin:6px 0\"><span style=\"display:inline-block;background:{};color:#fff;font-weight:bold;\
+         width:20px;height:20px;line-height:20px;text-align:center;border-radius:4px\">{}</span> {}</h4>",
+        site.badge_color(), site.badge(), label
+    ));
+    if !has_ytdlp {
+        body.push_str("<div style=\"background:#422;color:#faa;padding:8px;font-size:13px\">yt-dlp missing — online playback unavailable</div>");
+    }
+    // 搜索框——input size 小（3DS 屏宽 320/400px 物理）
+    body.push_str(&format!(
+        "<form action=\"/online/{}/search\" method=\"get\" style=\"margin:8px 0\">\
+         <input type=\"text\" name=\"q\" size=\"18\" style=\"font-size:16px;padding:4px\">\
+         <input type=\"submit\" value=\"Go\" style=\"font-size:16px;padding:4px 10px\"></form>",
+        site.key()
+    ));
+    // 快捷词——桌面预配，点即搜（3DS 键盘输入痛点的主缓解）
+    if !terms.is_empty() {
+        body.push_str("<div style=\"padding:4px 0;font-size:13px;color:#888\">quick: ");
+        for t in terms {
+            body.push_str(&format!(
+                "<a style=\"color:#8cf;text-decoration:none;padding:3px 6px\" href=\"/online/{}/search?q={}\">{}</a> ",
+                site.key(), urlenc(t), esc(t)
+            ));
+        }
+        body.push_str("</div>");
+    }
+    if !pinned.is_empty() {
+        body.push_str("<div style=\"padding:6px 0;color:#888;font-size:13px\">— pushed —</div>");
+        body.push_str(&online_rows_html(pinned));
+    } else {
+        body.push_str("<div style=\"padding:8px 0;color:#666;font-size:13px\">push videos from the RetroVid stream panel</div>");
+    }
+    body.push_str("</body></html>");
+    body
+}
+
+/// 搜索/相关结果页——同构渲染（query 展示含 HTML 转义）
+pub fn online_results(site: Site, _dev: DeviceKind, query: &str, rows: &[OnlineRow], error: Option<String>) -> String {
+    let mut body = online_head("results");
+    body.push_str(&format!(
+        "<div style=\"padding:4px 0\"><a style=\"color:#69f;font-size:12px\" href=\"/online/{}\">&lt;&lt; {}</a></div>",
+        site.key(), site.key()
+    ));
+    if query != "related" {
+        // 搜索词回显在输入框——换词只需编辑（3DS 键盘痛点缓解）
+        body.push_str(&format!(
+            "<form action=\"/online/{}/search\" method=\"get\" style=\"margin:6px 0\">\
+             <input type=\"text\" name=\"q\" size=\"18\" value=\"{}\" style=\"font-size:16px;padding:4px\">\
+             <input type=\"submit\" value=\"Go\" style=\"font-size:16px;padding:4px 10px\"></form>",
+            site.key(), esc(query)
+        ));
+    } else {
+        body.push_str("<div style=\"color:#888;font-size:13px;padding:4px 0\">related videos</div>");
+    }
+    if let Some(e) = &error {
+        body.push_str(&format!("<div style=\"background:#422;color:#faa;padding:8px;font-size:13px\">{}</div>", esc(e)));
+    }
+    if rows.is_empty() && error.is_none() {
+        body.push_str("<div style=\"color:#666;padding:8px 0\">no results</div>");
+    }
+    body.push_str(&online_rows_html(rows));
+    body.push_str("</body></html>");
+    body
 }
 
 #[cfg(test)]
@@ -407,7 +538,7 @@ mod tests {
     /// 引号/尖括号入 src_url 时 JS 侧必须反斜杠化/unicode 转义，HTML 侧实体编码
     #[test]
     fn player_beacon_src_js_escaped() {
-        let html = player("x", "/f/1'?q='</script>", DeviceKind::N3ds, None, None, false, &[]);
+        let html = player("x", "/f/1'?q='</script>", DeviceKind::N3ds, None, None, false, &[], "");
         // JS 上下文：' 必须 \'、< 必须 \x3c——裸 ' 即串突破、裸 <script> 终结序列
         assert!(html.contains("src=/f/1\\'?q=\\'\\x3c/script\\x3e"), "beacon src 必须 JS 转义: {html}");
         assert!(!html.contains("src=/f/1'?q='</script>"), "JS 串内不得存活裸引号/尖括号");
@@ -425,9 +556,9 @@ mod tests {
 
     #[test]
     fn vita_player_has_onclick_hack() {
-        let html = player("x", "/f/1", DeviceKind::Vita, None, None, false, &[]);
+        let html = player("x", "/f/1", DeviceKind::Vita, None, None, false, &[], "");
         assert!(html.contains("onclick=\"this.play()\""), "Vita 起播 hack 必须在");
-        let html2 = player("x", "/f/1", DeviceKind::Psp, None, None, false, &[]);
+        let html2 = player("x", "/f/1", DeviceKind::Psp, None, None, false, &[], "");
         // 精确化（v0.9.0）：大 PLAY 按钮也有 onclick（全设备统一手势），
         // Vita hack 的语义边界是 video 标签上的 this.play()——断言目标必须锚定它
         assert!(!html2.contains("<video id=\"v\" controls autoplay onclick"), "其他设备 video 标签不画蛇添足");
@@ -452,7 +583,7 @@ mod tests {
             livestat_url: "/st/1".into(),
             jumpbar_url: "/jb/1".into(),
         };
-        let html = player("film", "/x.m3u8", DeviceKind::N3ds, None, Some(&u), false, &[]);
+        let html = player("film", "/x.m3u8", DeviceKind::N3ds, None, Some(&u), false, &[], "");
         assert!(
             html.contains("if(dn&&!doneSeen&&!busy)"),
             "doneSeen 必须与 !busy 合取同判——吞没型分离判定是回归"
@@ -467,13 +598,13 @@ mod tests {
     /// 唯一可用路径），有字幕页不得赘载
     #[test]
     fn player_subwatch_injected_only_without_track() {
-        let html_no_sub = player("film", "/x.m3u8", DeviceKind::N3ds, None, None, false, &[]);
+        let html_no_sub = player("film", "/x.m3u8", DeviceKind::N3ds, None, None, false, &[], "");
         assert!(html_no_sub.contains("/substatus/"), "无字幕页必须有守望轮询");
         assert!(html_no_sub.contains("Subtitle added"), "提示文案必须在页");
         let html_with_sub = player(
             "film", "/x.m3u8", DeviceKind::N3ds,
             Some(SubTrack { url: "/sub/1".into(), label: "English".into(), srclang: "en".into() }),
-            None, false, &[],
+            None, false, &[], "",
         );
         assert!(!html_with_sub.contains("/substatus/"), "已有字幕轨的页不需要守望");
         assert!(html_with_sub.contains("<track"), "track 元素必须在");

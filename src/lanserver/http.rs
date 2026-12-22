@@ -24,7 +24,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use super::device::{self, DeviceKind};
-use super::{Access, AccessKind, ServeItem, Shared, log_access, pages};
+use super::{Access, AccessKind, ServeItem, Shared, log_access, pages, remote};
 
 /// 服务主入口——端口占用自动 +1 重试 10 次；rx 关闭即停
 pub async fn serve(shared: Arc<Shared>, base_port: u16, rx: tokio::sync::oneshot::Receiver<()>) {
@@ -75,6 +75,10 @@ fn build_app(shared: Arc<Shared>) -> Router {
         .route("/jumpbar/{id}/{dev}", get(jumpbar))
         .route("/livestat/{id}/{dev}", get(livestat))
         .route("/live/{id}/{dev}/{seg}", get(hls_segment))
+        .route("/online/{site}", get(online_site_page))
+        .route("/online/{site}/search", get(online_search))
+        .route("/online/play/{oid}", get(online_player_page))
+        .route("/online/related/{oid}", get(online_related_page))
         .route("/{dev}", get(index_manual))
         .with_state(shared)
 }
@@ -297,7 +301,7 @@ async fn player_page(
     // （扩窗引擎永远到不了设备的死里逃生路径——v0.9.6 嫌犯）
     (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache, no-store")],
-        pages::player(&item.name, &src, dev, track, upgrade.as_ref(), stereo, &jumps),
+        pages::player(&item.name, &src, dev, track, upgrade.as_ref(), stereo, &jumps, ""),
     ).into_response()
 }
 
@@ -557,10 +561,14 @@ async fn hls_playlist(
     State(shared): State<Arc<Shared>>,
     Path((id, dev)): Path<(u64, String)>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
-    headers: HeaderMap,
+    _headers: HeaderMap,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     let d = parse_dev(&dev);
+    // relay 条目分流（URL Relay——docs/URL_RELAY.md）——id 高位空间在线注册表
+    if id >= super::online::ONLINE_ID_BASE {
+        return hls_playlist_relay(shared, id, d, peer, params).await;
+    }
     let Some(item) = item_by_id(&shared, id) else {
         return (StatusCode::NOT_FOUND, "no such item").into_response();
     };
@@ -600,16 +608,31 @@ async fn hls_playlist(
         Ok(s) => s,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     };
-    log_access(&shared, Access {
+    serve_playlist_tail(&shared, sess, id, d, peer, &params).await
+}
+
+/// hls_playlist 的共享尾——本地/relay 输入无差异段：
+/// 访问日志+playlist 等待+手术/vodify/全长预写全套
+async fn serve_playlist_tail(
+    shared: &Arc<Shared>,
+    sess: std::sync::Arc<std::sync::Mutex<super::transcode::Session>>,
+    id: u64,
+    d: DeviceKind,
+    peer: std::net::SocketAddr,
+    params: &std::collections::HashMap<String, String>,
+) -> Response {
+    log_access(shared, Access {
         ts: std::time::Instant::now(),
         client: peer.ip().to_string(),
         device: d,
         kind: AccessKind::HlsPlaylist { item: id },
     });
     // 等 playlist 产出——首个分片约 1~2s（veryfast 数倍实时）；上限 12s
+    // relay 输入首片更慢（网络 RTT+重连）——放宽到 30s（网络链路的物理）
+    let wait_cap = if sess.lock().unwrap().ephemeral { 300 } else { 120 };
     let pl = sess.lock().unwrap().playlist();
     let mut waited = 0u32;
-    while !pl.exists() && waited < 120 {
+    while !pl.exists() && waited < wait_cap {
         // ffmpeg 已死就别等了
         if sess.lock().unwrap().failed {
             let tail = sess.lock().unwrap().stderr_tail.lock().unwrap().clone();
@@ -621,7 +644,6 @@ async fn hls_playlist(
     if !pl.exists() {
         return (StatusCode::SERVICE_UNAVAILABLE, "transcode warmup timeout").into_response();
     }
-    let _ = headers;
     // playlist 手术——?seg=N 从任意分片起播（pseudo-streaming 伪拖动核心）
     // VOD 伪装窗（v0.9.6）——转码中也以"完整短片"形态供片，原生进度条
     // 从第一分钟可拖。全设备统一：JS 死亡平台的退化代价仅是停在窗边（ended
@@ -1043,6 +1065,213 @@ pub(crate) fn rewrite_playlist_text(text: &str, start_seg: u32) -> Option<String
 }
 
 /// HLS 文件服务——m3u8 禁缓存（直播语义核心），分片可短缓存
+// ———— 在线观看（URL Relay）处理器群————
+
+fn parse_site(s: &str) -> Option<remote::Site> {
+    match s {
+        "youtube" => Some(remote::Site::YouTube),
+        "bilibili" => Some(remote::Site::Bilibili),
+        _ => None,
+    }
+}
+
+/// 站内页——搜索框+快捷词+推送列表
+async fn online_site_page(State(shared): State<Arc<Shared>>, Path(site): Path<String>, headers: HeaderMap) -> Response {
+    let Some(st) = parse_site(&site) else {
+        return (StatusCode::NOT_FOUND, "unknown site").into_response();
+    };
+    let dev = ua_dev(&headers);
+    let has_ytdlp = shared.online.ytdlp_path().is_some();
+    let terms = shared.online.terms_for(st);
+    let pinned: Vec<_> = shared.online.pinned_entries().into_iter().filter(|e| e.meta.site == st).collect();
+    let rows: Vec<pages::OnlineRow> = pinned.iter().map(|e| pages::OnlineRow {
+        id: e.id,
+        title: e.meta.title.clone(),
+        duration: e.meta.duration_fmt(),
+        uploader: e.meta.uploader.clone(),
+    }).collect();
+    Html(pages::online_site(st, dev, has_ytdlp, &terms, &rows)).into_response()
+}
+
+/// 搜索——spawn_blocking 出工作线程（yt-dlp 2-8s 阻塞是物理常态）
+async fn online_search(
+    State(shared): State<Arc<Shared>>,
+    Path(site): Path<String>,
+    headers: HeaderMap,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let Some(st) = parse_site(&site) else {
+        return (StatusCode::NOT_FOUND, "unknown site").into_response();
+    };
+    let dev = ua_dev(&headers);
+    let q = params.get("q").cloned().unwrap_or_default();
+    let q_trim = q.trim().to_string();
+    if q_trim.is_empty() {
+        return Html(pages::online_results(st, dev, &q, &[], None)).into_response();
+    }
+    let Some(ytdlp) = shared.online.ytdlp_path() else {
+        return Html(pages::online_results(st, dev, &q, &[], Some("yt-dlp missing — online search unavailable".into()))).into_response();
+    };
+    let proxy_setting = shared.online.proxy_setting.lock().unwrap().clone();
+    let qc = q_trim.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let proxy = super::proxysense::for_site(st, &proxy_setting);
+        remote::search(&ytdlp, st, &qc, proxy.as_deref(), 8)
+    })
+    .await;
+    match result {
+        Ok(Ok(entries)) => {
+            // 注册+渲染——注册是播放链接的前提（id 命名空间来源）
+            let rows: Vec<pages::OnlineRow> = entries.into_iter().map(|e| {
+                let reg = shared.online.register(e, false);
+                pages::OnlineRow {
+                    id: reg.id,
+                    title: reg.meta.title.clone(),
+                    duration: reg.meta.duration_fmt(),
+                    uploader: reg.meta.uploader.clone(),
+                }
+            }).collect();
+            Html(pages::online_results(st, dev, &q_trim, &rows, None)).into_response()
+        }
+        Ok(Err(e)) => {
+            let msg = match e {
+                remote::RemoteError::Unavailable => "search unavailable".to_string(),
+                remote::RemoteError::Restricted => "search restricted".to_string(),
+                remote::RemoteError::Network(_) => "search failed — check network/update".to_string(),
+            };
+            Html(pages::online_results(st, dev, &q_trim, &[], Some(msg))).into_response()
+        }
+        Err(e) => Html(pages::online_results(st, dev, &q_trim, &[], Some(format!("join: {e}")))).into_response(),
+    }
+}
+
+/// 在线播放器页——恒 LiveTranscode 形态（远程源无直发语义）
+async fn online_player_page(State(shared): State<Arc<Shared>>, Path(oid): Path<u64>, headers: HeaderMap) -> Response {
+    let dev = ua_dev(&headers);
+    let Some(entry) = shared.online.get(oid) else {
+        return (StatusCode::NOT_FOUND, "no such online entry").into_response();
+    };
+    let src = format!("/live/{oid}/{}/index.m3u8", dev.key());
+    let upgrade = pages::PlayerUpgrade {
+        livestat_url: format!("/livestat/{oid}/{}", dev.key()),
+        jumpbar_url: format!("/jumpbar/{oid}/{}", dev.key()),
+        playlist_url: format!("/live/{oid}/{}/index.m3u8", dev.key()),
+    };
+    // 相关推荐尾链——B站专属（YouTube 无免风控通道）
+    let tail = if entry.meta.site == remote::Site::Bilibili {
+        format!("<div style=\"padding:8px\"><a style=\"color:#8cf\" href=\"/online/related/{oid}\">related videos &gt;&gt;</a></div>")
+    } else {
+        String::new()
+    };
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-cache, no-store")],
+        pages::player(&entry.meta.title, &src, dev, None, Some(&upgrade), false, &[], &tail),
+    ).into_response()
+}
+
+/// 相关推荐页——B站 API 直连（无风控实证）；YouTube 404
+async fn online_related_page(State(shared): State<Arc<Shared>>, Path(oid): Path<u64>, headers: HeaderMap) -> Response {
+    let dev = ua_dev(&headers);
+    let Some(entry) = shared.online.get(oid) else {
+        return (StatusCode::NOT_FOUND, "no such online entry").into_response();
+    };
+    if entry.meta.site != remote::Site::Bilibili {
+        return (StatusCode::NOT_FOUND, "related unavailable for this site").into_response();
+    }
+    let vid = entry.meta.vid.clone();
+    let result = tokio::task::spawn_blocking(move || remote::bilibili_related(&vid)).await;
+    match result {
+        Ok(Ok(entries)) => {
+            let rows: Vec<pages::OnlineRow> = entries.into_iter().map(|e| {
+                let reg = shared.online.register(e, false);
+                pages::OnlineRow {
+                    id: reg.id,
+                    title: reg.meta.title.clone(),
+                    duration: reg.meta.duration_fmt(),
+                    uploader: reg.meta.uploader.clone(),
+                }
+            }).collect();
+            Html(pages::online_results(remote::Site::Bilibili, dev, "related", &rows, None)).into_response()
+        }
+        Ok(Err(e)) => Html(pages::online_results(remote::Site::Bilibili, dev, "related", &[], Some(format!("related failed: {e}")))).into_response(),
+        Err(e) => Html(pages::online_results(remote::Site::Bilibili, dev, "related", &[], Some(format!("join: {e}")))).into_response(),
+    }
+}
+
+/// relay playlist 触发——解析编排（会话内缓存）+ensure_relay 后走共享尾。
+/// 解析是 yt-dlp 阻塞子进程——spawn_blocking 出 tokio 工作线程（2-4s 是常态）
+async fn hls_playlist_relay(
+    shared: Arc<Shared>,
+    id: u64,
+    d: DeviceKind,
+    peer: std::net::SocketAddr,
+    params: std::collections::HashMap<String, String>,
+) -> Response {
+    let Some(entry) = shared.online.get(id) else {
+        return (StatusCode::NOT_FOUND, "no such online entry").into_response();
+    };
+    // 快路径——会话已在（重载/扩窗/续播）：跳过解析直接服务
+    if shared.transcoder.dir_of(id, d).is_none() {
+        // 解析+建会话——阻塞段进 spawn_blocking
+        let (entry_c, ytdlp, proxy_setting) = (
+            entry.clone(),
+            shared.online.ytdlp_path(),
+            shared.online.proxy_setting.lock().unwrap().clone(),
+        );
+        let resolved = tokio::task::spawn_blocking(move || {
+            let Some(yd) = ytdlp else {
+                return Err(remote::RemoteError::Network("yt-dlp missing".into()));
+            };
+            {
+                let cached = entry_c.resolved.lock().unwrap();
+                if let Some(rv) = cached.as_ref() {
+                    return Ok(rv.clone());
+                }
+            }
+            let proxy = super::proxysense::for_site(entry_c.meta.site, &proxy_setting);
+            let rv = remote::resolve(&yd, &entry_c.meta.url, proxy.as_deref())?;
+            *entry_c.resolved.lock().unwrap() = Some(rv.clone());
+            Ok(rv)
+        })
+        .await;
+        let rv = match resolved {
+            Ok(Ok(rv)) => rv,
+            Ok(Err(e)) => {
+                // 错误三分类人话化——ASCII 约束（3DS 字体豆腐纪律）
+                let msg = match e {
+                    remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
+                    remote::RemoteError::Restricted => "video restricted (region/age/login required)".to_string(),
+                    remote::RemoteError::Network(m) => format!("connection failed — check RetroVid update if persistent ({m})"),
+                };
+                return (StatusCode::BAD_GATEWAY, msg).into_response();
+            }
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
+        };
+        let sess = shared.transcoder.ensure_relay(
+            id,
+            d,
+            &rv.video_url,
+            rv.audio_url.as_deref(),
+            &shared.ffmpeg,
+            Some(rv.entry.duration_secs as f64),
+            rv.fps,
+        );
+        match sess {
+            Ok(s) => return serve_playlist_tail(&shared, s, id, d, peer, &params).await,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        }
+    }
+    // 已有会话——走既有 id 键控路径重建 sess 引用服务
+    // （dir_of 存在即会话在册——借 state_of 的 map 通道不可取，直接 ensure 快路径
+    //  会重复解析；最小实现：playlist 路径从 dir 派生走静态服务）
+    // 简化：ensure 快路径不需要输入——但 ensure_relay 签名要求 URL。
+    // 正确做法：TranscodeManager 加 session_of 借用——见 transcode.rs
+    match shared.transcoder.session_of(id, d) {
+        Some(s) => serve_playlist_tail(&shared, s, id, d, peer, &params).await,
+        None => (StatusCode::NOT_FOUND, "session gone").into_response(),
+    }
+}
+
 async fn serve_hls_file(path: &std::path::Path, no_cache: bool) -> Response {
     let req = Request::new(Body::empty());
     let mut res = serve_file_req(path, req).await;

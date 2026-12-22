@@ -48,6 +48,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }
+# 代理自动探测注册表读取（URL Relay §4.5）
+winreg = "0.52"
 
 [dev-dependencies]
 egui_kittest = "0.38.0"

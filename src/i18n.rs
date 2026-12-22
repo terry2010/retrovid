@@ -203,6 +203,9 @@ fn zh(key: &'static str) -> &'static str {
         "converted" => "已转换",
         // —— 串流面板内嵌化（v1.0.18）——
         "Collapse" => "收起",
+        "Online" => "在线观看",
+        "Push" => "推送",
+        "Paste YouTube/bilibili URL" => "粘贴 YouTube/B站链接",
         "Expand" => "展开",
         "Direct play" => "直接可播",
         "Live transcode" => "实时转码",
@@ -445,6 +448,9 @@ fn ja(key: &'static str) -> &'static str {
         "converted" => "変換済み",
         // —— 串流面板内嵌化（v1.0.18）——
         "Collapse" => "折りたたむ",
+        "Online" => "オンライン",
+        "Push" => "プッシュ",
+        "Paste YouTube/bilibili URL" => "YouTube/bilibili のURLを貼り付け",
         "Expand" => "展開",
         "Direct play" => "直接再生",
         "Live transcode" => "ライブ変換",

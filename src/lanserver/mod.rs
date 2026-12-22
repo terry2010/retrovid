@@ -11,6 +11,9 @@ pub mod subtitlevtt;
 pub mod http;
 pub mod pages;
 pub mod qr;
+pub mod remote;
+pub mod online;
+pub mod proxysense;
 pub mod transcode;
 
 use std::collections::VecDeque;
@@ -29,6 +32,8 @@ pub struct Shared {
     pub ffprobe: PathBuf,
     /// probe 缓存——(mtime_secs, 结果)，mtime 变即重探
     pub probe_cache: Mutex<std::collections::HashMap<PathBuf, (u64, crate::ffmpeg::probe::ProbeResult)>>,
+    /// 在线观看（URL Relay）注册表——docs/URL_RELAY.md
+    pub online: online::OnlineState,
 }
 
 /// 服务条目——转换队列文件的投影（input 为内容源，output 存在时优先直发）
@@ -158,7 +163,11 @@ impl LanServer {
             ffmpeg,
             ffprobe,
             probe_cache: Mutex::new(std::collections::HashMap::new()),
+            online: online::OnlineState::default(),
         });
+        // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
+        transcode::relay_startup_sweep();
+        *shared.online.ytdlp.lock().unwrap() = remote::locate_ytdlp();
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let sh = shared.clone();
         let thread = std::thread::Builder::new()
@@ -336,7 +345,11 @@ mod tests {
             ffmpeg: std::path::PathBuf::from("/ff"),
             ffprobe: std::path::PathBuf::from("/fp"),
             probe_cache: Mutex::new(std::collections::HashMap::new()),
+            online: online::OnlineState::default(),
         });
+        // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
+        transcode::relay_startup_sweep();
+        *shared.online.ytdlp.lock().unwrap() = remote::locate_ytdlp();
         let dev = device::DeviceKind::N3ds;
         let push = |client: &str, kind: AccessKind| {
             shared.access.lock().unwrap().push_back(Access {
@@ -379,7 +392,11 @@ mod tests {
             ffmpeg: std::path::PathBuf::from("/ff"),
             ffprobe: std::path::PathBuf::from("/fp"),
             probe_cache: Mutex::new(std::collections::HashMap::new()),
+            online: online::OnlineState::default(),
         });
+        // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
+        transcode::relay_startup_sweep();
+        *shared.online.ytdlp.lock().unwrap() = remote::locate_ytdlp();
         for i in 0..520u32 {
             log_access(&shared, Access {
                 ts: std::time::Instant::now(),

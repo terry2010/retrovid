@@ -1,0 +1,577 @@
+//! 远程视频解析服务——yt-dlp 子进程编排（URL Relay 核心，docs/URL_RELAY.md）
+//!
+//! 纪律：
+//! - 站点白名单制（youtube/bilibili host 严格匹配）——不是通用抓取器，合规边界
+//! - yt-dlp 永远显式 `--proxy` 传参（覆盖 env 继承的歧义）——B站恒直连空串
+//! - 解析结果不跨会话缓存（URL ip 绑定+过期——跨会话必重解析）
+//! - 网络失败三分类人话化——stderr 原文永不直接上屏
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// 站点枚举——白名单全集合
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Site {
+    YouTube,
+    Bilibili,
+}
+
+impl Site {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::YouTube => "youtube",
+            Self::Bilibili => "bilibili",
+        }
+    }
+    /// 机上徽标字符——自制字符牌（商标纪律：不用官方 logo）
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::YouTube => "Y",
+            Self::Bilibili => "B",
+        }
+    }
+    /// 徽标配色（红底/粉底）
+    pub fn badge_color(self) -> &'static str {
+        match self {
+            Self::YouTube => "#c00",
+            Self::Bilibili => "#f69",
+        }
+    }
+}
+
+/// URL 站点识别——host 严格匹配白名单（含短链域）
+pub fn detect_site(url: &str) -> Option<Site> {
+    let host = url_host(url)?;
+    let h = host.as_str();
+    if h == "youtube.com" || h.ends_with(".youtube.com") || h == "youtu.be" || h == "m.youtube.com" {
+        return Some(Site::YouTube);
+    }
+    if h == "bilibili.com" || h.ends_with(".bilibili.com") || h == "b23.tv" {
+        return Some(Site::Bilibili);
+    }
+    None
+}
+
+/// host 提取——无依赖手写（URL 结构子集足够：scheme://host[:port]/path）
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|x| x.1)?;
+    let auth = rest.split('/').next()?;
+    // user@host 形式剥凭据段——凭据出现在 URL 里也不是我们的事
+    let hostport = auth.rsplit('@').next()?;
+    // v6 字面量 [::1]:80——方括号段整体当 host（白名单反正不会命中，形态正确即可）
+    if hostport.starts_with('[') {
+        return Some(hostport.trim_start_matches('[').split(']').next()?.to_ascii_lowercase());
+    }
+    Some(hostport.split(':').next()?.to_ascii_lowercase())
+}
+
+/// 列表条目（搜索结果/推送项/相关推荐共用形态）
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteEntry {
+    pub site: Site,
+    /// 站内 id（YouTube video id / bilibili avid 或 bvid 原文）
+    pub vid: String,
+    /// 规范化视频页 URL——解析/播放的输入
+    pub url: String,
+    pub title: String,
+    pub duration_secs: u64,
+    pub uploader: String,
+}
+
+impl RemoteEntry {
+    /// 机上时长格式化 m:ss / h:mm:ss
+    pub fn duration_fmt(&self) -> String {
+        fmt_duration(self.duration_secs)
+    }
+}
+
+pub fn fmt_duration(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// 播放解析结果——转码链直接消费
+#[derive(Clone, Debug)]
+pub struct RemoteVideo {
+    pub entry: RemoteEntry,
+    /// 视频流直链（YouTube=googlevideo 经桥 / B站=CDN 直连）
+    pub video_url: String,
+    /// 音频流直链——分离轨时 Some（双输入转码）；合并轨 None（单输入）
+    pub audio_url: Option<String>,
+    /// 源帧率——转码 fps 封顶判定需要（yt-dlp formats 元数据）；0=未知
+    pub fps: f64,
+}
+
+/// 错误三分类——人话化映射的输入（stderr 原文不上屏纪律）
+#[derive(Clone, Debug, PartialEq)]
+pub enum RemoteError {
+    /// 视频不存在/被删/私密
+    Unavailable,
+    /// 地区限制/年龄门/登录墙
+    Restricted,
+    /// 网络失败/解析超时/解析器失效窗口期——含 yt-dlp 进程级失败兜底
+    Network(String),
+}
+
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable => write!(f, "unavailable"),
+            Self::Restricted => write!(f, "restricted"),
+            Self::Network(m) => write!(f, "network: {m}"),
+        }
+    }
+}
+
+/// stderr 文本→错误分类（yt-dlp 错误文案模式匹配——只分类不上屏）
+fn classify_stderr(stderr: &str) -> RemoteError {
+    let s = stderr.to_ascii_lowercase();
+    if s.contains("video unavailable") || s.contains("private video") || s.contains("404")
+        || s.contains("does not exist") || s.contains("has been removed") || s.contains("premieres")
+    {
+        return RemoteError::Unavailable;
+    }
+    if s.contains("sign in") || s.contains("age") || s.contains("login") || s.contains("region")
+        || s.contains("not available in your country") || s.contains("member")
+    {
+        return RemoteError::Restricted;
+    }
+    // 截断防巨串——分类标签用，原文进日志通道
+    let tail: String = stderr.lines().last().unwrap_or("").chars().take(160).collect();
+    RemoteError::Network(tail)
+}
+
+/// 子进程输出+超时装甲——超时即杀（挂死防护纪律：网络子进程不可裸 wait）
+fn run_timeout(cmd: &mut Command, timeout: std::time::Duration) -> Result<std::process::Output, String> {
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("spawn: {e}"))?;
+    // 超时等待——轮询 try_wait 简易装甲（子进程量级小，50ms 粒度足够）
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                return child.wait_with_output().map_err(|e| format!("output: {e}"));
+            }
+            Ok(None) => {
+                if start.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("timeout".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("wait: {e}")),
+        }
+    }
+}
+
+/// yt-dlp 通用调用——显式 proxy 覆盖 env 歧义（空串=直连语义也是显式的）
+fn ytdlp_cmd(ytdlp: &Path, proxy: Option<&str>) -> Command {
+    let mut c = Command::new(ytdlp);
+    c.arg("--proxy").arg(proxy.unwrap_or(""));
+    // 不读用户配置——用户自装 yt-dlp 的配置可能含奇诡参数破坏输出形态
+    c.arg("--no-config");
+    // 颜色/进度全灭——stderr 解析与体积卫生
+    c.arg("--no-color").arg("--quiet");
+    c
+}
+
+/// 解析播放直链——每次播放实时调用（不缓存：ip 绑定+6h 过期纪律）
+/// proxy: YouTube 走代理配置，Bilibili 调用方传 None（恒直连）
+pub fn resolve(ytdlp: &Path, url: &str, proxy: Option<&str>) -> Result<RemoteVideo, RemoteError> {
+    let out = run_timeout(
+        ytdlp_cmd(ytdlp, proxy).arg("-j").arg("--no-playlist").arg(url),
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(|e| RemoteError::Network(e))?;
+    if !out.status.success() {
+        return Err(classify_stderr(&String::from_utf8_lossy(&out.stderr)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next().ok_or_else(|| RemoteError::Network("empty output".into()))?;
+    let v: serde_json::Value = serde_json::from_str(line).map_err(|e| RemoteError::Network(format!("json: {e}")))?;
+    parse_resolved(&v, url)
+}
+
+/// yt-dlp 全量 JSON→RemoteVideo——格式选择逻辑集中在此（纯函数可测）
+fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, RemoteError> {
+    let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("untitled").to_string();
+    let vid = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let duration = v.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0) as u64;
+    let uploader = v.get("uploader").or_else(|| v.get("channel")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let site = detect_site(page_url).unwrap_or(Site::Bilibili);
+
+    let formats = v.get("formats").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if formats.is_empty() {
+        return Err(RemoteError::Unavailable);
+    }
+    #[derive(Clone)]
+    struct Fmt {
+        url: String,
+        height: i64,
+        vcodec: String,
+        acodec: String,
+        fps: f64,
+        abr: f64,
+        tbr: f64,
+    }
+    let mut vids: Vec<Fmt> = Vec::new();
+    let mut auds: Vec<Fmt> = Vec::new();
+    for f in &formats {
+        let url = f.get("url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if url.is_empty() {
+            continue;
+        }
+        let vc = f.get("vcodec").and_then(|x| x.as_str()).unwrap_or("none");
+        let ac = f.get("acodec").and_then(|x| x.as_str()).unwrap_or("none");
+        let e = Fmt {
+            url,
+            height: f.get("height").and_then(|x| x.as_i64()).unwrap_or(0),
+            vcodec: vc.to_string(),
+            acodec: ac.to_string(),
+            fps: f.get("fps").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            abr: f.get("abr").and_then(|x| x.as_f64()).unwrap_or(0.0),
+            tbr: f.get("tbr").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        };
+        let has_v = vc != "none";
+        let has_a = ac != "none";
+        if has_v {
+            vids.push(e);
+        } else if has_a {
+            auds.push(e);
+        }
+    }
+    if vids.is_empty() {
+        return Err(RemoteError::Unavailable);
+    }
+    // 视频选型：≤480p 最高档优先（贴近设备上限=转码最轻），无则最小超档；
+    // 同档 avc 优先（兼容性）、hevc/av01 靠后——ffmpeg 重编码无所谓但解码
+    // 省心。合并轨（含音）与纯视频同池——选中纯视频才补音频轨
+    let avc_score = |c: &str| if c.starts_with("avc") { 0 } else { 1 };
+    let height_score = |h: i64| if h <= 480 && h > 0 { 0 } else { 1 };
+    vids.sort_by(|a, b| {
+        height_score(a.height).cmp(&height_score(b.height))
+            .then_with(|| {
+                if height_score(a.height) == 0 {
+                    b.height.cmp(&a.height) // ≤480 池内越高越好
+                } else {
+                    a.height.cmp(&b.height) // 超档池内越低越好
+                }
+            })
+            .then_with(|| avc_score(&a.vcodec).cmp(&avc_score(&b.vcodec)))
+    });
+    let chosen = vids[0].clone();
+    let has_audio = chosen.acodec != "none";
+    let audio_url = if has_audio {
+        None
+    } else {
+        auds.sort_by(|a, b| b.abr.partial_cmp(&a.abr).unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.tbr.partial_cmp(&a.tbr).unwrap_or(std::cmp::Ordering::Equal)));
+        auds.first().map(|a| a.url.clone())
+    };
+    Ok(RemoteVideo {
+        entry: RemoteEntry {
+            site,
+            vid,
+            url: page_url.to_string(),
+            title,
+            duration_secs: duration,
+            uploader,
+        },
+        video_url: chosen.url,
+        audio_url,
+        fps: chosen.fps,
+    })
+}
+
+/// 搜索——YouTube flat 富元数据直出；Bilibili flat 裸 id+并行富化
+pub fn search(ytdlp: &Path, site: Site, query: &str, proxy: Option<&str>, limit: usize) -> Result<Vec<RemoteEntry>, RemoteError> {
+    match site {
+        Site::YouTube => search_youtube(ytdlp, query, proxy, limit),
+        Site::Bilibili => search_bilibili(ytdlp, query, limit),
+    }
+}
+
+fn flat_entries(ytdlp: &Path, expr: &str, proxy: Option<&str>) -> Result<Vec<serde_json::Value>, RemoteError> {
+    let out = run_timeout(
+        ytdlp_cmd(ytdlp, proxy).arg("--flat-playlist").arg("-j").arg(expr),
+        std::time::Duration::from_secs(30),
+    )
+    .map_err(RemoteError::Network)?;
+    if !out.status.success() {
+        return Err(classify_stderr(&String::from_utf8_lossy(&out.stderr)));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+}
+
+fn search_youtube(ytdlp: &Path, query: &str, proxy: Option<&str>, limit: usize) -> Result<Vec<RemoteEntry>, RemoteError> {
+    let entries = flat_entries(ytdlp, &format!("ytsearch{limit}:{query}"), proxy)?;
+    let mut out = Vec::new();
+    for e in entries.into_iter().take(limit) {
+        let id = e.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        out.push(RemoteEntry {
+            site: Site::YouTube,
+            vid: id.to_string(),
+            url: format!("https://www.youtube.com/watch?v={id}"),
+            title: e.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+            duration_secs: e.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0) as u64,
+            uploader: e.get("channel").or_else(|| e.get("uploader")).and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// B 站搜索——flat 裸 id + 并行富化（docs/URL_RELAY.md 决策：
+/// 直连 wbi API 风控对抗是兔子洞，yt-dlp 链已验证；并行把串行 2.3s/条压到总量 ~3s）
+fn search_bilibili(ytdlp: &Path, query: &str, limit: usize) -> Result<Vec<RemoteEntry>, RemoteError> {
+    let entries = flat_entries(ytdlp, &format!("bilisearch{limit}:{query}"), None)?;
+    let ids: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+        .take(limit)
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // 并行富化——每线程一条全量解析，超时各自独立；失败条目静默丢弃
+    // （部分成功优于全灭——搜索是浏览行为不是事务）
+    let mut handles = Vec::new();
+    let ytdlp = ytdlp.to_path_buf();
+    for avid in ids {
+        let ytdlp = ytdlp.clone();
+        handles.push(std::thread::spawn(move || {
+            let url = format!("https://www.bilibili.com/video/av{avid}");
+            resolve_meta_only(&ytdlp, &url).ok()
+        }));
+    }
+    let mut out = Vec::new();
+    for h in handles {
+        if let Ok(Some(entry)) = h.join() {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
+/// 元数据专用解析（富化用）——与 resolve 同链但只取 entry 字段丢弃直链
+fn resolve_meta_only(ytdlp: &Path, url: &str) -> Result<RemoteEntry, RemoteError> {
+    resolve(ytdlp, url, None).map(|rv| rv.entry)
+}
+
+/// B 站相关推荐——API 直连无风控（实证：aid 直出 40 条富元数据）。
+/// 唯一绕开 yt-dlp 的通道——接口简单稳定，Rust 原生实现省进程开销
+pub fn bilibili_related(aid_or_bvid: &str) -> Result<Vec<RemoteEntry>, RemoteError> {
+    let param = if aid_or_bvid.starts_with("BV") || aid_or_bvid.starts_with("bv") {
+        format!("bvid={aid_or_bvid}")
+    } else {
+        format!("aid={aid_or_bvid}")
+    };
+    let url = format!("https://api.bilibili.com/x/web-interface/archive/related?{param}");
+    let agent = ureq::Agent::new_with_defaults();
+    let resp = agent
+        .get(&url)
+        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
+        .header("Referer", "https://www.bilibili.com")
+        .call()
+        .map_err(|e| RemoteError::Network(format!("related: {e}")))?;
+    let text = resp.into_body().read_to_string().map_err(|e| RemoteError::Network(format!("related body: {e}")))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| RemoteError::Network(format!("related json: {e}")))?;
+    if v.get("code").and_then(|x| x.as_i64()) != Some(0) {
+        return Err(RemoteError::Network("related api non-zero".into()));
+    }
+    let arr = v.get("data").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for x in arr.into_iter().take(12) {
+        let aid = x.get("aid").and_then(|v| v.as_i64()).unwrap_or(0);
+        if aid == 0 {
+            continue;
+        }
+        out.push(RemoteEntry {
+            site: Site::Bilibili,
+            vid: aid.to_string(),
+            url: format!("https://www.bilibili.com/video/av{aid}"),
+            title: x.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            duration_secs: x.get("duration").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+            uploader: x.get("owner").and_then(|o| o.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// 多P/播放列表展开——flat 探条目数；>1 则逐条富化返回
+/// 单视频返回 None（调用方按单曲处理）
+pub fn expand_multi(ytdlp: &Path, url: &str, proxy: Option<&str>) -> Result<Option<Vec<RemoteEntry>>, RemoteError> {
+    let entries = flat_entries(ytdlp, url, proxy)?;
+    if entries.len() <= 1 {
+        return Ok(None);
+    }
+    // 并行富化（与搜索同构——bare 条目的元数据靠单条解析补齐。
+    // YouTube flat 已富——能命中 title 的跳过解析直接构条目）
+    let ytdlp = ytdlp.to_path_buf();
+    let proxy = proxy.map(|s| s.to_string());
+    let mut handles = Vec::new();
+    for e in entries {
+        let ytdlp = ytdlp.clone();
+        let proxy = proxy.clone();
+        handles.push(std::thread::spawn(move || {
+            entry_from_flat(&ytdlp, &e, proxy.as_deref())
+        }));
+    }
+    let mut out = Vec::new();
+    for h in handles {
+        if let Ok(Some(e)) = h.join() {
+            out.push(e);
+        }
+    }
+    if out.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
+/// flat 条目→RemoteEntry——富字段够直接构，不够则解析补齐
+fn entry_from_flat(ytdlp: &Path, e: &serde_json::Value, proxy: Option<&str>) -> Option<RemoteEntry> {
+    let url = e.get("url").and_then(|x| x.as_str()).unwrap_or("");
+    let id = e.get("id").and_then(|x| x.as_str()).unwrap_or("");
+    let ie = e.get("ie_key").and_then(|x| x.as_str()).unwrap_or("");
+    // 规范化页 URL——flat 条目的 url 可能是短链/相对形态
+    let page_url = if ie == "Youtube" || url.len() == 11 && !url.contains('/') {
+        format!("https://www.youtube.com/watch?v={id}")
+    } else if url.starts_with("http") {
+        url.to_string()
+    } else if !id.is_empty() {
+        format!("https://www.bilibili.com/video/av{id}")
+    } else {
+        return None;
+    };
+    let title = e.get("title").and_then(|x| x.as_str()).unwrap_or("");
+    let dur = e.get("duration").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    if !title.is_empty() && dur > 0.0 {
+        let site = detect_site(&page_url)?;
+        return Some(RemoteEntry {
+            site,
+            vid: id.to_string(),
+            url: page_url,
+            title: title.to_string(),
+            duration_secs: dur as u64,
+            uploader: e.get("channel").or_else(|| e.get("uploader")).and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        });
+    }
+    resolve(ytdlp, &page_url, proxy).ok().map(|rv| rv.entry)
+}
+
+/// yt-dlp 二进制定位——与 ffmpeg 同管道纪律（bundled 优先，dev 环境 bin/）
+pub fn locate_ytdlp() -> Option<PathBuf> {
+    // bundled：与可执行文件同目录 bin/ 下（安装布局）或仓库 bin/（开发布局）
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for cand in [
+            dir.join("bin").join(exe_name()),
+            dir.join("../bin").join(exe_name()),
+            dir.join("../../bin").join(exe_name()),
+        ] {
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+    }
+    // PATH 兜底——dev/CI 场景（手写 PATH 扫描，不引 which 依赖）
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(exe_name());
+            if cand.exists() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn exe_name() -> &'static str {
+    if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_site_whitelist_strict() {
+        assert_eq!(detect_site("https://www.youtube.com/watch?v=abc"), Some(Site::YouTube));
+        assert_eq!(detect_site("https://youtu.be/abc"), Some(Site::YouTube));
+        assert_eq!(detect_site("https://m.youtube.com/watch?v=abc"), Some(Site::YouTube));
+        assert_eq!(detect_site("https://www.bilibili.com/video/BV123"), Some(Site::Bilibili));
+        assert_eq!(detect_site("https://b23.tv/xyz"), Some(Site::Bilibili));
+        // 白名单外一律 None——伪装域不命中
+        assert_eq!(detect_site("https://youtube.com.evil.com/x"), None);
+        assert_eq!(detect_site("https://vimeo.com/123"), None);
+        assert_eq!(detect_site("not a url"), None);
+    }
+
+    #[test]
+    fn fmt_duration_shapes() {
+        assert_eq!(fmt_duration(0), "0:00");
+        assert_eq!(fmt_duration(65), "1:05");
+        assert_eq!(fmt_duration(3600), "1:00:00");
+        assert_eq!(fmt_duration(3661), "1:01:01");
+    }
+
+    /// 格式选择逻辑——录制 fixture 形态构造（真网络测试留 --ignored 手动门）
+    #[test]
+    fn parse_resolved_prefers_480p_avc() {
+        let v = serde_json::json!({
+            "id": "x", "title": "t", "duration": 100.0, "uploader": "u",
+            "formats": [
+                {"url":"u720","height":720,"vcodec":"avc1.4d","acodec":"none","fps":30.0,"abr":0.0,"tbr":1000.0},
+                {"url":"u480","height":480,"vcodec":"avc1.4d","acodec":"none","fps":30.0,"abr":0.0,"tbr":800.0},
+                {"url":"u360mux","height":360,"vcodec":"avc1.4d","acodec":"mp4a","fps":30.0,"abr":96.0,"tbr":500.0},
+                {"url":"u480vp9","height":480,"vcodec":"vp9","acodec":"none","fps":30.0,"abr":0.0,"tbr":700.0},
+                {"url":"au","height":0,"vcodec":"none","acodec":"mp4a","fps":0.0,"abr":128.0,"tbr":128.0}
+            ]
+        });
+        let rv = parse_resolved(&v, "https://www.youtube.com/watch?v=x").unwrap();
+        assert_eq!(rv.video_url, "u480", "480p avc 应赢 720p（贴近设备上限）");
+        assert_eq!(rv.audio_url.as_deref(), Some("au"), "纯视频须补音频轨");
+        assert_eq!(rv.fps, 30.0);
+    }
+
+    #[test]
+    fn parse_resolved_muxed_single_input() {
+        let v = serde_json::json!({
+            "id": "x", "title": "t", "duration": 10.0,
+            "formats": [
+                {"url":"mux360","height":360,"vcodec":"avc1","acodec":"mp4a","fps":24.0,"abr":96.0,"tbr":500.0}
+            ]
+        });
+        let rv = parse_resolved(&v, "https://www.bilibili.com/video/av1").unwrap();
+        assert_eq!(rv.video_url, "mux360");
+        assert!(rv.audio_url.is_none(), "合并轨无独立音频输入");
+    }
+
+    #[test]
+    fn parse_resolved_fallback_lowest_above_480() {
+        let v = serde_json::json!({
+            "id":"x","title":"t","duration":1.0,
+            "formats":[
+                {"url":"u1080","height":1080,"vcodec":"avc1","acodec":"none","fps":30.0,"abr":0.0,"tbr":2.0},
+                {"url":"u720","height":720,"vcodec":"avc1","acodec":"none","fps":30.0,"abr":0.0,"tbr":1.0}
+            ]
+        });
+        let rv = parse_resolved(&v, "https://www.youtube.com/watch?v=x").unwrap();
+        assert_eq!(rv.video_url, "u720", "无 ≤480 时取最小超档");
+    }
+
+    #[test]
+    fn classify_stderr_buckets() {
+        assert_eq!(classify_stderr("ERROR: Video unavailable"), RemoteError::Unavailable);
+        assert_eq!(classify_stderr("ERROR: Sign in to confirm your age"), RemoteError::Restricted);
+        assert!(matches!(classify_stderr("ERROR: network unreachable"), RemoteError::Network(_)));
+    }
+}

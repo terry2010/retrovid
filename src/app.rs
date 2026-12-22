@@ -242,6 +242,13 @@ pub struct AppState {
     pub show_test_dialog: Option<u64>, // 测试弹窗打开的 job id
     /// LAN 串流服务器（v0.8）——None=未启动；Drop 自动停（退出清理链）
     pub lan_server: Option<crate::lanserver::LanServer>,
+    /// 在线推送输入框文本（串流面板）
+    pub online_push_input: String,
+    /// 推送解析 worker 回传——解析是 yt-dlp 阻塞调用必须出 UI 线程
+    pub online_push_rx: Option<std::sync::mpsc::Receiver<Result<crate::lanserver::remote::RemoteEntry, String>>>,
+    /// 推送进行中/错误反馈（行内展示）
+    pub online_push_busy: bool,
+    pub online_push_error: Option<String>,
     /// 串流面板三态（v1.0.18 内嵌化——取代浮窗 bool）：
     /// Hidden=关闭 / Expanded=展开（QR 建立相）/ Collapsed=收起条（运行相）
     pub stream_panel: StreamPanelMode,
@@ -371,6 +378,10 @@ impl AppState {
             external_subtitles: Vec::new(),
             show_test_dialog: None,
             lan_server: None,
+            online_push_input: String::new(),
+            online_push_rx: None,
+            online_push_busy: false,
+            online_push_error: None,
             stream_panel: StreamPanelMode::Hidden,
             stream_qr: None,
             task_tx,
@@ -533,7 +544,129 @@ impl AppState {
         let srv = crate::lanserver::LanServer::start(bins.ffmpeg.clone(), bins.ffprobe.clone(), self.settings.lan_port);
         self.lan_server = Some(srv);
         self.sync_stream_library();
+        self.sync_online_state();
         self.log("[lan] server starting");
+    }
+
+    /// settings→在线注册表同步（URL Relay）——推送书签/快捷词/代理配置镜像。
+    /// 推送元数据在推送时解析持久化（书签语义）；注册幂等键=URL 天然去重
+    pub fn sync_online_state(&mut self) {
+        let Some(srv) = &self.lan_server else { return };
+        use crate::lanserver::remote::{RemoteEntry, Site};
+        *srv.shared.online.proxy_setting.lock().unwrap() = self.settings.proxy_mode.clone();
+        {
+            let mut terms = srv.shared.online.quick_terms.lock().unwrap();
+            terms.insert(Site::YouTube, self.settings.quick_terms_youtube.clone());
+            terms.insert(Site::Bilibili, self.settings.quick_terms_bilibili.clone());
+        }
+        for push in &self.settings.online_pushes {
+            let Some(site) = (match push.site.as_str() {
+                "youtube" => Some(Site::YouTube),
+                "bilibili" => Some(Site::Bilibili),
+                _ => None,
+            }) else { continue };
+            srv.shared.online.register(RemoteEntry {
+                site,
+                vid: String::new(),
+                url: push.url.clone(),
+                title: push.title.clone(),
+                duration_secs: push.duration_secs,
+                uploader: push.uploader.clone(),
+            }, true);
+        }
+    }
+
+    /// 推送在线视频——解析元数据（阻塞数秒，worker 化于 UI 层调度）、
+    /// 注册+持久化。返回错误或 None=成功（UI 层反馈用）
+    pub fn push_online_url(&mut self, entry: crate::lanserver::remote::RemoteEntry) {
+        // settings 持久化（书签语义——链接不是内容）
+        if !self.settings.online_pushes.iter().any(|p| p.url == entry.url) {
+            self.settings.online_pushes.push(crate::settings::OnlinePush {
+                url: entry.url.clone(),
+                site: entry.site.key().to_string(),
+                title: entry.title.clone(),
+                duration_secs: entry.duration_secs,
+                uploader: entry.uploader.clone(),
+            });
+            let _ = self.settings.save();
+        }
+        if let Some(srv) = &self.lan_server {
+            srv.shared.online.register(entry, true);
+        }
+    }
+
+    /// 启动推送解析 worker——URL 站点白名单校验在 UI 线程前置，
+    /// yt-dlp 解析出 worker 线程（数秒阻塞不可上 UI）
+    pub fn start_online_push(&mut self) {
+        let url = self.online_push_input.trim().to_string();
+        if url.is_empty() || self.online_push_busy {
+            return;
+        }
+        if crate::lanserver::remote::detect_site(&url).is_none() {
+            self.online_push_error = Some("unsupported site (YouTube/bilibili only)".into());
+            return;
+        }
+        let Some(srv) = &self.lan_server else {
+            self.online_push_error = Some("server not running".into());
+            return;
+        };
+        let Some(ytdlp) = srv.shared.online.ytdlp_path() else {
+            self.online_push_error = Some("yt-dlp missing".into());
+            return;
+        };
+        let proxy_setting = srv.shared.online.proxy_setting.lock().unwrap().clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.online_push_busy = true;
+        self.online_push_error = None;
+        self.online_push_rx = Some(rx);
+        std::thread::spawn(move || {
+            let site = crate::lanserver::remote::detect_site(&url).unwrap();
+            let proxy = crate::lanserver::proxysense::for_site(site, &proxy_setting);
+            let r = crate::lanserver::remote::resolve(&ytdlp, &url, proxy.as_deref())
+                .map(|rv| rv.entry)
+                .map_err(|e| match e {
+                    crate::lanserver::remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
+                    crate::lanserver::remote::RemoteError::Restricted => "video restricted (region/age/login)".to_string(),
+                    crate::lanserver::remote::RemoteError::Network(m) => format!("resolve failed: {m}"),
+                });
+            let _ = tx.send(r);
+        });
+    }
+
+    /// 推送结果轮询——每帧（串流面板 show 驱动）
+    pub fn poll_online_push(&mut self) {
+        let Some(rx) = &self.online_push_rx else { return };
+        match rx.try_recv() {
+            Ok(Ok(entry)) => {
+                self.online_push_rx = None;
+                self.online_push_busy = false;
+                self.online_push_input.clear();
+                self.push_online_url(entry);
+                self.log("[online] pushed");
+            }
+            Ok(Err(e)) => {
+                self.online_push_rx = None;
+                self.online_push_busy = false;
+                self.online_push_error = Some(e);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.online_push_rx = None;
+                self.online_push_busy = false;
+            }
+        }
+    }
+
+    /// 删除推送——注册表+settings 双拔
+    pub fn unpin_online(&mut self, id: u64) {
+        if let Some(srv) = &self.lan_server {
+            if let Some(e) = srv.shared.online.get(id) {
+                let url = e.meta.url.clone();
+                srv.shared.online.unpin(id);
+                self.settings.online_pushes.retain(|p| p.url != url);
+                let _ = self.settings.save();
+            }
+        }
     }
 
     /// 队列→服务库投影同步——输入为内容源，完成产物优先直发

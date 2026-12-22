@@ -37,6 +37,35 @@ pub struct Settings {
     /// （sparkle 同款语义；空串=无跳过）。新版本发布自然解锁（字符串不等）
     #[serde(default)]
     pub update_skip_version: String,
+    /// 在线观看代理三态（URL Relay §4.5）——"auto"（默认自动探测）/
+    /// "direct"（显式直连）/URL 串（http://host:port 显式代理）。
+    /// Bilibili 恒直连不参与；仅作用于 YouTube 解析+拉流
+    #[serde(default = "default_proxy_mode")]
+    pub proxy_mode: String,
+    /// 推送的在线视频——推送时已解析元数据（标题/时长/UP主），
+    /// 链接是书签不是内容（合规边界内）
+    #[serde(default)]
+    pub online_pushes: Vec<OnlinePush>,
+    /// 快捷搜索词（分站，机上点即搜——3DS 键盘痛点缓解）
+    #[serde(default)]
+    pub quick_terms_youtube: Vec<String>,
+    #[serde(default)]
+    pub quick_terms_bilibili: Vec<String>,
+}
+
+/// 推送的在线视频书签（docs/URL_RELAY.md）——推送时一次性解析元数据
+/// 持久化，机上列表零等待；播放时才实时解析流直链（ip 绑定纪律）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnlinePush {
+    pub url: String,
+    pub site: String,          // "youtube" | "bilibili"
+    pub title: String,
+    pub duration_secs: u64,
+    pub uploader: String,
+}
+
+fn default_proxy_mode() -> String {
+    "auto".into()
 }
 
 impl Default for Settings {
@@ -53,6 +82,10 @@ impl Default for Settings {
             install_id: None,
             update_last_attempt_day: String::new(),
             update_skip_version: String::new(),
+            proxy_mode: default_proxy_mode(),
+            online_pushes: Vec::new(),
+            quick_terms_youtube: Vec::new(),
+            quick_terms_bilibili: Vec::new(),
         }
     }
 }

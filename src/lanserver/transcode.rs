@@ -118,7 +118,7 @@ fn wake_admission_open(tm_pending: &std::sync::atomic::AtomicUsize, map: &Sessio
 #[allow(clippy::too_many_arguments)] // 命令构建参数族内聚——ensure 同先例
 fn xcode_args(
     prof: &device::DeviceProfile,
-    input: &Path,
+    input: &SessionInput,
     dir: &Path,
     resume: Option<(u32, f64)>,
     limit_secs: Option<f64>,
@@ -176,14 +176,53 @@ fn xcode_args(
     // mac=videotoolbox 显式（实证 CPU 700%→130%）；win/linux=auto——
     // ffmpeg 自动探测 d3d11va/vaapi，无匹配则无害回退软解
     args.push(if cfg!(target_os = "macos") { "videotoolbox".into() } else { "auto".into() });
-    if let Some((_, t)) = resume {
-        args.push("-ss".into());
-        args.push(format!("{t:.3}").into());
-    }
-    args.push("-i".into());
-    args.push(input.into());
-    for a in ["-map", "0:V:0", "-map", "0:a:0?"] {
-        args.push(a.into());
+    // 输入构造（URL Relay 分叉）——本地单输入原路；远程：
+    // ①网络弹性标志逐输入前置（长流断线重连——无则深夜 WiFi 抖动即死）
+    // ②分离轨双 -i，-ss 必须逐输入各发一份（input option 只作用于下一个 -i）
+    // ③map 随形态：双输入音频在第二个输入（1:a），合并轨原 0:a
+    match input {
+        SessionInput::Local(p) => {
+            if let Some((_, t)) = resume {
+                args.push("-ss".into());
+                args.push(format!("{t:.3}").into());
+            }
+            args.push("-i".into());
+            args.push(p.into());
+            for a in ["-map", "0:V:0", "-map", "0:a:0?"] {
+                args.push(a.into());
+            }
+        }
+        SessionInput::Remote { video, audio } => {
+            let net_flags: [&str; 6] = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"];
+            for f in net_flags {
+                args.push(f.into());
+            }
+            if let Some((_, t)) = resume {
+                args.push("-ss".into());
+                args.push(format!("{t:.3}").into());
+            }
+            args.push("-i".into());
+            args.push(video.as_str().into());
+            if let Some(au) = audio {
+                // 第二输入：弹性标志+seek 各自重发
+                for f in ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"] {
+                    args.push(f.into());
+                }
+                if let Some((_, t)) = resume {
+                    args.push("-ss".into());
+                    args.push(format!("{t:.3}").into());
+                }
+                args.push("-i".into());
+                args.push(au.as_str().into());
+                for a in ["-map", "0:V:0", "-map", "1:a:0?"] {
+                    args.push(a.into());
+                }
+            } else {
+                for a in ["-map", "0:V:0", "-map", "0:a:0?"] {
+                    args.push(a.into());
+                }
+            }
+        }
     }
     if prof.use_vt {
         // level 字符串 "3.2"→vt 整数 32（×10 语义，ffmpeg help 实证 1.3=13）
@@ -440,6 +479,40 @@ fn seg_frontier(dir: &Path) -> u32 {
 
 
 
+/// 转码输入抽象（URL Relay 手术——docs/URL_RELAY.md）：
+/// 本地文件走原路；远程是 yt-dlp 解析出的流直链（可双输入分离轨）。
+/// 远程输入的 ffmpeg 形态差异：网络弹性标志+分离轨双 -i+-ss 逐输入
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionInput {
+    Local(PathBuf),
+    /// video/audio 直链——audio None=合并轨单输入
+    Remote { video: String, audio: Option<String> },
+}
+
+impl SessionInput {
+    /// 存在性预检——Remote 无本地存在概念（有效性由解析层保证，网络失败在转码层暴露）
+    fn exists(&self) -> bool {
+        match self {
+            Self::Local(p) => p.exists(),
+            Self::Remote { .. } => true,
+        }
+    }
+    /// 日志描述——Remote 直链签名敏感不进日志，只记形态
+    fn desc(&self) -> String {
+        match self {
+            Self::Local(p) => p.file_name().unwrap_or_default().to_string_lossy().to_string(),
+            Self::Remote { audio, .. } => format!("remote:{}", if audio.is_some() { "split" } else { "muxed" }),
+        }
+    }
+    /// Local 路径——cache_key 等纯本地机制用；Remote  panic 防护返回 None
+    fn local_path(&self) -> Option<&Path> {
+        match self {
+            Self::Local(p) => Some(p),
+            Self::Remote { .. } => None,
+        }
+    }
+}
+
 pub struct Session {
     pub dir: PathBuf,
     pub started: Instant,
@@ -454,7 +527,11 @@ pub struct Session {
     /// 进程退出不污染 done/failed（v0.9.9 跳转驱动转码的承载结构）
     pub generation: u64,
     /// 重 spawn 上下文——跳转重启/空洞回填都不经 ensure，输入参数必须随会话携带
-    pub input: PathBuf,
+    pub input: SessionInput,
+    /// ephemeral 会话（URL Relay）——**合规红线**（docs/URL_RELAY.md §4.3）：
+    /// 禁 vod 固化、目录在独立 relay_root（启动清扫归零）、TTL 短——
+    /// TTL 是合规参数不是性能参数，禁止调大
+    pub ephemeral: bool,
     pub ffmpeg: PathBuf,
     /// 转码输入的真实 3D 布局（Input3DFormat——v1.0.2 起取代 StereoKind：
     /// Ou 家族需要 stereo3d 重排，布局粒度必须到变体级）
@@ -628,7 +705,29 @@ impl TranscodeManager {
         interlaced: bool,
         src_fps: f64,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
-        self.ensure_inner(item, dev, input, ffmpeg, layout, input_secs, interlaced, src_fps, false)
+        self.ensure_inner(item, dev, &SessionInput::Local(input.to_path_buf()), ffmpeg, layout, input_secs, interlaced, src_fps, false, false)
+    }
+
+    /// relay 会话入口（URL Relay——docs/URL_RELAY.md）——与本地 ensure 的分叉：
+    /// ephemeral 目录隔离+TTL 清扫+禁 vod 固化；URL 不签名进缓存键
+    /// （每次解析都是新签名 URL，键只能是条目身份——dir 按 item+dev 直接命名）。
+    /// 进程内续转/冷命中机制完整保留（同会话瞬态不属于"持久化"）
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_relay(
+        &self,
+        item: u64,
+        dev: DeviceKind,
+        video: &str,
+        audio: Option<&str>,
+        ffmpeg: &Path,
+        input_secs: Option<f64>,
+        src_fps: f64,
+    ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
+        let input = SessionInput::Remote {
+            video: video.to_string(),
+            audio: audio.map(|a| a.to_string()),
+        };
+        self.ensure_inner(item, dev, &input, ffmpeg, crate::input3d::Input3DFormat::Flat2D, input_secs, false, src_fps, false, true)
     }
 
     /// remux 切片模式——codec 兼容输入免重编码直接分片：
@@ -643,7 +742,7 @@ impl TranscodeManager {
         ffmpeg: &Path,
         input_secs: Option<f64>,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
-        self.ensure_inner(item, dev, input, ffmpeg, crate::input3d::Input3DFormat::Flat2D, input_secs, false, 0.0, true)
+        self.ensure_inner(item, dev, &SessionInput::Local(input.to_path_buf()), ffmpeg, crate::input3d::Input3DFormat::Flat2D, input_secs, false, 0.0, true, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -651,13 +750,14 @@ impl TranscodeManager {
         &self,
         item: u64,
         dev: DeviceKind,
-        input: &Path,
+        input: &SessionInput,
         ffmpeg: &Path,
         layout: crate::input3d::Input3DFormat,
         input_secs: Option<f64>,
         interlaced: bool,
         src_fps: f64,
         remux: bool,
+        ephemeral: bool,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
         // 快路径：已存在——但布局失配必须弃旧重建（v0.9.12 竞态自愈）：
         // probe 异步回填前播放则 session 以 Flat2D 创建，detected3d 回填后
@@ -684,12 +784,19 @@ impl TranscodeManager {
             }
         }
         if !input.exists() {
-            slog(&format!("ensure FAIL: input missing {} item={item}", input.display()));
-            return Err(format!("输入不存在: {}", input.display()));
+            slog(&format!("ensure FAIL: input missing {} item={item}", input.desc()));
+            return Err(format!("输入不存在: {}", input.desc()));
         }
-        slog(&format!("ensure: item={item} dev={} input={} secs={:?} remux={remux}", dev.key(), input.file_name().unwrap_or_default().to_string_lossy(), input_secs));
+        slog(&format!("ensure: item={item} dev={} input={} secs={:?} remux={remux}", dev.key(), input.desc(), input_secs));
 
-        let dir = cache_dir(input, dev, layout, remux);
+        // ephemeral（relay）会话目录在独立根——与持久资产缓存物理隔离：
+        // 启动清扫整根归零=跨重启零持久（合规构造性保证而非纪律遵守），
+        // LRU 资产统计不混淆。进程内续转/冷命中机制照常（同会话瞬态无害）
+        let dir = if ephemeral {
+            relay_root().join(format!("{item:x}-{}", dev.key()))
+        } else {
+            cache_dir(input.local_path().expect("local input for cache_dir"), dev, layout, remux)
+        };
         // 冷命中——完成品缓存跨重启复用：零 ffmpeg 零等待，直接完成态会话。
         // 这是长片体验的结构性质变：Avatar 一生只转一次（v0.9.2 核心）
         if cache_complete(&dir) {
@@ -703,7 +810,7 @@ impl TranscodeManager {
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs,
                 generation: 0,
-                input: input.to_path_buf(),
+                input: input.clone(),
                 ffmpeg: ffmpeg.to_path_buf(),
                 layout,
                 interlaced,
@@ -712,6 +819,7 @@ impl TranscodeManager {
                 dev,
                 remux,
                 suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral,
             }));
             let mut map = self.sessions.lock().unwrap();
             if let Some(existing) = map.get(&(item, dev)) {
@@ -751,7 +859,7 @@ impl TranscodeManager {
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs,
                 generation: 0,
-                input: input.to_path_buf(),
+                input: input.clone(),
                 ffmpeg: ffmpeg.to_path_buf(),
                 layout,
                 interlaced,
@@ -760,6 +868,7 @@ impl TranscodeManager {
                 dev,
                 remux,
                 suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral,
             }));
             let mut map = self.sessions.lock().unwrap();
             if let Some(existing) = map.get(&(item, dev)) {
@@ -816,7 +925,7 @@ impl TranscodeManager {
                 let _ = std::fs::remove_dir_all(&dir);
                 let _ = std::fs::create_dir_all(&dir);
             }
-            return self.spawn_remux(item, dev, input, ffmpeg, input_secs, &dir);
+            return self.spawn_remux(item, dev, input.local_path().expect("remux is local-only"), ffmpeg, input_secs, &dir);
         }
         let args = xcode_args(&prof, input, &dir, resume_at, None, layout, interlaced, src_fps);
 
@@ -867,7 +976,7 @@ impl TranscodeManager {
             stderr_tail,
             input_secs,
             generation: 1,
-            input: input.to_path_buf(),
+            input: input.clone(),
             ffmpeg: ffmpeg.to_path_buf(),
             layout,
             interlaced,
@@ -876,6 +985,7 @@ impl TranscodeManager {
             dev,
             remux: false,
                 suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral,
         }));
 
         // 监控线程——代际绑定（v0.9.9）：捕获 spawn 代际，被跳转重启替换的
@@ -919,13 +1029,17 @@ impl TranscodeManager {
                                 // 持久缓存完成证据——冷命中的判定锚点（v0.9.2）
                                 let _ = std::fs::write(sg.dir.join("done.flag"), b"ok");
                                 slog(&format!("transcode done: {}", sg.dir.display()));
-                                // remux faststart vod——独立线程，失败不致命（维持 HLS 桥）
-                                let (ff, pl, vod, tmp) = (ffmpeg_path.clone(), sg.playlist(), sg.vod(), sg.dir.join("vod.tmp.mp4"));
-                                std::thread::spawn(move || {
-                                    if let Err(e) = remux_vod(&ff, &pl, &tmp, &vod) {
-                                        tracing::warn!("vod remux 失败（HLS 桥维持）: {e}");
-                                    }
-                                });
+                                // remux faststart vod——独立线程，失败不致命（维持 HLS 桥）。
+                                // ephemeral 豁免（URL Relay 合规红线）：观看产物不固化
+                                // 任何"终态文件"——HLS 分片是传输缓冲，vod.mp4 是资产
+                                if !sg.ephemeral {
+                                    let (ff, pl, vod, tmp) = (ffmpeg_path.clone(), sg.playlist(), sg.vod(), sg.dir.join("vod.tmp.mp4"));
+                                    std::thread::spawn(move || {
+                                        if let Err(e) = remux_vod(&ff, &pl, &tmp, &vod) {
+                                            tracing::warn!("vod remux 失败（HLS 桥维持）: {e}");
+                                        }
+                                    });
+                                }
                             } else {
                                 sg.failed = true;
                                 sg.child = None;
@@ -1073,7 +1187,7 @@ impl TranscodeManager {
             stderr_tail,
             input_secs,
             generation: 1,
-            input: input.to_path_buf(),
+            input: SessionInput::Local(input.to_path_buf()),
             ffmpeg: ffmpeg.to_path_buf(),
             layout: crate::input3d::Input3DFormat::Flat2D,
             interlaced: false,
@@ -1082,6 +1196,7 @@ impl TranscodeManager {
             dev,
             remux: true,
                 suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral: false,
         }));
 
         // 监控线程——同款 wait 标记（remux 模式不产 vod.mp4：源即 mp4 无须复制）
@@ -1346,6 +1461,38 @@ impl TranscodeManager {
         }
     }
 
+    /// relay TTL 清扫（URL Relay 蒸发生命周期——docs/URL_RELAY.md §4.3）。
+    /// **合规红线：TTL 是合规参数不是性能参数，禁止调大**——
+    /// 分片挂得久即成事实下载，"传输临时复制"叙事崩坏。
+    /// 无触碰超时即终结：kill+出册+删目录；维护循环驱动（3s 节拍自节流）
+    pub fn relay_sweep(&self) {
+        // 15 分钟无触碰=观看终结（播放中分片请求是连续 touch，停播即断流）
+        const TTL: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+        // 节流——锁扫描每节拍一次成本可忽略（map 小），无需节流
+        let mut dead = Vec::new();
+        {
+            let map = self.sessions.lock().unwrap();
+            for (k, s) in map.iter() {
+                let sg = s.lock().unwrap();
+                if sg.ephemeral && sg.last_touch.elapsed() > TTL {
+                    dead.push(*k);
+                }
+            }
+        }
+        if dead.is_empty() {
+            return;
+        }
+        let mut map = self.sessions.lock().unwrap();
+        for k in dead {
+            if let Some(sess) = map.remove(&k) {
+                let dir = sess.lock().unwrap().dir.clone();
+                drop_session(sess);
+                let _ = std::fs::remove_dir_all(&dir);
+                slog(&format!("relay TTL sweep: evaporated {}", dir.display()));
+            }
+        }
+    }
+
     pub fn kill_all(&self) {
         let mut map = self.sessions.lock().unwrap();
         for (_, s) in map.drain() {
@@ -1378,6 +1525,11 @@ impl TranscodeManager {
     /// 会话目录查询——分片/vod 文件服务的唯一正确来源。
     /// v0.9.2 缓存时代目录名是内容 hash——任何"按规则重建路径"的
     /// 尝试都是错配（分片 404 事故就是旧 pid-temp 规则重建的残骸）
+    /// 会话借用——relay 快路径用（重载/扩窗不重解析，docs/URL_RELAY.md）
+    pub fn session_of(&self, item: u64, dev: DeviceKind) -> Option<std::sync::Arc<Mutex<Session>>> {
+        self.sessions.lock().unwrap().get(&(item, dev)).cloned()
+    }
+
     pub fn dir_of(&self, item: u64, dev: DeviceKind) -> Option<PathBuf> {
         let map = self.sessions.lock().unwrap();
         map.get(&(item, dev)).map(|s| s.lock().unwrap().dir.clone())
@@ -1580,6 +1732,33 @@ pub fn cache_root() -> PathBuf {
         let _ = std::fs::create_dir_all(&d);
         d
     }).clone()
+}
+
+/// relay 临时根（URL Relay 蒸发语义）——**合规构造**：
+/// 与持久资产 cache_root 物理分离；启动整根归零（LanServer::start 清扫）——
+/// 跨重启零持久不靠纪律靠构造；进程内 TTL 清扫见 relay_sweep。
+/// env 覆盖供测试隔离（与 cache_root 同纪律）
+pub fn relay_root() -> PathBuf {
+    if let Some(p) = std::env::var_os("RETROVID_RELAY_CACHE") {
+        let d = PathBuf::from(p);
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
+    let d = std::env::temp_dir().join("retrovid-relay");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// 启动清扫——relay 根整根删除重建。跨重启持久性在此物理归零
+pub fn relay_startup_sweep() {
+    if std::env::var_os("RETROVID_RELAY_CACHE").is_some() {
+        // 测试隔离根不清——各用例自管理（清扫会误杀并行他例）
+        return;
+    }
+    let root = std::env::temp_dir().join("retrovid-relay");
+    if root.exists() {
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// 缓存 key——输入身份+全部影响输出的参数的指纹。
@@ -2000,7 +2179,7 @@ mod tests {
     fn xcode_args_fps_cap() {
         use crate::input3d::Input3DFormat as I;
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let mk = |layout, fps| xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, layout, false, fps);
+        let mk = |layout, fps| xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, layout, false, fps);
         let rpos = |args: &[std::ffi::OsString]| {
             args.iter().position(|a| a == "-r").map(|i| args[i + 1].to_string_lossy().to_string())
         };
@@ -2020,7 +2199,7 @@ mod tests {
     #[test]
     fn xcode_args_hls_atomic_write() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let fi = flat.iter().position(|a| a == "-hls_flags").expect("hls_flags 必须存在");
         assert!(flat[fi + 1].contains("temp_file"), "原子写 flag: {}", flat[fi + 1]);
@@ -2095,7 +2274,7 @@ mod tests {
     fn xcode_args_vt_branch_composition() {
         let mut prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         prof.use_vt = true;
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let joined = flat.join(" ");
         assert!(joined.contains("h264_videotoolbox"), "vt 编码器: {joined}");
@@ -2352,7 +2531,7 @@ mod tests {
     #[test]
     fn xcode_args_backfill_limit_present() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, Some(12.5), crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, Some(12.5), crate::input3d::Input3DFormat::Flat2D, false, 0.0);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let ti = flat.iter().position(|a| a == "-t").expect("limit 必须有 -t");
         assert_eq!(flat[ti + 1], "12.500", "限时毫秒精度");
@@ -2395,7 +2574,7 @@ mod tests {
             stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
             input_secs: secs,
             generation: 0,
-            input: Path::new("/x").to_path_buf(),
+            input: SessionInput::Local(Path::new("/x").to_path_buf()),
             ffmpeg: Path::new("/ff").to_path_buf(),
             layout: crate::input3d::Input3DFormat::Flat2D,
             interlaced: false,
@@ -2404,6 +2583,7 @@ mod tests {
             dev: crate::lanserver::device::DeviceKind::N3ds,
             remux: false,
             suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral: false,
         };
         // 5 片×4s=20s / 100s = 20%
         let s = mk(false, Some(100.0));
@@ -2438,7 +2618,7 @@ mod tests {
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs: None,
                 generation: 1,
-                input: PathBuf::from("/x"),
+                input: SessionInput::Local(PathBuf::from("/x")),
                 ffmpeg: PathBuf::from("/ff"),
                 layout: crate::input3d::Input3DFormat::Flat2D,
                 interlaced: false,
@@ -2447,6 +2627,7 @@ mod tests {
                 dev: crate::lanserver::device::DeviceKind::N3ds,
                 remux: false,
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
+                ephemeral: false,
             }))
         };
         let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
@@ -2514,7 +2695,7 @@ mod tests {
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs: None,
                 generation: 1,
-                input: PathBuf::from("/x"),
+                input: SessionInput::Local(PathBuf::from("/x")),
                 ffmpeg: PathBuf::from("/ff"),
                 layout: crate::input3d::Input3DFormat::Flat2D,
                 interlaced: false,
@@ -2523,6 +2704,7 @@ mod tests {
                 dev: crate::lanserver::device::DeviceKind::N3ds,
                 remux: false,
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
+                ephemeral: false,
             }))
         };
         let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
@@ -2586,7 +2768,7 @@ mod tests {
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs: None,
                 generation: 1,
-                input: PathBuf::from("/x"),
+                input: SessionInput::Local(PathBuf::from("/x")),
                 ffmpeg: PathBuf::from("/ff"),
                 layout: crate::input3d::Input3DFormat::Flat2D,
                 interlaced: false,
@@ -2595,6 +2777,7 @@ mod tests {
                 dev: crate::lanserver::device::DeviceKind::N3ds,
                 remux: false,
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
+                ephemeral: false,
             }))
         };
         let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
@@ -2661,7 +2844,7 @@ mod tests {
             stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
             input_secs: Some(30.0),
             generation: 1,
-            input: input.clone(),
+            input: SessionInput::Local(input.clone()),
             ffmpeg: bins.ffmpeg.clone(),
             layout: crate::input3d::Input3DFormat::Flat2D,
             interlaced: false,
@@ -2670,6 +2853,7 @@ mod tests {
             dev: crate::lanserver::device::DeviceKind::N3ds,
             remux: false,
             suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral: false,
         };
         respawn_hole_locked(&mut sg);
         // 断言 1——首洞核销，次洞存留（串行收敛语义）
@@ -2689,7 +2873,7 @@ mod tests {
     fn xcode_video_map_excludes_attached_pic() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         let args = xcode_args(
-            &prof, std::path::Path::new("/tmp/in.mkv"), std::path::Path::new("/tmp/x"),
+            &prof, &SessionInput::Local(std::path::PathBuf::from("/tmp/in.mkv")), std::path::Path::new("/tmp/x"),
             None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0,
         );
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
@@ -2707,7 +2891,7 @@ mod tests {
         let dir = std::path::Path::new("/tmp/nonexist-xcode-test");
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         let args = xcode_args(
-            &prof, std::path::Path::new("/tmp/in.mkv"), dir,
+            &prof, &SessionInput::Local(std::path::PathBuf::from("/tmp/in.mkv")), dir,
             Some((10, 40.0)), Some(20.0), crate::input3d::Input3DFormat::Flat2D, false, 0.0,
         );
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
@@ -2976,23 +3160,23 @@ mod tests {
     #[test]
     fn x264_params_frame_packing_constructed() {
         let prof3ds = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Sbs, false, 0.0);
+        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Sbs, false, 0.0);
         let pos = args.iter().position(|a| a == "-x264-params").expect("x264-params 应存在");
         let val = args[pos + 1].to_string_lossy();
         assert!(val.contains("frame-packing=3"), "SBS 应注入 type3: {val}");
         // OU→type3（v1.0.2：Ou 经 stereo3d 重排为 SBS 输出，SEI 恒 3——
         // 旧 type4 标记的是未重排的错误几何，3DS 按上下眼切会全错）
-        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Ou, false, 0.0);
+        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Ou, false, 0.0);
         let pos = args.iter().position(|a| a == "-x264-params").unwrap();
         assert!(args[pos + 1].to_string_lossy().contains("frame-packing=3"), "OU 重排后输出 SBS 应注入 type3");
         // 2D 不注入
-        let args = xcode_args(&prof3ds, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
         let pos = args.iter().position(|a| a == "-x264-params").unwrap();
         assert!(!args[pos + 1].to_string_lossy().contains("frame-packing"), "2D 不得注入 SEI");
         // 统一 x264 架构——任何设备档不得再出现 videotoolbox 编码器（v0.9.11 vt 退役）
         for dev in [crate::lanserver::device::DeviceKind::N3ds, crate::lanserver::device::DeviceKind::Psp, crate::lanserver::device::DeviceKind::Vita, crate::lanserver::device::DeviceKind::Pc] {
             let p = crate::lanserver::device::profile(dev);
-            let args = xcode_args(&p, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+            let args = xcode_args(&p, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
             assert!(!args.iter().any(|a| a.to_string_lossy().contains("h264_videotoolbox")), "{dev:?} 不应再用 vt 编码器");
             // hwaccel 解码卸载全设备在位
             assert!(args.iter().any(|a| a == "-hwaccel"), "{dev:?} 应有 hwaccel 解码");
@@ -3008,13 +3192,13 @@ mod tests {
         // v1.0.1 实证轮——串流链隔行接线回归锁：yadif 必须在 scale 之前
         // （缩放混合场间错位后梳齿纹永久烧入——顺序即正确性本身）
         let prof = device::profile(DeviceKind::Psp);
-        let args = xcode_args(&prof, std::path::Path::new("/x.mkv"), std::path::Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, true, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), std::path::Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, true, 0.0);
         let pos = args.iter().position(|a| a == "-vf").expect("-vf 必在");
         let vf = args[pos + 1].to_string_lossy().to_string();
         assert!(vf.starts_with("yadif,"), "隔行输入 vf 必须 yadif 起手: {vf}");
         assert!(vf.find("yadif").unwrap() < vf.find("scale").unwrap(), "yadif 必须先于 scale: {vf}");
         // 渐进输入不得插入（白插 yadif 是画质净损失）
-        let args2 = xcode_args(&prof, std::path::Path::new("/x.mkv"), std::path::Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args2 = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), std::path::Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
         let pos2 = args2.iter().position(|a| a == "-vf").unwrap();
         assert!(!args2[pos2 + 1].to_string_lossy().contains("yadif"), "渐进输入禁插 yadif");
     }
@@ -3023,7 +3207,7 @@ mod tests {
     fn stereo_scale_full_frame_constructed() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         // 立体——强制拉伸到整框，不保 AR
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Sbs, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Sbs, false, 0.0);
         let pos = args.iter().position(|a| a == "-vf").unwrap();
         let vf = args[pos + 1].to_string_lossy().to_string();
         assert!(vf.starts_with("scale=800:240"), "立体帧必须整帧拉伸满框: {vf}");
@@ -3036,13 +3220,13 @@ mod tests {
             (crate::input3d::Input3DFormat::OuHalf, "stereo3d=abl:sbsl,scale=iw:ih*2:force_divisible_by=2,scale=800:240"),
             (crate::input3d::Input3DFormat::OuHalfReversed, "stereo3d=abr:sbsl,scale=iw:ih*2:force_divisible_by=2,scale=800:240"),
         ] {
-            let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, layout, false, 0.0);
+            let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, layout, false, 0.0);
             let pos = args.iter().position(|a| a == "-vf").unwrap();
             let vf_ou = args[pos + 1].to_string_lossy().to_string();
             assert!(vf_ou.starts_with(expect), "{layout:?} vf 必须 {expect}: {vf_ou}");
         }
         // 平面——装盒等比维持（防放大+宏块率纪律）
-        let args = xcode_args(&prof, Path::new("/x.mkv"), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
         let pos = args.iter().position(|a| a == "-vf").unwrap();
         let vf2d = args[pos + 1].to_string_lossy().to_string();
         assert!(vf2d.contains("force_original_aspect_ratio"), "平面片保持装盒等比: {vf2d}");
@@ -3078,7 +3262,7 @@ mod tests {
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs: Some(100.0),
                 generation: 0,
-                input: std::path::PathBuf::from("/x"),
+                input: SessionInput::Local(std::path::PathBuf::from("/x")),
                 ffmpeg: std::path::PathBuf::from("/bin/true"),
                 layout: crate::input3d::Input3DFormat::Flat2D,
                 interlaced: false,
@@ -3087,6 +3271,7 @@ mod tests {
                 dev: DeviceKind::N3ds,
                 remux: false,
                 suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral: false,
             }));
             m.sessions.lock().unwrap().insert((item, DeviceKind::N3ds), sess);
             pid
@@ -3163,7 +3348,7 @@ mod tests {
                 stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
                 input_secs: Some(100.0),
                 generation: 0,
-                input: PathBuf::from("/x"),
+                input: SessionInput::Local(PathBuf::from("/x")),
                 ffmpeg: PathBuf::from("/bin/true"),
                 layout: crate::input3d::Input3DFormat::Flat2D,
                 interlaced: false,
@@ -3172,6 +3357,7 @@ mod tests {
                 dev: DeviceKind::N3ds,
                 remux,
                 suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral: false,
             }));
             m.sessions.lock().unwrap().insert((item, DeviceKind::N3ds), sess);
             pid
@@ -3190,7 +3376,7 @@ mod tests {
             stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
             input_secs: Some(100.0),
             generation: 0,
-            input: PathBuf::from("/x"),
+            input: SessionInput::Local(PathBuf::from("/x")),
             ffmpeg: PathBuf::from("/bin/true"),
             layout: crate::input3d::Input3DFormat::Flat2D,
             interlaced: false,
@@ -3199,6 +3385,7 @@ mod tests {
             dev: DeviceKind::N3ds,
             remux: false,
             suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral: false,
         }));
         m.sessions.lock().unwrap().insert((1, DeviceKind::N3ds), sess1);
         m.reprioritize();

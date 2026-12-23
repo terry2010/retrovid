@@ -25,6 +25,10 @@ fn fresh_app() -> AppState {
     app.queue.jobs.clear();
     app.selected = None;
     app.settings.online_pushes.clear();
+    // 在册陷阱 v2（CI 实证抓获）：并行他例 skip_selfupdate_version 持久化
+    // 99.0.0 经 new() restore 泄漏——update_available() 抑制命中致弹窗链
+    // 全灭（finish_update_check_newer_manual_opens_dialog CI 红/本地绿分裂）
+    app.settings.update_skip_version.clear();
     app
 }
 

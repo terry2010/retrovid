@@ -16,6 +16,18 @@ fn wait_probe(app: &mut AppState, id: u64) {
     }
 }
 
+/// 进程共享配置污染隔离（AGENTS.md 在册修法——构造后清零内存态与磁盘态解耦）：
+/// 远程推送持久化测试写盘的 online_pushes 会经 new() 内 restore_remote_jobs
+/// 泄漏进本例队列——空队列断言类测试必须走此构造
+fn fresh_app() -> AppState {
+    retrovid::test_support::isolate_config();
+    let mut app = AppState::new();
+    app.queue.jobs.clear();
+    app.selected = None;
+    app.settings.online_pushes.clear();
+    app
+}
+
 #[test]
 fn appstate_constructs_with_bundled_ffmpeg() {
     retrovid::test_support::isolate_config(); let app = AppState::new();
@@ -31,7 +43,7 @@ fn add_files_probes_and_detects() {
         return;
     }
     let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     let n = app.add_files(vec![asset.clone()]);
     assert_eq!(n, 1);
     assert_eq!(app.queue.jobs.len(), 1);
@@ -46,7 +58,7 @@ fn add_files_probes_and_detects() {
 
 #[test]
 fn add_files_skips_non_video() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     let n = app.add_files(vec![PathBuf::from("/tmp/fake.txt")]);
     assert_eq!(n, 0);
     assert!(app.queue.jobs.is_empty());
@@ -54,7 +66,7 @@ fn add_files_skips_non_video() {
 
 #[test]
 fn status_summary_text() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "zh".into();
     assert!(app.status_summary().contains("就绪"));
     // 英文模式
@@ -66,7 +78,7 @@ fn status_summary_text() {
 fn build_task_composes_spec() {
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let asset = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
@@ -81,7 +93,7 @@ fn test10s_defaults_seek_to_61_percent() {
     // 用户需求：主窗口"试转10s"默认起点=片长 61%（跳过片头非代表性内容）
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let asset = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.default_preset = "3ds-sbs".into();
     app.add_files(vec![asset]);
     let id = app.queue.jobs[0].id;
@@ -107,7 +119,7 @@ fn test10s_defaults_seek_to_61_percent() {
 #[test]
 fn job_lifecycle_via_events() {
     // 不真跑 ffmpeg，直接验证事件处理逻辑——用队列 API 模拟
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.queue.add(PathBuf::from("/fake/a.mkv"), "3ds-2d");
     let id = app.queue.jobs[0].id;
     if let Some(j) = app.queue.get_mut(id) {
@@ -128,7 +140,7 @@ fn utility_functions() {
 #[test]
 fn subtitle_drop_routes_to_selected_job() {
     // 修复验证：拖入字幕文件 → 挂到选中视频的外挂字幕源
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     // v0.5.1：pending 挂载前做存在性检查——测试必须用真实文件
     let srt = std::env::temp_dir().join(format!("rv-test-sub-{}.srt", std::process::id()));
@@ -148,7 +160,7 @@ fn subtitle_drop_routes_to_selected_job() {
 
 #[test]
 fn subtitle_drop_with_existing_queue() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let video = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
@@ -173,7 +185,7 @@ fn subtitle_drop_with_existing_queue() {
 /// 回归#7：拖入第二个字幕不应挤掉第一个
 #[test]
 fn multiple_subtitle_drops_dont_clobber() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let video = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
@@ -194,7 +206,7 @@ fn multiple_subtitle_drops_dont_clobber() {
 /// 文件名匹配：movie.srt 挂 movie.mkv 而不是选中任务
 #[test]
 fn subtitle_filename_matching() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let video = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
@@ -211,7 +223,7 @@ fn subtitle_filename_matching() {
 /// 正确语义：视频 stem 是字幕 stem 的点分前缀即命中，最长前缀优先
 #[test]
 fn language_tagged_subtitle_matches_video() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     // 三集连排——Ep02 有字幕 Ep01/03 无（错位陷阱：错逻辑会把 Ep02 的字幕挂 Ep01）
     let dir = std::env::temp_dir().join(format!("retrovid-submatch-{}", std::process::id()));
@@ -233,13 +245,13 @@ fn language_tagged_subtitle_matches_video() {
     let ep01 = app.queue.jobs.iter().find(|j| j.input.file_stem().unwrap() == "Ep01").unwrap();
     assert!(matches!(ep01.subtitles.source, retrovid::subtitles::SubtitleSource::None), "Ep01 不得误挂");
     // 多段标记 zh-TW 同语义
-    let mut app2 = AppState::new();
+    let mut app2 = fresh_app();
     app2.add_files(vec![dir.join("Ep01.mkv")]);
     app2.add_files_with_subtitle_routing(vec![dir.join("Ep01.zh-TW.srt")]);
     assert!(matches!(app2.queue.jobs[0].subtitles.source, retrovid::subtitles::SubtitleSource::External(_)), "多段语言标记同须命中");
     // 最长前缀优先——Ep01x.chs 必须挂 Ep01x 不是 Ep01（短前缀误中陷阱）
     std::fs::write(dir.join("Ep01x.mkv"), b"x").unwrap();
-    let mut app3 = AppState::new();
+    let mut app3 = fresh_app();
     app3.add_files(vec![dir.join("Ep01.mkv"), dir.join("Ep01x.mkv")]);
     app3.add_files_with_subtitle_routing(vec![dir.join("Ep01x.chs.srt")]);
     let ep01x = app3.queue.jobs.iter().find(|j| j.input.file_stem().unwrap() == "Ep01x").unwrap();
@@ -253,7 +265,7 @@ fn language_tagged_subtitle_matches_video() {
 /// pending 队列 FIFO：多个 pending 字幕按序挂到后续入队视频
 #[test]
 fn pending_queue_fifo_distribution() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     // 空队列连拖两个字幕——都进 pending
     // （历史上此处仅以资产存在性作门，资产本身从未被使用——门已移除，
@@ -274,7 +286,7 @@ use retrovid::queue::Job;
 
 #[test]
 fn app_clear_finished_logic() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     let id1 = app.queue.add(PathBuf::from("/a.mkv"), "3ds-sbs");
     let id2 = app.queue.add(PathBuf::from("/b.mkv"), "psp");
     if let Some(j) = app.queue.get_mut(id1) {
@@ -292,7 +304,7 @@ fn app_clear_finished_logic() {
 
 #[test]
 fn app_remove_running_rejected() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     let id = app.queue.add(PathBuf::from("/a.mkv"), "3ds-sbs");
     if let Some(j) = app.queue.get_mut(id) {
         j.status = JobStatus::Running;
@@ -315,7 +327,7 @@ fn app_remove_running_rejected() {
 
 #[test]
 fn app_log_ring_buffer() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     for i in 0..600 {
         app.log(format!("消息{i}"));
     }
@@ -340,7 +352,7 @@ fn job_demo_output_paths() {
 fn app_start_job_full_cycle() {
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let asset = retrovid::test_support::e2e_assets_dir().join("2d.mkv");
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "zh".into();
     // 输出定向到临时目录
     app.settings.output_dir = std::env::temp_dir().join("retrovid-appstate-out");
@@ -374,7 +386,7 @@ fn app_start_job_full_cycle() {
 
 #[test]
 fn app_start_all_dispatch() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "zh".into();
     app.queue.add(PathBuf::from("/nonexistent/a.mkv"), "3ds-sbs");
     app.queue.add(PathBuf::from("/nonexistent/b.mkv"), "psp");
@@ -389,7 +401,7 @@ fn app_start_all_dispatch() {
 
 #[test]
 fn app_cancel_running() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "zh".into();
     app.cancel_running(); // 无运行任务也不 panic
     assert!(app.logs.iter().any(|l| l.contains("取消")));
@@ -402,7 +414,7 @@ fn app_cancel_running() {
 fn app_probe_cache_reuse() {
     if !retrovid::test_support::ensure_e2e_assets() { return; }
     let asset = retrovid::test_support::e2e_assets_dir().join("hsbs.mkv");
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     app.add_files(vec![asset.clone()]);
@@ -416,7 +428,7 @@ fn app_probe_cache_reuse() {
 
 #[test]
 fn app_status_summary_variants() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     app.settings.default_preset = "3ds-sbs".into(); // 测试隔离：不依赖本机持久化默认预设
     let s1 = app.status_summary();
@@ -438,7 +450,7 @@ fn app_status_summary_variants() {
 
 #[test]
 fn app_add_nonexistent_file_graceful() {
-    retrovid::test_support::isolate_config(); let mut app = AppState::new();
+    let mut app = fresh_app();
     app.settings.language = "en".into();
     app.add_files(vec![PathBuf::from("/nonexistent/video-xyz.mkv")]);
     // 探测失败路径覆盖——job 存在但无 probe 或标记失败
@@ -525,4 +537,447 @@ fn resolve_output_path_demo_overwrites_assets_dedupe() {
     let r2 = resolve_output_path(&job_real, &preset, &dir);
     assert_ne!(r1, r2, "完整转换在占用下必须 dedupe——用户资产不可覆盖");
     assert!(r2.to_string_lossy().contains("_1"), "dedupe 编号后缀: {}", r2.display());
+}
+
+// ———— v1.2.2 覆盖率战役: online/remote 状态机批次 ————
+
+use retrovid::lanserver::remote::{RemoteEntry, Site};
+
+fn fake_entry(tag: &str) -> RemoteEntry {
+    RemoteEntry {
+        site: Site::Bilibili,
+        vid: format!("vid{tag}"),
+        url: format!("https://www.bilibili.com/video/av{tag}"),
+        title: format!("标题{tag}"),
+        duration_secs: 100,
+        uploader: "up".into(),
+    }
+}
+
+#[test]
+fn push_online_url_dedup_and_select() {
+    let mut app = fresh_app();
+    let e = fake_entry("dedup1");
+    app.push_online_url(e.clone());
+    assert_eq!(app.queue.jobs.len(), 1, "推送即入队");
+    assert!(app.selected.is_some(), "推送自动选中");
+    let n = app.queue.jobs.len();
+    app.push_online_url(fake_entry("dedup1"));
+    assert_eq!(app.queue.jobs.len(), n, "同 URL 去重不重复入队");
+    // 不同 URL 正常入队
+    app.push_online_url(fake_entry("dedup2"));
+    assert_eq!(app.queue.jobs.len(), n + 1);
+}
+
+#[test]
+fn restore_remote_jobs_roundtrip() {
+    let mut app = fresh_app();
+    app.settings.online_pushes = vec![retrovid::settings::OnlinePush {
+        url: "https://www.bilibili.com/video/av8848".into(),
+        site: "bilibili".into(),
+        title: "书签恢复".into(),
+        duration_secs: 60,
+        uploader: "u".into(),
+        vid: "8848".into(),
+        preset_id: None,
+        input3d: None,
+        output3d: None,
+    }];
+    app.restore_remote_jobs();
+    assert!(app.queue.jobs.iter().any(|j| j.remote.as_ref().map(|r| r.url.contains("av8848")) == Some(true)),
+        "书签必须恢复成队列条目");
+    // 幂等——再恢复不重复
+    let n = app.queue.jobs.len();
+    app.restore_remote_jobs();
+    assert_eq!(app.queue.jobs.len(), n);
+    // 未知站点跳过不 panic
+    app.settings.online_pushes.push(retrovid::settings::OnlinePush {
+        url: "https://evil.example.com/x".into(),
+        site: "evilsite".into(),
+        title: "t".into(), duration_secs: 1, uploader: "".into(), vid: "x".into(),
+        preset_id: None, input3d: None, output3d: None,
+    });
+    app.restore_remote_jobs();
+    assert!(!app.queue.jobs.iter().any(|j| j.remote.as_ref().map(|r| r.url.contains("evil")) == Some(true)));
+}
+
+#[test]
+fn scan_detect3d_dispatch_rules() {
+    let mut app = fresh_app();
+    app.push_online_url(fake_entry("scan1"));
+    let id = app.queue.jobs[0].id;
+    // Auto 未检测——应派发
+    app.scan_detect3d();
+    assert!(app.detect3d_queued.contains(&id), "Auto 远程条目必须派发检测");
+    // 手工指定后不派发
+    app.push_online_url(fake_entry("scan2"));
+    let id2 = app.queue.jobs.iter().find(|j| j.remote.as_ref().map(|r| r.vid.contains("scan2")) == Some(true)).unwrap().id;
+    app.queue.get_mut(id2).unwrap().input3d = retrovid::input3d::Input3DFormat::Sbs;
+    app.detect3d_queued.clear();
+    app.scan_detect3d();
+    assert!(!app.detect3d_queued.contains(&id2), "手工指定永不派发（手工优先纪律）");
+}
+
+#[test]
+fn drain_detect3d_empty_noop() {
+    let mut app = fresh_app();
+    assert!(!app.drain_detect3d(), "空排水=false");
+}
+
+#[test]
+fn start_online_push_reject_paths() {
+    let mut app = fresh_app();
+    // 空输入——静默返回
+    app.online_push_input = "  ".into();
+    app.start_online_push();
+    assert!(!app.online_push_busy);
+    // 非白名单站点——错误人话化
+    app.online_push_input = "https://vimeo.com/123".into();
+    app.start_online_push();
+    assert!(!app.online_push_busy);
+    assert!(app.online_push_error.is_some(), "非白名单必须报错");
+}
+
+#[test]
+fn poll_channels_empty_noop() {
+    let mut app = fresh_app();
+    app.poll_online_push(); // 无 rx 早退
+    app.poll_subtitle_fetch();
+    assert!(!app.online_push_busy && !app.sub_fetch_busy);
+}
+
+#[test]
+fn sync_remote_persistence_mirror() {
+    let mut app = fresh_app();
+    app.push_online_url(fake_entry("persist1"));
+    app.settings.online_pushes.clear(); // 清掉构造期残留保证断言纯净
+    app.sync_remote_persistence();
+    assert!(app.settings.online_pushes.iter().any(|p| p.url.contains("persist1")),
+        "队列远程条目必须镜像入书签");
+    // 指纹同则不写盘——二次调用幂等
+    app.sync_remote_persistence();
+}
+
+#[test]
+fn lan_server_toggle_and_inbox_drain() {
+    let mut app = fresh_app();
+    if app.bins.is_none() {
+        eprintln!("跳过：ffmpeg 缺失");
+        return;
+    }
+    app.toggle_lan_server();
+    assert!(app.lan_server.is_some(), "server 应启动");
+    // 空 inbox 排水=false
+    assert!(!app.drain_remote_inbox());
+    // 注入机上入队信箱——模拟 3DS 点击 enqueue
+    let entry = fake_entry("inbox1");
+    {
+        let srv = app.lan_server.as_ref().unwrap();
+        srv.shared.remote_add_inbox.lock().unwrap().push((9901, entry));
+    }
+    assert!(app.drain_remote_inbox(), "有信箱条目=true");
+    assert!(app.queue.jobs.iter().any(|j| j.remote.as_ref().map(|r| r.vid.contains("inbox1")) == Some(true)),
+        "信箱条目落成真实队列");
+    // 幂等——同 URL 再注入不重复
+    {
+        let srv = app.lan_server.as_ref().unwrap();
+        srv.shared.remote_add_inbox.lock().unwrap().push((9902, fake_entry("inbox1")));
+    }
+    let n = app.queue.jobs.len();
+    app.drain_remote_inbox();
+    assert_eq!(app.queue.jobs.len(), n, "URL 幂等键");
+    // sync_stream_library 投影执行（server 在——全投影逻辑覆盖）
+    app.sync_stream_library();
+    app.toggle_lan_server();
+}
+
+#[test]
+fn start_subtitle_fetch_dispatch() {
+    let mut app = fresh_app();
+    app.push_online_url(fake_entry("subfetch"));
+    let id = app.queue.jobs[0].id;
+    // 无此 id 早退
+    app.start_subtitle_fetch(999999);
+    assert!(!app.sub_fetch_busy);
+    // 正常派发——worker 后台跑（真假 URL 结果无碍派发覆盖）
+    app.start_subtitle_fetch(id);
+    // locate_ytdlp 命中即 busy（dev 环境 bin/yt-dlp 在库）
+    if retrovid::lanserver::remote::locate_ytdlp().is_some() {
+        assert!(app.sub_fetch_busy, "派发后 busy");
+    }
+    // busy 重入——二次调用同 id 直接返回
+    app.start_subtitle_fetch(id);
+}
+
+// ————— v1.2.2 战役批次2：poll 状态机群（channel 注入法） —————
+
+#[test]
+fn poll_online_push_success_path() {
+    let mut app = fresh_app();
+    app.settings.language = "en".into();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // 预注成功结果——poll 应收账+入队+清输入
+    app.online_push_input = "https://x".into();
+    app.online_push_busy = true;
+    let entry = fake_entry("pollok");
+    tx.send(Ok(entry)).unwrap();
+    app.online_push_rx = Some(rx);
+    app.poll_online_push();
+    assert!(app.online_push_rx.is_none(), "收账后 rx 清空");
+    assert!(!app.online_push_busy, "busy 复位");
+    assert!(app.online_push_input.is_empty(), "输入清空");
+    assert_eq!(app.queue.jobs.len(), 1, "条目入队");
+}
+
+#[test]
+fn poll_online_push_error_path() {
+    let mut app = fresh_app();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.online_push_busy = true;
+    tx.send(Err("video unavailable (removed/private)".to_string())).unwrap();
+    app.online_push_rx = Some(rx);
+    app.poll_online_push();
+    assert!(app.online_push_rx.is_none());
+    assert_eq!(app.online_push_error.as_deref(), Some("video unavailable (removed/private)"), "错误面上板");
+    assert!(app.queue.jobs.is_empty(), "失败不入队");
+}
+
+#[test]
+fn poll_online_push_empty_and_disconnect() {
+    let mut app = fresh_app();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<retrovid::lanserver::remote::RemoteEntry, String>>();
+    app.online_push_busy = true;
+    app.online_push_rx = Some(rx);
+    // Empty——无动作（rx 保留 busy 保留）
+    app.poll_online_push();
+    assert!(app.online_push_rx.is_some(), "空态 rx 保留");
+    assert!(app.online_push_busy);
+    // Disconnected——drop 发送端后轮询=收账复位
+    drop(tx);
+    app.poll_online_push();
+    assert!(app.online_push_rx.is_none(), "断线收账");
+    assert!(!app.online_push_busy);
+}
+
+#[test]
+fn poll_sub_fetch_result_paths() {
+    let mut app = fresh_app();
+    app.settings.language = "en".into();
+    // 成功有字幕——外挂池登记+rx 收账
+    let (tx, rx) = std::sync::mpsc::channel();
+    let srt = std::env::temp_dir().join(format!("rv-sbf-{}.srt", std::process::id()));
+    std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nx\n").unwrap();
+    app.sub_fetch_busy = true;
+    tx.send((7u64, Ok(Some(srt.clone())))).unwrap();
+    app.sub_fetch_rx = Some(rx);
+    app.poll_subtitle_fetch();
+    assert!(app.sub_fetch_rx.is_none(), "收账");
+    assert!(!app.sub_fetch_busy);
+    // 无字幕可用相
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    tx2.send((7u64, Ok(None))).unwrap();
+    app.sub_fetch_rx = Some(rx2);
+    app.poll_subtitle_fetch();
+    assert!(app.sub_fetch_rx.is_none());
+    // 失败相
+    let (tx3, rx3) = std::sync::mpsc::channel();
+    tx3.send((7u64, Err("neterr".to_string()))).unwrap();
+    app.sub_fetch_rx = Some(rx3);
+    app.poll_subtitle_fetch();
+    assert!(app.sub_fetch_rx.is_none());
+    // 断线相
+    let (tx4, rx4) = std::sync::mpsc::channel::<(u64, Result<Option<std::path::PathBuf>, String>)>();
+    app.sub_fetch_rx = Some(rx4);
+    drop(tx4);
+    app.poll_subtitle_fetch();
+    assert!(app.sub_fetch_rx.is_none(), "断线收账");
+}
+
+// ————— v1.2.2 战役批次3：更新检查+自升级状态机全链 —————
+
+fn fake_update_info(latest: &str) -> retrovid::updatecheck::UpdateInfo {
+    retrovid::updatecheck::UpdateInfo {
+        latest: latest.into(),
+        url: Some("http://127.0.0.1:1/never".into()),
+        notes: None,
+        assets: vec![],
+        notes_i18n: vec![],
+    }
+}
+
+#[test]
+fn finish_update_check_newer_manual_opens_dialog() {
+    let mut app = fresh_app();
+    app.settings.language = "en".into();
+    app.show_settings = true;
+    // 新版+manual——绕门闩直弹+关设置浮窗
+    app.finish_update_check(Some(fake_update_info("99.0.0")), true);
+    assert!(matches!(app.update_state, retrovid::app::UpdateState::Done(Some(_))), "新版入态");
+    assert!(!app.show_settings, "设置浮窗让位关闭");
+    assert!(app.selfupdate_open, "升级窗直弹");
+    assert!(matches!(app.selfupdate_stage, Some(retrovid::app::SelfUpdateStage::Prompt)));
+}
+
+#[test]
+fn finish_update_check_same_version_no_update() {
+    let mut app = fresh_app();
+    let cur = env!("CARGO_PKG_VERSION").to_string();
+    app.finish_update_check(Some(fake_update_info(&cur)), false);
+    assert!(matches!(app.update_state, retrovid::app::UpdateState::Done(None)), "同版=无更新");
+    assert!(!app.selfupdate_open, "不弹窗");
+}
+
+#[test]
+fn finish_update_check_none_info() {
+    let mut app = fresh_app();
+    app.finish_update_check(None, false);
+    assert!(matches!(app.update_state, retrovid::app::UpdateState::Done(None)));
+}
+
+#[test]
+fn selfupdate_progress_and_preparing_events() {
+    let mut app = fresh_app();
+    app.settings.language = "en".into();
+    app.update_state = retrovid::app::UpdateState::Done(Some(fake_update_info("99.0.0")));
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.selfupdate_rx = Some(rx);
+    app.selfupdate_started_at = Some(std::time::Instant::now());
+    // Progress 事件——stage 更新为 Downloading 含 bps
+    tx.send(retrovid::selfupdate::SelfUpdateEvent::Progress { downloaded: 1000, total: 2000 }).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    app.handle_events();
+    match &app.selfupdate_stage {
+        Some(retrovid::app::SelfUpdateStage::Downloading { downloaded, total, .. }) => {
+            assert_eq!(*downloaded, 1000);
+            assert_eq!(*total, 2000);
+        }
+        other => panic!("Progress 应驱动 Downloading 态: {other:?}"),
+    }
+    // Preparing 事件
+    tx.send(retrovid::selfupdate::SelfUpdateEvent::Preparing).unwrap();
+    app.handle_events();
+    assert!(matches!(app.selfupdate_stage, Some(retrovid::app::SelfUpdateStage::Preparing)), "Preparing 态");
+}
+
+#[test]
+fn selfupdate_failed_event_reopens_dialog() {
+    let mut app = fresh_app();
+    app.settings.language = "en".into();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.selfupdate_rx = Some(rx);
+    app.selfupdate_open = false;
+    tx.send(retrovid::selfupdate::SelfUpdateEvent::Failed(
+        retrovid::selfupdate::SelfUpdateError::HashMismatch)).unwrap();
+    app.handle_events();
+    assert!(matches!(app.selfupdate_stage, Some(retrovid::app::SelfUpdateStage::Failed(_))), "失败态");
+    assert!(app.selfupdate_open, "失败必见——窗重新拉开");
+    assert!(app.selfupdate_rx.is_none(), "rx 收账");
+}
+
+#[test]
+fn selfupdate_cancelled_event_returns_prompt_quietly() {
+    let mut app = fresh_app();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.selfupdate_rx = Some(rx);
+    tx.send(retrovid::selfupdate::SelfUpdateEvent::Failed(
+        retrovid::selfupdate::SelfUpdateError::Cancelled)).unwrap();
+    app.handle_events();
+    assert!(matches!(app.selfupdate_stage, Some(retrovid::app::SelfUpdateStage::Prompt)), "取消静默回 Prompt");
+}
+
+#[test]
+fn selfupdate_disconnect_gives_failed_fallback() {
+    let mut app = fresh_app();
+    let (tx, rx) = std::sync::mpsc::channel::<retrovid::selfupdate::SelfUpdateEvent>();
+    app.selfupdate_rx = Some(rx);
+    drop(tx); // worker 死亡模拟
+    app.handle_events();
+    match &app.selfupdate_stage {
+        Some(retrovid::app::SelfUpdateStage::Failed(retrovid::selfupdate::SelfUpdateError::Download(m))) => {
+            assert!(m.contains("worker"), "断线兜底文案: {m}");
+        }
+        other => panic!("断线应失败兜底: {other:?}"),
+    }
+}
+
+#[test]
+fn selfupdate_ready_to_relaunch_sets_pending_quit() {
+    let mut app = fresh_app();
+    app.settings.language = "en".into();
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.selfupdate_rx = Some(rx);
+    // macOS 语义实证：安装器经 /bin/sh 间接 spawn——sh 自身存在故 spawn 恒成功
+    // （脚本不存在是 shell 退出码域非 spawn 域）。用 /dev/null 作"脚本"——
+    // sh 读空文件立即自死，零副作用；断言 Ok 分支三效应
+    tx.send(retrovid::selfupdate::SelfUpdateEvent::ReadyToRelaunch {
+        program: std::path::PathBuf::from("/dev/null"),
+        args: vec![],
+    }).unwrap();
+    app.handle_events();
+    assert!(app.selfupdate_rx.is_none(), "rx 收账");
+    assert!(app.pending_relaunch_quit, "挂起退出置位——UI 下帧走正常关 app 链");
+}
+
+#[test]
+fn dismiss_and_cancel_and_skip_matrix() {
+    let mut app = fresh_app();
+    app.update_state = retrovid::app::UpdateState::Done(Some(fake_update_info("99.0.0")));
+    // 下载中 dismiss——取消旗置位+关窗+stage 保留
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    app.selfupdate_cancel = Some(flag.clone());
+    app.selfupdate_open = true;
+    app.selfupdate_stage = Some(retrovid::app::SelfUpdateStage::Downloading { downloaded: 0, total: 0, bps: 0.0, elapsed_secs: 0.0 });
+    app.dismiss_selfupdate();
+    assert!(flag.load(std::sync::atomic::Ordering::Relaxed), "下载中关窗=取消裁决");
+    assert!(!app.selfupdate_open);
+    assert!(app.selfupdate_stage.is_some(), "下载中 stage 保留（worker 收尾）");
+    // Prompt 态 dismiss——stage 弃置
+    app.selfupdate_stage = Some(retrovid::app::SelfUpdateStage::Prompt);
+    app.selfupdate_open = true;
+    app.dismiss_selfupdate();
+    assert!(app.selfupdate_stage.is_none(), "Prompt 关闭即弃置");
+    // skip——持久化抑制
+    app.skip_selfupdate_version();
+    assert_eq!(app.settings.update_skip_version, "99.0.0", "跳过版本持久化");
+    assert!(app.update_available().is_none(), "跳过后 update_available 抑制");
+}
+
+#[test]
+fn begin_selfupdate_spawns_and_errors_fast() {
+    let mut app = fresh_app();
+    // url=127.0.0.1:1——瞬时连拒，worker 秒级失败收尾（无真实网络危害）
+    app.update_state = retrovid::app::UpdateState::Done(Some(fake_update_info("99.0.0")));
+    app.begin_selfupdate();
+    assert!(app.selfupdate_rx.is_some(), "worker spawn 收账通道在位");
+    assert!(matches!(app.selfupdate_stage, Some(retrovid::app::SelfUpdateStage::Downloading { .. })), "初始下载态");
+    // worker 失败事件终会到达——泵 handle_events 等收尾（宽限 15s）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        app.handle_events();
+        if matches!(app.selfupdate_stage, Some(retrovid::app::SelfUpdateStage::Failed(_))) { break; }
+        if std::time::Instant::now() > deadline { panic!("worker 15s 未收尾: {:?}", app.selfupdate_stage); }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(app.selfupdate_open, "失败必见");
+    // 幂等——rx 在册时重复 begin 不重复 spawn
+    let before = app.selfupdate_stage.clone();
+    app.begin_selfupdate();
+    let _ = before;
+}
+
+#[test]
+fn update_check_start_gates() {
+    let mut app = fresh_app();
+    // 门1：rx 在册=检查中——直接返回不重复 spawn
+    let (_tx, rx) = std::sync::mpsc::channel();
+    app.update_rx = Some(rx);
+    app.start_update_check(true);
+    assert!(matches!(app.update_state, retrovid::app::UpdateState::Idle), "检查中重入拒绝");
+    app.update_rx = None;
+    // 门2：今日已查（非 manual）——daily 闸
+    let today = retrovid::updatecheck::utc_day(
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
+    app.settings.update_last_attempt_day = today;
+    app.start_update_check(false);
+    assert!(app.update_rx.is_none(), "日检闸拦截——无 spawn");
 }

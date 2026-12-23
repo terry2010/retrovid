@@ -315,6 +315,93 @@ mod tests {
         assert_eq!(v[1].1, "https://x");
     }
 
+    /// Range 应答 mock 服务器——content-range 总量头+短读 EOF 形态
+    /// 返回 (端口, 内容全长, 句柄)
+    fn mock_range_server(payload_size: usize) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            // 服务固定请求数上限——窗口数+少量冗余,超时自退防挂
+            for _ in 0..64 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                use std::io::{Read, Write};
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut buf = [0u8; 4096];
+                let n = match s.read(&mut buf) { Ok(n) => n, Err(_) => continue };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                // Range 解析——mock 只认 bytes=A-B
+                let (mut start, mut end) = (0usize, payload_size - 1);
+                for line in req.lines() {
+                    if let Some(r) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        let mut it = r.trim_end().split('-');
+                        start = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                        end = it.next().and_then(|x| x.parse().ok()).unwrap_or(payload_size - 1);
+                    }
+                }
+                if start >= payload_size {
+                    let resp = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n";
+                    let _ = s.write_all(resp.as_bytes());
+                    continue;
+                }
+                let end = end.min(payload_size - 1);
+                let len = end - start + 1;
+                let body = vec![b'x'; len];
+                let head = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {len}\r\nContent-Range: bytes {start}-{end}/{payload_size}\r\n\r\n"
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&body);
+            }
+        });
+        (port, h)
+    }
+
+    #[test]
+    fn download_to_file_full_chain() {
+        let size = (super::WINDOW as usize) + 12345; // 1.x 窗口——跨窗续传路径
+        let (port, _h) = mock_range_server(size);
+        let dest = std::env::temp_dir().join(format!("relaydl-{}", std::process::id()));
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let target = UpstreamTarget {
+            url: format!("http://127.0.0.1:{port}/v"),
+            headers: vec![],
+            proxy: None,
+        };
+        let mut progress_calls = 0u32;
+        let mut last_total = None;
+        let n = download_to_file(&target, &dest, &cancel, |_done, total| {
+            progress_calls += 1;
+            last_total = total;
+        }).unwrap();
+        assert_eq!(n as usize, size, "全量下载字节数");
+        assert_eq!(std::fs::metadata(&dest).unwrap().len() as usize, size);
+        assert!(progress_calls >= 2, "跨窗进度多次回报");
+        assert_eq!(last_total, Some(size as u64), "总量自首窗 content-range 得知");
+        let _ = std::fs::remove_file(&dest);
+    }
+
+    #[test]
+    fn download_to_file_cancel_path() {
+        let (port, _h) = mock_range_server((super::WINDOW as usize) * 4);
+        let dest = std::env::temp_dir().join(format!("relaydl-cancel-{}", std::process::id()));
+        let cancel = std::sync::atomic::AtomicBool::new(true); // 预置取消——首窗即撤
+        let target = UpstreamTarget { url: format!("http://127.0.0.1:{port}/v"), headers: vec![], proxy: None };
+        let r = download_to_file(&target, &dest, &cancel, |_, _| {});
+        assert_eq!(r.unwrap_err(), "cancelled");
+        let _ = std::fs::remove_file(&dest);
+    }
+
+    #[test]
+    fn download_to_file_upstream_failure() {
+        // 无服务器端口——连接失败必须 Err 非 panic
+        let dest = std::env::temp_dir().join(format!("relaydl-fail-{}", std::process::id()));
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let target = UpstreamTarget { url: "http://127.0.0.1:1/v".into(), headers: vec![], proxy: None };
+        let r = download_to_file(&target, &dest, &cancel, |_, _| {});
+        assert!(r.is_err());
+        let _ = std::fs::remove_file(&dest);
+    }
+
     #[test]
     fn bridge_register_unregister() {
         let b = Bridge::default();

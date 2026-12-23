@@ -243,3 +243,44 @@ fn settings_checkbox_toggle() {
     assert!(harness.get_all_by_label_contains("Output directory").count() > 0);
     harness.run_steps(2);
 }
+
+// ————— v1.2.2 战役：更新检查区渲染（settings_ui.rs 145-151） —————
+
+#[test]
+fn settings_update_section_states() {
+    retrovid::test_support::isolate_config();
+    // Done(Some)——新版本+下载链接渲染
+    let mut app = AppState::new();
+    app.settings.language = "en".into();
+    app.queue.jobs.clear();
+    app.show_settings = true;
+    app.update_state = retrovid::app::UpdateState::Done(Some(retrovid::updatecheck::UpdateInfo {
+        latest: "9.9.9".into(),
+        url: Some("https://example.com/dl".into()),
+        notes: None,
+        assets: vec![],
+        notes_i18n: vec![],
+    }));
+    let mut h = ui_harness(
+        |ui: &mut egui::Ui, app: &mut AppState| { ui::settings_ui::ui_content(ui, app); },
+        app,
+    );
+    h.set_size(egui::vec2(700.0, 900.0));
+    h.run_steps(3);
+    let hit = h.query_all_by_label_contains("9.9.9").count()
+        + h.query_all_by_label_contains("New version").count();
+    assert!(hit > 0, "新版本可用文案渲染");
+    // Done(None)——已最新文案
+    let mut app2 = AppState::new();
+    app2.settings.language = "en".into();
+    app2.queue.jobs.clear();
+    app2.show_settings = true;
+    app2.update_state = retrovid::app::UpdateState::Done(None);
+    let mut h2 = ui_harness(
+        |ui: &mut egui::Ui, app: &mut AppState| { ui::settings_ui::ui_content(ui, app); },
+        app2,
+    );
+    h2.set_size(egui::vec2(700.0, 900.0));
+    h2.run_steps(3);
+    assert!(h2.query_all_by_label_contains("up to date").count() > 0, "已最新文案渲染");
+}

@@ -291,9 +291,9 @@ pub struct AppState {
     detect3d_rx: Receiver<Detect3dEvent>,
     /// 已派发的检测——会话内不重跑(网络失败/未决不重试;
     /// 跨重启重试合理——网络环境可能已变)
-    detect3d_queued: std::collections::HashSet<u64>,
+    pub detect3d_queued: std::collections::HashSet<u64>,
     /// 更新检查一次性结果通道——线程回报后清空
-    update_rx: Option<Receiver<Option<crate::updatecheck::UpdateInfo>>>,
+    pub update_rx: Option<Receiver<Option<crate::updatecheck::UpdateInfo>>>,
     /// 在途检查是否为手动触发——手动=显式意图，完成时绕过一次性门闩直弹窗
     update_check_manual: bool,
     pub update_state: UpdateState,
@@ -302,9 +302,9 @@ pub struct AppState {
     /// None=无升级流程（未问询/已 dismissed）；Some 驱动弹窗内容
     pub selfupdate_stage: Option<SelfUpdateStage>,
     /// 自升级 worker 事件通道——下载进度/就绪/失败
-    selfupdate_rx: Option<Receiver<crate::selfupdate::SelfUpdateEvent>>,
+    pub selfupdate_rx: Option<Receiver<crate::selfupdate::SelfUpdateEvent>>,
     /// 下载取消旗——Cancel 按钮/关窗共用逃生门
-    selfupdate_cancel: Option<Arc<AtomicBool>>,
+    pub selfupdate_cancel: Option<Arc<AtomicBool>>,
     /// 本次启动已自动弹过——Later 后不再自动打扰（徽标仍可手动点开）
     selfupdate_autoshown: bool,
     /// 安装脚本已 spawn——UI 层下一帧关 app 走正常退出链（ffmpeg 清扫）
@@ -313,7 +313,7 @@ pub struct AppState {
     /// 加显"此副本无法升级"警示。非 windows 恒 false；harness 可直接播种
     pub update_archive_warning: bool,
     /// 自升级下载起始时刻——速率/ETA 的时间基准（v1.0.9）
-    selfupdate_started_at: Option<std::time::Instant>,
+    pub selfupdate_started_at: Option<std::time::Instant>,
     /// 文件管理器打开器可用性（2026-12-15 xdg-open 静默死根修）——
     /// 启动时一次性环境解析：macOS/Windows 恒真；linux 无 xdg-open/gio
     /// 时 false→打开文件夹按钮灰显+tooltip 说明（不再假动作）。

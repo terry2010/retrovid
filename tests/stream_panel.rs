@@ -331,3 +331,66 @@ fn bind_error_shows_instead_of_stopped_hint() {
     assert_eq!(h.query_all_by_label_contains("Server is stopped").count(), 0,
         "收起条错误态不得落入停止文案分支");
 }
+
+// ————— v1.2.2 覆盖率战役：诊断区+空态文案 —————
+
+/// dev 闸门 env 一次性注入（AGENTS.md 并行纪律——进程级 OnceLock 设一次；
+/// 影响面审计：同 binary 他例不断言 Diagnostics 缺席，additive 安全）
+fn enable_diag_env() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe { std::env::set_var("RETROVID_STREAM_DIAG", "1") });
+}
+
+#[test]
+fn diagnostics_section_renders_entries() {
+    enable_diag_env();
+    let mut app = make_state();
+    if !start_server_wait(&mut app) {
+        return;
+    }
+    // 注入 Diag 访问条目（3DS /diag 页上报通道）
+    {
+        let srv = app.lan_server.as_ref().unwrap();
+        lanserver::log_access(&srv.shared, Access {
+            ts: std::time::Instant::now(),
+            client: "3ds-test".into(),
+            device: lanserver::device::DeviceKind::N3ds,
+            kind: AccessKind::Diag("ua=Mozilla/5.0 (Nintendo 3DS) h264=yes".into()),
+        });
+    }
+    app.stream_panel = StreamPanelMode::Expanded;
+    let mut h = shell_harness(app);
+    h.run_steps(3);
+    // 打开诊断节——按钮文本含 Diagnostics
+    use egui_kittest::kittest::NodeT;
+    let diag_btns: Vec<_> = h.query_all_by_label_contains("Diagnostics").collect();
+    if let Some(btn) = diag_btns.into_iter().find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button) {
+        btn.click();
+    }
+    h.run_steps(3);
+    // 条目渲染：等宽字体 label 含注入文本片段
+    let hits = h.query_all_by_label_contains("Nintendo 3DS").count()
+        + h.query_all_by_label_contains("h264=yes").count();
+    assert!(hits > 0, "诊断条目应渲染到面板（覆盖 msgs 循环）");
+}
+
+#[test]
+fn diagnostics_empty_state_hint() {
+    enable_diag_env();
+    let mut app = make_state();
+    if !start_server_wait(&mut app) {
+        return;
+    }
+    app.stream_panel = StreamPanelMode::Expanded;
+    let mut h = shell_harness(app);
+    h.run_steps(3);
+    use egui_kittest::kittest::NodeT;
+    let diag_btns: Vec<_> = h.query_all_by_label_contains("Diagnostics").collect();
+    if let Some(btn) = diag_btns.into_iter().find(|n| n.accesskit_node().role() == egui::accesskit::Role::Button) {
+        btn.click();
+    }
+    h.run_steps(3);
+    // 空态提示文案（覆盖 msgs.is_empty 分支）
+    let hint = h.query_all_by_label_contains("/diag").count();
+    assert!(hint > 0, "空诊断态应渲染 /diag 提示");
+}

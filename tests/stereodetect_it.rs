@@ -157,3 +157,52 @@ fn live_remote_gee_detects_sbs() {
     assert_eq!(det, Some(Input3DFormat::Sbs),
         "Gee远程链必须判全幅Sbs——实际{det:?}");
 }
+
+/// v1.2.2 战役——远程 headers 装甲注入路径覆盖（worker.rs 162-166）：
+/// 生产真实形态实证——headers 仅配 http 输入（file 协议无此选项 ffmpeg 硬拒，
+/// 本机实证 "Option headers not found"）。本地 HTTP 服务喂片=远程最小复现
+#[test]
+fn detect_content_stereo_with_remote_headers() {
+    let Some(w) = conv() else { return };
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("sdit-hdr-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let v = synth_video(&dir, "hsbs.mkv",
+        "[0:v]crop=320:360:0:0,scale=160:360[l];[1:v]crop=320:360:24:0,scale=160:360[r];[l][r]hstack[v]", 1);
+    let bytes = std::fs::read(&v).unwrap();
+    // 一次请求回全片的迷你 HTTP 服务（检测多帧 seek=多请求——循环服务）
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop2 = stop.clone();
+    std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
+            let Ok((mut conn, _)) = listener.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = conn.read(&mut buf);
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+            let _ = conn.write_all(resp.as_bytes());
+            let _ = conn.write_all(&bytes);
+            let _ = conn.flush();
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/hsbs.mkv");
+    let headers = "User-Agent: Mozilla/5.0\r\nReferer: https://www.bilibili.com/\r\n";
+    let r = w.detect_content_stereo(&url, 6.0, Some(headers));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(r.is_some(), "headers 装甲下 http 视差片须检出（生产形态）: {r:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 无效 URL+headers——重连装甲路径下的失败优雅性（不得 panic/挂死）
+#[test]
+fn detect_content_stereo_bad_url_graceful() {
+    let Some(c) = conv() else { return };
+    let headers = "User-Agent: x\r\n";
+    let r = c.detect_content_stereo("http://127.0.0.1:1/never.mp4", 8.0, Some(headers));
+    assert!(r.is_none(), "无效输入不得检出（ None=优雅失败）: {r:?}");
+}

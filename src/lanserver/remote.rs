@@ -722,4 +722,291 @@ mod tests {
         assert_eq!(classify_stderr("ERROR: Sign in to confirm your age"), RemoteError::Restricted);
         assert!(matches!(classify_stderr("ERROR: network unreachable"), RemoteError::Network(_)));
     }
+
+    // ———— v1.2.2 覆盖率战役批量 ————
+
+    /// 桩 yt-dlp 脚本构造——按参数形态分流输出固定 fixture。
+    /// 覆盖进程链全路（ytdlp_cmd/run_timeout/解析）无需网络
+    #[cfg(unix)]
+    fn stub_ytdlp(dir: &std::path::Path) -> std::path::PathBuf {
+        let p = dir.join("yt-dlp-stub");
+        let script = r#"#!/bin/bash
+# 字幕抓取形态——cwd 落 subprobe 文件后退出
+for a in "$@"; do
+  if [ "$a" = "--write-subs" ]; then
+    echo "1,00:00:01,000 --> 00:00:02,000 x" > subprobe.zh-Hans.srt
+    echo "en sub" > subprobe.en.srt
+    exit 0
+  fi
+done
+# flat 形态（搜索/多P展开）——逐行 JSON
+for a in "$@"; do
+  if [ "$a" = "--flat-playlist" ]; then
+    last="${@: -1}"
+    case "$last" in
+      ytsearch*)
+        echo '{"id":"yt1","title":"Video One","duration":61.0,"channel":"chanA"}'
+        echo '{"id":"yt2","title":"","duration":0}'
+        exit 0;;
+      bilisearch*)
+        echo '{"id":"111"}'
+        echo '{"id":"222"}'
+        exit 0;;
+      *)
+        # 多P/播放列表——两条目触发 expand
+        echo '{"id":"aaa111bbb22","url":"aaa111bbb22","ie_key":"Youtube","title":"P1","duration":30.0,"channel":"up"}'
+        echo '{"id":"ccc333ddd44","url":"ccc333ddd44","ie_key":"Youtube","title":"P2","duration":40.0,"channel":"up"}'
+        exit 0;;
+    esac
+  fi
+done
+# 全量解析形态——单条大 JSON
+echo '{"id":"x","title":"t","duration":100.0,"uploader":"u","channel":"c","formats":[{"url":"u480","height":480,"vcodec":"avc1.4d","acodec":"none","fps":30.0,"abr":0.0,"tbr":800.0,"protocol":"https"},{"url":"au","height":0,"vcodec":"none","acodec":"mp4a","fps":0.0,"abr":128.0,"tbr":128.0,"protocol":"https","http_headers":{"User-Agent":"test","Accept-Encoding":"gzip","Referer":"https://x"}}]}'
+exit 0
+"#;
+        std::fs::write(&p, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[cfg(unix)]
+    fn tmpdir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("remote-test-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_via_stub_end_to_end() {
+        let d = tmpdir("resolve");
+        let ytdlp = stub_ytdlp(&d);
+        let rv = resolve(&ytdlp, "https://www.bilibili.com/video/av1", None).unwrap();
+        assert_eq!(rv.video_url, "u480");
+        assert_eq!(rv.audio_url.as_deref(), Some("au"));
+        // B站 Range 注入实证——探针矩阵纪律在链上
+        assert!(rv.headers.contains("Range: bytes=0-"), "B站必须注入 Range: {}", rv.headers);
+        // Accept-Encoding 已剔除
+        assert!(!rv.headers.contains("Accept-Encoding"), "媒体流禁 gzip: {}", rv.headers);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn search_youtube_via_stub() {
+        let d = tmpdir("searchyt");
+        let ytdlp = stub_ytdlp(&d);
+        let out = search(&ytdlp, Site::YouTube, "test", None, 5).unwrap();
+        assert!(!out.is_empty());
+        assert_eq!(out[0].vid, "yt1");
+        assert_eq!(out[0].title, "Video One");
+        assert_eq!(out[0].duration_secs, 61);
+        assert_eq!(out[0].uploader, "chanA");
+        assert!(out[0].url.contains("youtube.com/watch?v=yt1"));
+        // 空 id 条目被滤（yt2 title 空但仍入——id 非空即收）
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn search_bilibili_via_stub() {
+        let d = tmpdir("searchbi");
+        let ytdlp = stub_ytdlp(&d);
+        // bilisearch flat id + 并行富化（富化也走桩——全量解析 JSON）
+        let out = search(&ytdlp, Site::Bilibili, "test", None, 5).unwrap();
+        assert!(!out.is_empty(), "富化链路应产出条目");
+        assert_eq!(out[0].site, Site::Bilibili);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expand_multi_via_stub() {
+        let d = tmpdir("expand");
+        let ytdlp = stub_ytdlp(&d);
+        let out = expand_multi(&ytdlp, "https://www.youtube.com/playlist?list=x", None).unwrap();
+        let entries = out.expect("两条目应触发 Some");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].title, "P1");
+        assert_eq!(entries[0].duration_secs, 30);
+        assert!(entries[0].url.contains("youtube.com/watch"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fetch_subtitles_via_stub() {
+        let d = tmpdir("subs");
+        let ytdlp = stub_ytdlp(&d);
+        let cache = d.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let out = fetch_subtitles(&ytdlp, "https://www.youtube.com/watch?v=x", None, &cache, "stem1").unwrap();
+        let p = out.expect("zh-Hans 优先命中");
+        assert!(p.exists(), "字幕缓存文件应落盘");
+        assert!(p.to_string_lossy().ends_with("stem1.srt"));
+        // 工作目录已清理
+        assert!(!cache.join("fetch-stem1").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_spawn_failure_is_network_error() {
+        let rv = resolve(std::path::Path::new("/nonexistent-ytdlp"), "https://www.youtube.com/watch?v=x", None);
+        assert!(matches!(rv, Err(RemoteError::Network(_))), "spawn 失败必须 Network 类");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_failure_classifies() {
+        let d = tmpdir("failcls");
+        // 失败桩——stderr 输出错误文案+非零退出
+        let p = d.join("yt-dlp-fail");
+        std::fs::write(&p, "#!/bin/bash
+echo 'ERROR: Video unavailable' >&2
+exit 1
+").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rv = resolve(&p, "https://www.youtube.com/watch?v=x", None);
+        assert_eq!(rv.unwrap_err(), RemoteError::Unavailable);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ———— 纯函数 fixture 批 ————
+
+    #[test]
+    fn parse_resolved_m3u8_excluded() {
+        let v = serde_json::json!({
+            "id":"x","title":"t","duration":1.0,
+            "formats":[
+                {"url":"m3u8link","height":480,"vcodec":"avc1","acodec":"none","protocol":"m3u8_native","fps":30.0},
+                {"url":"httpslink","height":360,"vcodec":"avc1","acodec":"mp4a","protocol":"https","fps":30.0}
+            ]
+        });
+        let rv = parse_resolved(&v, "https://www.youtube.com/watch?v=x").unwrap();
+        assert_eq!(rv.video_url, "httpslink", "m3u8 必须整类排除——桥架构结构性约束");
+    }
+
+    #[test]
+    fn parse_resolved_empty_formats_unavailable() {
+        let v = serde_json::json!({"id":"x","title":"t","formats":[]});
+        assert_eq!(parse_resolved(&v, "https://x").unwrap_err(), RemoteError::Unavailable);
+        let v2 = serde_json::json!({"id":"x","title":"t"});
+        assert_eq!(parse_resolved(&v2, "https://x").unwrap_err(), RemoteError::Unavailable);
+    }
+
+    #[test]
+    fn parse_resolved_no_video_formats_unavailable() {
+        let v = serde_json::json!({
+            "id":"x","title":"t",
+            "formats":[{"url":"au","height":0,"vcodec":"none","acodec":"mp4a"}]
+        });
+        assert_eq!(parse_resolved(&v, "https://x").unwrap_err(), RemoteError::Unavailable);
+    }
+
+    #[test]
+    fn parse_resolved_youtube_no_range_injection() {
+        let v = serde_json::json!({
+            "id":"x","title":"t","duration":1.0,
+            "formats":[{"url":"u","height":360,"vcodec":"avc1","acodec":"mp4a","http_headers":{"User-Agent":"a"}}]
+        });
+        let rv = parse_resolved(&v, "https://www.youtube.com/watch?v=x").unwrap();
+        assert!(!rv.headers.contains("Range"), "YouTube 不需要 Range 注入");
+        assert!(rv.headers.contains("User-Agent: a"));
+    }
+
+    #[test]
+    fn parse_resolved_headers_fallback_to_audio() {
+        // 视频轨无头——回退音频轨的头
+        let v = serde_json::json!({
+            "id":"x","title":"t","duration":1.0,
+            "formats":[
+                {"url":"v","height":360,"vcodec":"avc1","acodec":"none"},
+                {"url":"a","height":0,"vcodec":"none","acodec":"mp4a","abr":99.0,"http_headers":{"Referer":"r"}}
+            ]
+        });
+        let rv = parse_resolved(&v, "https://www.bilibili.com/video/av1").unwrap();
+        assert!(rv.headers.contains("Referer: r"), "头回退链: {}", rv.headers);
+    }
+
+    #[test]
+    fn ffmpeg_headers_crlf_stripped() {
+        let v = serde_json::json!({"http_headers":{"X-Bad":"va
+Injected: evil","Good":"ok"}});
+        let h = ffmpeg_headers(&v);
+        assert!(!h.contains("Injected: evil
+"), "CRLF 注入必须剥离: {h}");
+        assert!(h.contains("Good: ok"));
+    }
+
+    #[test]
+    fn entry_from_flat_normalization() {
+        // YouTube 11 位裸 id 形态
+        let e = serde_json::json!({"id":"abc12345678","url":"abc12345678","ie_key":"Youtube","title":"t","duration":10.0,"channel":"c"});
+        let ytdlp = std::path::Path::new("/nonexistent");
+        let r = entry_from_flat(ytdlp, &e, None).unwrap();
+        assert_eq!(r.url, "https://www.youtube.com/watch?v=abc12345678");
+        assert_eq!(r.site, Site::YouTube);
+        // 完整 url 直用
+        let e2 = serde_json::json!({"id":"999","url":"https://www.bilibili.com/video/av999","title":"t2","duration":5.0});
+        let r2 = entry_from_flat(ytdlp, &e2, None).unwrap();
+        assert_eq!(r2.url, "https://www.bilibili.com/video/av999");
+        // bilibili 裸 id 回退
+        let e3 = serde_json::json!({"id":"777","url":"","title":"t3","duration":5.0});
+        let r3 = entry_from_flat(ytdlp, &e3, None).unwrap();
+        assert!(r3.url.contains("av777"));
+        // 无 id 无 url——None
+        let e4 = serde_json::json!({"id":"","url":"","title":"t"});
+        assert!(entry_from_flat(ytdlp, &e4, None).is_none());
+    }
+
+    #[test]
+    fn classify_stderr_all_buckets() {
+        assert_eq!(classify_stderr("ERROR: private video"), RemoteError::Unavailable);
+        assert_eq!(classify_stderr("premieres in 3 hours"), RemoteError::Unavailable);
+        assert_eq!(classify_stderr("Sign in to confirm your age"), RemoteError::Restricted);
+        assert_eq!(classify_stderr("not available in your country"), RemoteError::Restricted);
+        assert_eq!(classify_stderr("member only"), RemoteError::Restricted);
+        assert!(matches!(classify_stderr("some random failure"), RemoteError::Network(_)));
+        // 截断纪律——巨串只留 160
+        let long = "x".repeat(500);
+        if let RemoteError::Network(m) = classify_stderr(&long) {
+            assert!(m.chars().count() <= 160);
+        } else { panic!("应 Network") }
+    }
+
+    #[test]
+    fn remote_error_display() {
+        assert_eq!(format!("{}", RemoteError::Unavailable), "unavailable");
+        assert_eq!(format!("{}", RemoteError::Restricted), "restricted");
+        assert_eq!(format!("{}", RemoteError::Network("x".into())), "network: x");
+    }
+
+    #[test]
+    fn duration_fmt_method() {
+        let e = RemoteEntry { site: Site::YouTube, vid: "v".into(), url: "u".into(), title: "t".into(), duration_secs: 61, uploader: "".into() };
+        assert_eq!(e.duration_fmt(), "1:01");
+    }
+
+    #[test]
+    fn url_host_edge_cases() {
+        assert_eq!(url_host("https://user@youtube.com/x").as_deref(), Some("youtube.com"));
+        assert_eq!(url_host("https://youtube.com:443/x").as_deref(), Some("youtube.com"));
+        assert_eq!(url_host("https://[::1]:80/x").as_deref(), Some("::1"));
+        assert_eq!(url_host("no-scheme"), None);
+        assert_eq!(url_host("https://YOUTUBE.COM/").as_deref(), Some("youtube.com"));
+    }
+
+    #[test]
+    fn locate_ytdlp_finds_bundled_or_none() {
+        // 开发布局 bin/yt-dlp 存在与否取决于环境——只验证不 panic+返回形态
+        let r = locate_ytdlp();
+        if let Some(p) = r {
+            assert!(p.to_string_lossy().contains("yt-dlp"));
+        }
+    }
+
 }

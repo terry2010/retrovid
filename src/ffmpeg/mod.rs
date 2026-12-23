@@ -327,6 +327,29 @@ pub fn run_capture_timeout_env<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &
 mod tests {
     use super::*;
 
+    /// v1.2.2 战役——locate_custom 边界矩阵+sidecar 探测不死
+    #[test]
+    fn locate_custom_boundary_matrix() {
+        assert!(locate_custom("").is_none(), "空路径 None");
+        assert!(locate_custom("/nonexistent/never-ffmpeg").is_none(), "不存在路径 None");
+        assert!(locate_custom("/tmp").is_none(), "目录无 ffmpeg None");
+    }
+
+    #[test]
+    fn locate_sidecar_no_panic() {
+        // sidecar 目录通常不存在于 dev——None 合法；存在则结构完整
+        if let Some(b) = locate_sidecar() {
+            assert!(b.ffmpeg.exists() || b.ffmpeg.is_absolute());
+        }
+    }
+
+    #[test]
+    fn locate_bundled_finds_dev_bins() {
+        // 开发仓 bin/ 兜底链——CWD 分支覆盖（测试 cwd=仓根）
+        let b = locate_bundled().expect("开发环境 bundled 必中");
+        assert!(b.ffmpeg.exists());
+    }
+
     /// probe 超时回归锁（v1.0.1 审计根修）——沉睡的假 ffprobe 必须在
     /// 超时窗内被 kill 报错而非永久阻塞。病理输入挂死 demuxer 的模拟
     #[test]

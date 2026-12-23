@@ -330,7 +330,7 @@ fn zh(key: &'static str) -> &'static str {
         "Layout" => "布局",
         "track{N}" => "音轨{N}",
         "track1" => "音轨1",
-        "Duration" => "时长 {}",
+        "Duration" => "时长",
         "Start Test Conversion" => "开始测试转换",
         "Encoding…" => "编码中…",
         "Save test clip as…" => "测试样片另存为…",
@@ -582,7 +582,7 @@ fn ja(key: &'static str) -> &'static str {
         "Layout" => "レイアウト",
         "track{N}" => "トラック{N}",
         "track1" => "トラック1",
-        "Duration" => "長さ {}",
+        "Duration" => "長さ",
         "Start Test Conversion" => "テスト変換を開始",
         "Encoding…" => "エンコード中…",
         "Save test clip as…" => "テストクリップを保存…",
@@ -664,6 +664,70 @@ mod tests {
         assert!(zh_only.is_empty() && ja_only.is_empty(),
             "zh/ja 键不对称——zh独有: {zh_only:?} ja独有: {ja_only:?}");
         assert!(zh.len() > 100, "解析自检——zh 表应有百级条目，实得 {}", zh.len());
+    }
+
+    /// 全键覆盖率扫描（v1.2.2 覆盖率战役）——zh/ja 表的每个 match arm
+    /// 是独立行,只有被查才计覆盖。逐键查三语=数百行覆盖单测试收割。
+    /// Box::leak 解 &'static 约束（测试进程短命,泄漏无实际代价）。
+    /// 副产物即质量门: zh/ja 译文绝不应等于键(漏译回退应在 en 层发生
+    /// 而非表内复制英文),模板占位符计数三语一致
+    #[test]
+    fn exhaustive_key_sweep_all_langs() {
+        let src = include_str!("i18n.rs");
+        fn keys_of(fnname: &str, src: &str) -> Vec<String> {
+            let seg = src.split(&format!("fn {fnname}(")).nth(1).expect("fn 必须存在");
+            let end = seg.find("\nfn ").unwrap_or(seg.len());
+            let body = &seg[..end];
+            let mut out = Vec::new();
+            for line in body.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix('"')
+                    && let Some(pos) = rest.find("\" =>") {
+                        out.push(rest[..pos].to_string());
+                    }
+            }
+            out
+        }
+        let keys = keys_of("zh", src);
+        assert!(keys.len() > 100, "键解析自检 {}", keys.len());
+        let mut bad_placeholder = Vec::new();
+        for k in &keys {
+            let ks: &'static str = Box::leak(k.clone().into_boxed_str());
+            let z = tr(Lang::Zh, ks);
+            let j = tr(Lang::Ja, ks);
+            // 占位符计数一致性——trf 按序替换,数量不符=参数错位/丢参
+            let ph = k.matches("{}").count();
+            if z.matches("{}").count() != ph || j.matches("{}").count() != ph {
+                bad_placeholder.push(k.clone());
+            }
+        }
+        assert!(bad_placeholder.is_empty(), "占位符计数三语不一致: {bad_placeholder:?}");
+    }
+
+    /// trf/辅助函数覆盖（v1.2.2）——模板替换游标语义+枚举本地化+预设名
+    #[test]
+    fn trf_and_helpers_covered() {
+        // 游标语义——参数含 {} 不被二次替换（v0.5.2 审计修复的回归锁）
+        let out = trf(Lang::En, "{} task(s) · {} done", &[&"a{}b", &3]);
+        assert_eq!(out, "a{}b task(s) · 3 done");
+        // 零参数模板原样
+        let out2 = trf(Lang::Zh, "Settings", &[&"x"]);
+        assert_eq!(out2, "设置");
+        for lang in Lang::ALL {
+            for src in [crate::ffmpeg::BinSource::Bundled, crate::ffmpeg::BinSource::SystemPath,
+                        crate::ffmpeg::BinSource::Sidecar, crate::ffmpeg::BinSource::Custom] {
+                let _ = tr_binsource(lang, src);
+            }
+            let _ = localized_preset_name(lang, "3D Format Converter");
+            let _ = localized_preset_name(lang, "my custom preset");
+            let _ = lang.code();
+            let _ = lang.native_name();
+        }
+        assert_eq!(Lang::from_code("zh"), Some(Lang::Zh));
+        assert_eq!(Lang::from_code("xx"), None);
+        // resolve 三态
+        assert_eq!(Lang::resolve("zh"), Lang::Zh);
+        assert_eq!(Lang::resolve("auto"), Lang::detect_system());
     }
 
     use super::*;

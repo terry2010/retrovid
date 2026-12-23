@@ -148,6 +148,45 @@ fn detect_windows_proxy() -> Option<String> {
 mod tests {
     use super::*;
 
+    /// v1.2.2 战役——裁决矩阵全覆盖
+    #[test]
+    fn for_site_bilibili_hardwired_direct() {
+        // 恒直连纪律——任何设置下 B站都是空串哨兵(显式直连)
+        for setting in ["direct", "auto", "http://127.0.0.1:7890", ""] {
+            assert_eq!(for_site(crate::lanserver::remote::Site::Bilibili, setting), Some(String::new()));
+        }
+    }
+
+    #[test]
+    fn for_youtube_explicit_paths() {
+        assert_eq!(for_youtube("direct"), Some(String::new()), "显式直连哨兵");
+        assert_eq!(for_youtube("http://127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"), "显式代理原样");
+        assert_eq!(for_youtube("socks5://x:1").as_deref(), Some("socks5://x:1"));
+        // auto/空——走系统+env 探测,结果环境相关只验不 panic
+        let _ = for_youtube("auto");
+        let _ = for_youtube("");
+    }
+
+    #[test]
+    fn parse_scutil_forms() {
+        let on = "HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\n";
+        assert_eq!(parse_scutil(on).as_deref(), Some("http://127.0.0.1:7890"));
+        let off = "HTTPEnable : 0\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\n";
+        assert_eq!(parse_scutil(off), None, "禁用态 None");
+        assert_eq!(parse_scutil("garbage"), None);
+        // 缺端口回落默认 8080（解析器实证语义）；缺 host 不拼畸形
+        assert_eq!(parse_scutil("HTTPEnable : 1\nHTTPProxy : x\n").as_deref(), Some("http://x:8080"));
+        assert_eq!(parse_scutil("HTTPEnable : 1\nHTTPPort : 7890\n"), None);
+        // SOCKS 通道——clash 系只开 SOCKS 的形态
+        let socks = "SOCKSEnable : 1\nSOCKSProxy : 127.0.0.1\nSOCKSPort : 1080\n";
+        assert_eq!(parse_scutil(socks).as_deref(), Some("socks5://127.0.0.1:1080"));
+    }
+
+    #[test]
+    fn detect_system_proxy_no_panic() {
+        let _ = detect_system_proxy(); // 平台分叉只验不死
+    }
+
     #[test]
     fn bilibili_always_direct() {
         // 空串哨兵=显式直连——env 代理机器上 B站流量不被劫持（三态语义）

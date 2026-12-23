@@ -879,7 +879,7 @@ impl TestDialogState {
 
     fn show_range_controls(&mut self, ui: &mut egui::Ui, state: &AppState) {
         ui.horizontal(|ui| {
-            dim_text(ui, t!(state.lang(), "Duration").replace(" {}", "")+":");
+            dim_text(ui, t!(state.lang(), "Duration").to_string()+":");
             // v0.6 方向5：分段控件——选中态明确（accent 描边+亮底），不再是几乎不可见的文字高亮
             ui.spacing_mut().item_spacing.x = 0.0;
             let presets: [(f64, &str); 4] = [(3.0, "3s"), (5.0, "5s"), (10.0, "10s"), (30.0, "30s")];

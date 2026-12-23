@@ -194,6 +194,22 @@ mod tests {
     }
 
     #[test]
+    fn install_id_lazy_uuid_v4_form() {
+        // v1.2.2 战役——惰性生成+uuid v4 形态+幂等三断言
+        let mut s = Settings::default();
+        assert!(s.install_id.is_none());
+        let id = s.ensure_install_id();
+        assert_eq!(id.len(), 36, "uuid 标准长: {id}");
+        assert_eq!(id.chars().filter(|c| *c == '-').count(), 4, "四段分隔");
+        assert_eq!(id.as_bytes()[14], b'4', "v4 版本位");
+        assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'), "variant 位: {}", &id[19..20]);
+        // 幂等——再生成不变
+        let id2 = s.ensure_install_id();
+        assert_eq!(id, id2, "幂等固定");
+        assert_eq!(s.install_id.as_deref(), Some(id.as_str()));
+    }
+
+    #[test]
     fn roundtrip_preserves_values() {
         let dir = tmpdir("rt");
         let p = dir.join("s.toml");

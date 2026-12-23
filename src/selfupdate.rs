@@ -2350,6 +2350,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn health_marker_pair_full_lifecycle() {
+        // report_health_marker_pair 全相覆盖（v1.2.2 战役）——ready 写入→
+        // 稳定窗口内保活 true→窗口后 stable 落盘→token 匹配即 false 终态
+        let root = uniq_dir_xplat("health-pair");
+        let ready = root.join("h-ready");
+        let stable = root.join("h-stable");
+        // 首调：ready 落盘+稳定窗口内=true（续帧请求）
+        assert!(report_health_marker_pair(&ready, &stable, "tok-pair"));
+        assert_eq!(std::fs::read_to_string(&ready).unwrap(), "tok-pair");
+        assert!(!stable.exists(), "窗口内 stable 不得提前落盘");
+        // 稳定窗口（2s）后：stable 落盘仍 true（本帧写入动作）
+        std::thread::sleep(std::time::Duration::from_millis(2200));
+        assert!(report_health_marker_pair(&ready, &stable, "tok-pair"));
+        assert_eq!(std::fs::read_to_string(&stable).unwrap(), "tok-pair");
+        // 再调：stable 已匹配 token=false 终态（停止保活重绘）
+        assert!(!report_health_marker_pair(&ready, &stable, "tok-pair"));
+        // 写失败相：不存在父级的深层路径+不可创建场景覆盖 warn 分支
+        let bad = Path::new("/proc/1/never-writable-rv").join("x");
+        assert!(report_health_marker_pair(&bad, &stable, "tok-pair"), "写失败仍 true 保活");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn update_health_token_arg_parser_accepts_single_valid_token() {
         let args = |items: &[&str]| items.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();

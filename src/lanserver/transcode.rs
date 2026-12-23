@@ -3148,6 +3148,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn purge_cache_for_removes_all_layouts() {
+        // purge_cache_for 全排列清扫（v1.2.2 战役）——两 remux×全 layout×out_mono 双态
+        let uniq = std::env::temp_dir().join(format!("rv-purge-{}", std::process::id()));
+        std::fs::write(&uniq, b"x").unwrap();
+        // 造三处假缓存目录（不同 dev/layout 排列抽样）
+        let mut made = Vec::new();
+        for dev in [DeviceKind::N3ds, DeviceKind::Vita] {
+            let d = cache_dir(&uniq, dev, crate::input3d::Input3DFormat::Flat2D, false, false);
+            std::fs::create_dir_all(&d).unwrap();
+            made.push(d);
+        }
+        assert!(made.iter().all(|d| d.exists()), "假缓存落位");
+        purge_cache_for(&uniq);
+        for d in &made {
+            assert!(!d.exists(), "purge 后必须清空: {}", d.display());
+        }
+        let _ = std::fs::remove_file(&uniq);
+    }
+
     /// seek_restart 闭环实证（v0.9.9 核心机制）——60s 资产起转后即跳 40s：
     /// holes 记账、代际递增、ffmpeg 从跳转点产出 seg00010+。
     /// 长资产合成数秒成本换机制正确性的端到端铁证

@@ -549,6 +549,45 @@ mod tests {
         assert!(html.contains("src=\"/f/1'?q='&lt;/script&gt;\""), "video src 属性仍走 esc: {html}");
     }
 
+    /// online 页面族覆盖（v1.2.2 战役）——纯字符串生成器全参数形态扫荡
+    #[test]
+    fn online_pages_all_shapes() {
+        fn row() -> OnlineRow {
+            OnlineRow {
+                id: 7,
+                title: "标题<x>".into(),
+                duration: "10:00".into(),
+                uploader: "up主".into(),
+            }
+        }
+        // site 页四态: terms/pinned 有无组合
+        for (terms, pinned) in [
+            (vec!["喵喵".to_string()], vec![row()]),
+            (vec![], vec![]),
+            (vec!["a".to_string()], vec![]),
+            (vec![], vec![row()]),
+        ] {
+            let h = online_site(Site::Bilibili, DeviceKind::N3ds, true, &terms, &pinned);
+            assert!(h.contains("</html>"), "完整 html: terms={} pinned={}", terms.len(), pinned.len());
+        }
+        let h = online_site(Site::YouTube, DeviceKind::N3ds, true, &["q".to_string()], &[row()]);
+        assert!(h.contains("/online/youtube/search"), "站点 key 入链");
+        assert!(h.contains("quick:"), "快捷词区呈现");
+        // results 页三态: 普通搜索/related/错误
+        let r1 = online_results(Site::Bilibili, DeviceKind::N3ds, "query<x>", &[row()], None);
+        assert!(r1.contains("query&lt;x&gt;"), "搜索词转义回显");
+        let r2 = online_results(Site::Bilibili, DeviceKind::N3ds, "related", &[], None);
+        assert!(r2.contains("related videos"));
+        assert!(r2.contains("no results"));
+        let r3 = online_results(Site::YouTube, DeviceKind::N3ds, "q", &[], Some("boom<x>".into()));
+        assert!(r3.contains("boom&lt;x&gt;"), "错误转义呈现");
+        assert!(!r3.contains("no results"), "有错误不显示空态");
+        // rows_html 链接模板——enqueue 形态
+        assert!(r1.contains("/online/enqueue/"), "结果页入队链");
+        // esc 防腐——row 标题进 html 必须实体化
+        assert!(r1.contains("标题&lt;x&gt;"), "标题转义: {r1}");
+    }
+
     #[test]
     fn urlenc_chinese() {
         assert_eq!(urlenc("abc-def_1.2~x"), "abc-def_1.2~x");

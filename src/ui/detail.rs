@@ -112,7 +112,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                     // 平台原生字幕轨（YouTube/B站 CC）见 show_subtitle_section 内分支。
                     // 音轨选择无链——下载轨是 yt-dlp 格式选择的单轨产物，无多轨可择
                     let is_remote = job.remote.is_some();
-                    show_input_section(ui, id, &job, probe.as_ref(), lang);
+                    show_input_section(ui, id, &job, probe.as_ref(), lang, state.file_opener_available);
                     ui.add_space(metrics::SPACE_SM);
                     show_output_section(ui, state, id, &job, probe.as_ref(), lang);
                     if !is_remote {
@@ -233,7 +233,7 @@ fn show_hero_summary(ui: &mut egui::Ui, state: &AppState, id: u64, job: &crate::
         });
 }
 
-fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe: Option<&crate::ffmpeg::probe::ProbeResult>, lang: crate::i18n::Lang) {
+fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe: Option<&crate::ffmpeg::probe::ProbeResult>, lang: crate::i18n::Lang, opener_ok: bool) {
     let is_open = expanded(ui, id, "input");
     let mut toggled = false;
     ui.horizontal(|ui| {
@@ -249,6 +249,29 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add(egui::Label::new(egui::RichText::new(if is_open { icons::COLLAPSE } else { icons::EXPAND }).size(metrics::FONT_SMALL).color(colors::text_faint())).sense(egui::Sense::click())).clicked() {
                 toggled = true;
+            }
+            // 来源动作钮（v1.2 用户裁决）——输入区是来源的自然上下文位：
+            // 远程条目=复制页面链接（书签语义 url 即身份），本地条目=
+            // 打开视频所在文件夹。与底部输出目录"Open Folder"语义分离
+            if let Some(r) = &job.remote {
+                let b = ui.add(egui::Label::new(egui::RichText::new(icons::COPY).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(t!(lang, "Copy Link"));
+                if b.clicked() {
+                    ui.ctx().copy_text(r.url.clone());
+                }
+            } else {
+                let parent = job.input.parent().map(|p| p.to_path_buf());
+                let ok = opener_ok && parent.is_some();
+                let b = ui.add_enabled(ok, egui::Label::new(egui::RichText::new(icons::FOLDER_OPEN).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(t!(lang, "Open Containing Folder"));
+                if b.clicked()
+                    && let Some(dir) = parent
+                    && let Err(e) = crate::procx::open_in_file_manager(&dir)
+                {
+                    tracing::warn!("打开所在文件夹失败: {e}");
+                }
             }
         });
     });

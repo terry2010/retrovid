@@ -292,6 +292,8 @@ fn zh(key: &'static str) -> &'static str {
         "Full Conversion" => "完整转换",
         "Test 10s" => "试转10s",
         "Open Folder" => "打开输出目录",
+        "Copy Link" => "复制链接",
+        "Open Containing Folder" => "打开所在文件夹",
         "Remove" => "从队列移除",
         "Converting…" => "转换中…",
         // —— 设置 ——
@@ -542,6 +544,8 @@ fn ja(key: &'static str) -> &'static str {
         "Full Conversion" => "完全変換",
         "Test 10s" => "10秒テスト",
         "Open Folder" => "フォルダを開く",
+        "Copy Link" => "リンクをコピー",
+        "Open Containing Folder" => "ファイルの場所を開く",
         "Remove" => "削除",
         "Converting…" => "変換中…",
         // —— 设置 ——

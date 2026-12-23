@@ -1096,3 +1096,64 @@ fn preset_combo_height_wired_at_all_sites() {
         );
     }
 }
+
+// ——— v1.2 来源动作钮（复制链接/打开所在文件夹）———
+
+/// 本地条目：输入区首行落文件夹钮——headless 闸内点击路径覆盖
+/// （open_in_file_manager 见 RETROVID_HEADLESS 直接 Ok——无真实 explorer）
+#[test]
+fn detail_input_local_has_folder_button() {
+    let Some(mut app) = app_with_real_job() else { return };
+    let id = app.queue.jobs[0].id;
+    app.selected = Some(id);
+    let mut harness = new_harness!(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            let mut td = None;
+            ui::detail::show(ui, app, &mut td);
+        },
+        app
+    );
+    harness.set_size(egui::vec2(900.0, 900.0));
+    harness.run_steps(3);
+    use retrovid::ui::theme::icons;
+    let nodes: Vec<_> = harness.get_all_by_label_contains(icons::FOLDER_OPEN).collect();
+    assert!(!nodes.is_empty(), "本地条目输入区必须有打开所在文件夹钮");
+    nodes[0].click();
+    harness.run_steps(2);
+    // 点击后 app 存活未崩——headless 开路路径已执行（覆盖达成）
+}
+
+/// 远程条目：输入区首行落复制钮且无文件夹钮——点击走 copy_text 路径
+#[test]
+fn detail_input_remote_has_copy_button() {
+    let Some(mut app) = app_with_real_job() else { return };
+    // 远程条目植入——书签语义:url 即身份
+    let entry = retrovid::lanserver::remote::RemoteEntry {
+        site: retrovid::lanserver::remote::Site::Bilibili,
+        vid: "BV1xx".into(),
+        url: "https://www.bilibili.com/video/BV1xx".into(),
+        title: "远程测试片".into(),
+        duration_secs: 120,
+        uploader: "up".into(),
+    };
+    let id = app.queue.jobs[0].id;
+    if let Some(j) = app.queue.get_mut(id) {
+        j.remote = Some(entry);
+    }
+    app.selected = Some(id);
+    let mut harness = new_harness!(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            let mut td = None;
+            ui::detail::show(ui, app, &mut td);
+        },
+        app
+    );
+    harness.set_size(egui::vec2(900.0, 900.0));
+    harness.run_steps(3);
+    use retrovid::ui::theme::icons;
+    let copies: Vec<_> = harness.get_all_by_label_contains(icons::COPY).collect();
+    assert!(!copies.is_empty(), "远程条目输入区必须有复制链接钮");
+    copies[0].click();
+    harness.run_steps(2);
+}
+

@@ -191,6 +191,12 @@ open target/release/RetroVid.app # 实机验证打包品
 - [ ] 覆盖率：**已机械化**（2026-12-15 审计修复）——`scripts/check_coverage.py` 在 ci.yml 执行：总体行覆盖 ≥85%+关键模块白名单 ≥88%（阈值依据/实测基线见 docs/AUDIT_LEDGER.md §5.1b）。此前 CI 步骤名为"≥90% 门禁"实则只 echo 无 enforcement 且 90% 从未成立
 - [ ] `open` 实机启动 + `--version` 报告捆绑 ffmpeg
 
+## 在途请求重建存活纪律（v1.2 发版关门实证）
+
+- **换代间隙是真实存在的并发窗口**——失配重建 victim remove→kill→spawn→insert 非同锁原子,期间 map 无会话。任何 `state_of/dir_of` 缺席解包成死亡/404 的代码=在途请求瞬杀。等待循环内 None=瞬态必须续等,真消亡由 90s deadline 兜底
+- **并发 bug「本地绿 CI 红」=概率密度差异非 flaky**——快机毫秒级间隙常被轮询跳过,慢机必中。判别实验须拉长间隙或锁序论证,概率复现不可定罪也不可豁免
+- **测试输入构造注意 remux 偷渡**——h264 小尺寸输入满足 remux_ok 时 ensure 走 copy 秒完,依赖转码时耗的测试时序假设全部失效（空转假通过实证）。需转码路径的测试用 mpeg4 等 remux 门外编码
+
 ## LAN 串流缓存架构事实（v0.9.2 起）
 
 - **HLS 转码产物持久缓存在 `~/Library/Caches/retrovid-hls/`**——key=输入路径 canonical+size+mtime+设备+**Input3DFormat 判别式**+remux 的 hash（v1.0.2 起布局到变体级——Ou/OuReversed/OuHalf 重排结果不同，不能只哈希 SEI 值）。**改任何影响输出的参数必须 bump cache_key 里的版本号字符串**（当前 "v9"——v1.2 out_mono 进 key），否则旧缓存错配。

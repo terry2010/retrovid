@@ -755,8 +755,25 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
         let mut restarted = false;
         super::transcode::slog(&format!("seg wait: item={id} {} seq={req_seq}", d.key()));
         loop {
-            let (done, failed) = shared.transcoder.state_of(id, d).unwrap_or((true, true));
-            if done || failed {
+            // 存在性优先于死亡判决（v1.2 发版关门审计第三层竞态）——
+            // 末片产出与 done 标记近乎同时,抢占调度下迭代顶部先见 done
+            // 会 404 错杀已存在分片（片尾请求真实用户必踩）。
+            // 文件即真相: 存在即服务,无论生产者什么状态
+            if let Some(d2) = shared.transcoder.dir_of(id, d) {
+                path = d2.join(&seg);
+            }
+            if path.exists() {
+                super::transcode::slog(&format!("seg served-after-wait: item={id} seq={req_seq} waited {:?}", waited0.elapsed()));
+                break;
+            }
+            // 缺席≠死亡（v1.2 发版关门实证——CI 慢机抓获）——失配重建的
+            // victim remove→drop_session 杀进程→spawn→insert 链条非同锁原子,
+            // 间隙内 map 无会话,旧版 unwrap_or((true,true)) 把瞬态解包成
+            // 死亡=在途请求重建存活链的第二层洞（路径层同病已于前轮根修）。
+            // None=换代间隙瞬态,等 insert 落地后 state_of 自愈;
+            // 真消亡（条目删除/服务器停）由 90s deadline 同口径兜底
+            if let Some((done, failed)) = shared.transcoder.state_of(id, d)
+                && (done || failed) {
                 super::transcode::slog(&format!("seg 404: item={id} seq={req_seq} producer done/failed"));
                 return (StatusCode::NOT_FOUND, "segment never produced").into_response();
             }
@@ -783,15 +800,6 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-            // 每圈重解析会话目录——重建换代后新世代产物在新目录,
-            // 同 seq 语义即新格式内容（正是请求者要的）
-            if let Some(d2) = shared.transcoder.dir_of(id, d) {
-                path = d2.join(&seg);
-            }
-            if path.exists() {
-                super::transcode::slog(&format!("seg served-after-wait: item={id} seq={req_seq} waited {:?}", waited0.elapsed()));
-                break;
-            }
         }
     }
     serve_hls_file(&path, false).await

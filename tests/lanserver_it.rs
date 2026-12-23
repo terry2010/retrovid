@@ -1213,11 +1213,15 @@ fn inflight_segment_request_survives_rebuild() {
     let dir0 = std::env::temp_dir().join(format!("inflight-{}", std::process::id()));
     std::fs::create_dir_all(&dir0).unwrap();
     let input = dir0.join("v.mkv");
+    // mpeg4 输入强制世代A走转码（发版关门实证）——h264 640x360 满足
+    // remux_ok 时世代A是 copy 秒完,在途请求可能在分片已存在后到达=
+    // 等待循环从未进入的空转假通过（本地 1.91s 通过的真相）。
+    // mpeg4 被 remux_ok 的 h264 门槛拒绝,世代A时耗可控=竞态消除
     if !input.exists() {
         let st = std::process::Command::new(&ff).args([
-            "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=24",
-            "-f", "lavfi", "-i", "sine=frequency=440:duration=24",
-            "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "28", "-c:a", "aac",
+            "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=32",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=32",
+            "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac",
             &input.to_string_lossy(),
         ]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
         if st.map(|s| !s.success()).unwrap_or(true) { return; }
@@ -1237,9 +1241,13 @@ fn inflight_segment_request_survives_rebuild() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     // 翻转触发重建——直接ensure异布局(等效playlist投影驱动)
     let tm = &srv.shared.transcoder;
-    let _ = tm.ensure(1, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, I3::Sbs, Some(24.0), false, 0.0, false);
+    // 32s 片长使 seg5 非末片（8 片 0-7）——世代B产 seg5 后仍有后续,
+    // done 标记与所求分片产出解耦,测试不依赖末片并发竞态时序
+    let _ = tm.ensure(1, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, I3::Sbs, Some(32.0), false, 0.0, false);
     // 裁决: 修复后25s内200(新世代seq5产出即serve);未修则90s超时或done态404
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    // 45s 宽限——CI 共享 runner(3-4核+并行测试)世代B转码时耗不可控,
+    // 但有限;判别力不受损:未修代码在世代完成后 done/间隙瞬杀都是秒级快败
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
     let mut status = None;
     while std::time::Instant::now() < deadline {
         if let Ok(s) = rx.try_recv() { status = Some(s); break; }

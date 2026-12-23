@@ -1,4 +1,4 @@
-# RetroVid — 面向 Nintendo 3DS、PSP 与 PS Vita 的视频串流与转换工具
+# RetroVid — 在 Nintendo 3DS、PSP 与 PS Vita 上看 YouTube、B站与本地视频
 
 [English](README.md) · **简体中文** · [日本語](README.ja.md)
 
@@ -6,14 +6,24 @@
 [![许可证: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](LICENSE)
 [![平台](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#下载)
 
-**RetroVid 是在复古掌机上看电影和视频最简单的方式。** 它有两种用法：
+**RetroVid 是在复古掌机上看电影和视频最简单的方式。** 它有三种用法：
 
-1. **WiFi 串流（局域网播放）**——在电脑上选中视频，用掌机浏览器打开 RetroVid 显示的局域网地址（或扫它的二维码），视频即刻播放。实时转码数秒内开始，拖动进度近乎即时，**在 New Nintendo 3DS/2DS 和 PS Vita 上无需任何破解、homebrew 或改装**。
-2. **转换为文件**——一键把普通视频转成掌机可用的格式：Nintendo 3DS 的 3D 左右格式 MKV、PSP 的 MP4、PS Vita 的 MKV。拷贝到 SD 卡即可离线播放。
+1. **粘贴链接即刻看（在线串流）**——把 YouTube 或 Bilibili 链接粘进 RetroVid，实时转码直送掌机浏览器。**不下载、不等待、不占磁盘**——只有你看的那几分钟流经电脑。这是目前 Nintendo 3DS 上看 YouTube 唯一可行的方式。
+2. **WiFi 串流（局域网播放）**——在电脑上选中视频，用掌机浏览器打开 RetroVid 显示的局域网地址（或扫它的二维码），视频即刻播放。实时转码数秒内开始，拖动进度近乎即时，**在 New Nintendo 3DS/2DS 和 PS Vita 上无需任何破解、homebrew 或改装**。
+3. **转换为文件**——一键把普通视频转成掌机可用的格式：Nintendo 3DS 的 3D 左右格式 MKV、PSP 的 MP4、PS Vita 的 MKV。拷贝到 SD 卡即可离线播放。
 
 RetroVid 自带 ffmpeg——无需安装任何其他软件。支持 macOS、Windows、Linux，使用 Rust + egui 编写。
 
 ![RetroVid 主窗口（中文）](.github/screenshots/main-zh.png)
+
+## 在线视频串流（YouTube 与 B站）
+
+- **在 Nintendo 3DS 上看 YouTube**——粘贴视频链接，3DS 扫码，点播放。YouTube 多年前就停止支持 3DS；RetroVid 通过实时中转转码把它带了回来
+- **在 3DS、PS Vita、PSP 上看 B站**——同样的粘贴即看流程，B站的防盗链请求头自动处理
+- **什么都不下载**——RetroVid 只中转一个移动的观看窗口（你看多少转多少），逐设备实时转码。几 GB 的完整文件永远不碰你的磁盘
+- **队列一体**——链接和本地文件在同一个队列里：随时复制视频链接、选字幕、定输出格式
+- **在线视频 3D 格式也自动检测**——链接片源的立体格式同样自动识别（见下）
+- **隐私设计**——无账号、无追踪、不留档；中转数据看完即蒸发
 
 ## 局域网串流功能
 
@@ -25,6 +35,9 @@ RetroVid 自带 ffmpeg——无需安装任何其他软件。支持 macOS、Wind
 - **观看门控转码**：只有你在看的时候编码器才运行——零后台 CPU、零浪费磁盘（挂起恢复不丢任何进度）
 - **浏览器内字幕轨**：外挂字幕（.srt/.ass，GBK/BIG5/UTF-8 自动转码）变成浏览器原生可选字幕轨，并带从文件名解析的真实标签（`Movie.chs.srt` → 简体中文，`Movie.eng.srt` → English）
 - **PS Vita 浏览器串流**（无需破解），**PSP 串流**经 Tilefinch 浏览器
+- **3D 格式自动检测**：左右/上下、全幅/半幅——内容级逐帧分析识别未标注片源与链接的立体布局，告别手动猜测。你明确指定时手工选择永远优先
+- **Mono2D 输出**：3D 片也能当平面视频看——在无 3D 屏的机器（PS Vita / PSP）上自动提取单眼并还原正确宽高比
+- **位置保留重建**：播放中改输入/输出 3D 格式——串流从当前位置附近重建，不再从头再看
 - **二维码配对**：掌机相机扫码即开——不用在游戏机上输网址
 - **按设备定制的编码档**：PSP 固件解码器用 H.264 Baseline（≤3 参考帧、无 B 帧金字塔），3DS 浏览器媒体栈用 Level 3.2 AAC-LC HLS
 
@@ -73,6 +86,18 @@ cargo llvm-cov                # 覆盖率（门禁：≥90%）
 ```
 
 ## 常见问题
+
+### 能在 Nintendo 3DS 上看 YouTube 吗？
+
+能——用 RetroVid。把 YouTube 视频链接粘到电脑上的 RetroVid 里，然后在 New 3DS/2DS 浏览器打开显示的局域网地址（或扫码）点播放。RetroVid 实时中转转码，无需下载任何东西、无需破解。YouTube 官方多年前已停止支持 3DS 浏览器——中转方案是目前在 3DS 上看 YouTube 的实用路径。
+
+### 能在 3DS、PS Vita 或 PSP 上看 B站吗？
+
+能——把 Bilibili 视频链接粘进 RetroVid，和 YouTube 链接一样在掌机浏览器播放。B站的防盗链要求（浏览器请求头、Referer 校验）由 RetroVid 中转层自动处理。
+
+### RetroVid 能自动检测 3D 视频格式吗？
+
+能。RetroVid 逐帧分析视频内容识别立体布局——左右（SBS）还是上下（OU）、全幅还是半幅——本地文件和在线链接都支持。检测只在你没手动选择时补位；手工指定永远优先。
 
 ### 怎样在 Nintendo 3DS 上看视频？
 

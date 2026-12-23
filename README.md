@@ -1,4 +1,4 @@
-# RetroVid — Stream or Convert Videos for Nintendo 3DS, PSP & PS Vita
+# RetroVid — Watch YouTube, Bilibili & Local Videos on Nintendo 3DS, PSP & PS Vita
 
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
@@ -6,14 +6,24 @@
 [![License: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#download)
 
-**RetroVid is the easiest way to watch movies and videos on retro handheld game consoles.** It works in two ways:
+**RetroVid is the easiest way to watch movies and videos on retro handheld game consoles.** It works in three ways:
 
-1. **Stream over WiFi (LAN streaming)** — pick a video on your computer, point your console's browser at the local address RetroVid shows you (or scan its QR code), and the video plays. Live transcoding starts in seconds, seeking is near-instant, and **no homebrew, hacking, or modding is required on a New Nintendo 3DS/2DS or PS Vita**.
-2. **Convert to files** — turn ordinary videos into console-ready formats in one click: 3D side-by-side MKV for the Nintendo 3DS, MP4 for PSP, MKV for PS Vita. Copy to the SD card and play offline.
+1. **Paste a link, watch instantly (online streaming)** — paste a YouTube or Bilibili URL into RetroVid and it streams straight to your console's browser, transcoded live. **No downloading, no waiting, no disk usage** — only the minutes you actually watch ever flow through your computer. This is currently the only practical way to watch YouTube on a Nintendo 3DS.
+2. **Stream over WiFi (LAN streaming)** — pick a video on your computer, point your console's browser at the local address RetroVid shows you (or scan its QR code), and the video plays. Live transcoding starts in seconds, seeking is near-instant, and **no homebrew, hacking, or modding is required on a New Nintendo 3DS/2DS or PS Vita**.
+3. **Convert to files** — turn ordinary videos into console-ready formats in one click: 3D side-by-side MKV for the Nintendo 3DS, MP4 for PSP, MKV for PS Vita. Copy to the SD card and play offline.
 
 RetroVid bundles its own ffmpeg — nothing else needs to be installed. It runs on macOS, Windows, and Linux, and is written in Rust with the egui GUI toolkit.
 
 ![RetroVid main window (English)](.github/screenshots/main-en.png)
+
+## Online Video Streaming (YouTube & Bilibili)
+
+- **Watch YouTube on a Nintendo 3DS** — paste the video URL, scan the QR code with your 3DS, press play. YouTube dropped 3DS support years ago; RetroVid brings it back through live relay transcoding
+- **Watch Bilibili on 3DS, PS Vita & PSP** — same paste-and-play flow, with Bilibili's anti-hotlinking headers handled automatically
+- **Nothing is downloaded** — RetroVid relays a small moving window of the stream (only what you watch), transcoded live per device. No multi-gigabyte files ever touch your disk
+- **Queue integration** — paste links into the same queue as local files: copy the video link back out anytime, pick subtitles, choose output formats
+- **Automatic 3D detection for online videos** — stereo format of linked videos is detected automatically too (see below)
+- **Privacy by design** — no account, no tracking, nothing is archived; relayed data evaporates after watching
 
 ## LAN Streaming Features
 
@@ -25,6 +35,9 @@ RetroVid bundles its own ffmpeg — nothing else needs to be installed. It runs 
 - **Watch-gated transcoding**: the encoder runs only while you watch — zero background CPU, zero wasted disk (pause-resume preserves all progress)
 - **Subtitle tracks in the browser**: external subtitles (.srt/.ass, GBK/BIG5/UTF-8 auto-transcoded) become selectable native browser subtitle tracks, with real labels parsed from filenames (`Movie.chs.srt` → 简体中文, `Movie.eng.srt` → English)
 - **PS Vita browser streaming** (no homebrew) and **PSP streaming** via the Tilefinch browser
+- **Automatic 3D format detection**: side-by-side vs over-under, full-frame vs half-width — content-level analysis identifies the stereo layout of unlabeled files and links, no manual guessing. Manual selection always wins when you know better
+- **Mono2D output**: watch 3D sources as flat video — automatically extracts one eye with correct aspect ratio on consoles without 3D screens (PS Vita / PSP)
+- **Position-preserving rebuild**: change input or output 3D format mid-playback — streaming rebuilds near your current position instead of restarting from zero
 - **QR code pairing**: scan with the console's camera — no typing URLs on a gamepad
 - **Per-device encoding profiles**: H.264 Baseline (≤3 refs, no B-frame pyramid) for PSP firmware decoders, Level 3.2 AAC-LC HLS for the 3DS browser media stack
 
@@ -73,6 +86,18 @@ cargo llvm-cov                # coverage (gate: ≥90%)
 ```
 
 ## FAQ
+
+### Can I watch YouTube on a Nintendo 3DS?
+
+Yes — with RetroVid. Paste the YouTube video URL into RetroVid on your computer, then open the shown LAN address (or scan the QR code) in the New 3DS/2DS browser and press play. RetroVid relays and transcodes the stream live, so nothing needs to be downloaded and no homebrew is required. YouTube itself discontinued 3DS browser support years ago, which makes this relay approach the practical way to watch YouTube on a 3DS today.
+
+### Can I watch Bilibili on a 3DS, PS Vita, or PSP?
+
+Yes — paste the Bilibili video URL into RetroVid and play it in the console browser exactly like a YouTube link. Bilibili's anti-hotlinking requirements (browser headers, referer checks) are handled inside RetroVid's relay automatically.
+
+### Does RetroVid detect 3D video formats automatically?
+
+Yes. RetroVid analyzes video content frame by frame to identify the stereo layout — side-by-side (SBS) vs over-under (OU), and full-frame vs half-width variants — for both local files and online links. Detection fills in only when you haven't chosen a format yourself; manual selection always takes priority.
 
 ### How can I watch videos on my Nintendo 3DS?
 

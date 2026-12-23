@@ -1118,9 +1118,50 @@ fn detail_input_local_has_folder_button() {
     use retrovid::ui::theme::icons;
     let nodes: Vec<_> = harness.get_all_by_label_contains(icons::FOLDER_OPEN).collect();
     assert!(!nodes.is_empty(), "本地条目输入区必须有打开所在文件夹钮");
+    // 可发现性矩形断言（v1.2 用户投诉实证根修）——按钮必须有真实
+    // 按钮铬尺寸且在面板界内:dim 单字形 label 视觉隐形事故的反证
+    let r = nodes[0].rect();
+    assert!(r.width() >= 18.0 && r.height() >= 16.0, "按钮铬尺寸必须可辨: {r:?}");
+    assert!(r.max.x <= 900.0 && r.min.x >= 0.0, "按钮必须在面板界内: {r:?}");
     nodes[0].click();
     harness.run_steps(2);
     // 点击后 app 存活未崩——headless 开路路径已执行（覆盖达成）
+}
+
+/// 展开态文字钮——折叠感应容器吞并事故的反证回归锁：
+/// 点击展开行内的文字钮不得触发收起（容器外兄弟位设计）
+#[test]
+fn detail_input_expanded_action_row_not_swallowed() {
+    let Some(mut app) = app_with_real_job() else { return };
+    let id = app.queue.jobs[0].id;
+    app.selected = Some(id);
+    let mut harness = new_harness!(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            let mut td = None;
+            ui::detail::show(ui, app, &mut td);
+        },
+        app
+    );
+    harness.set_size(egui::vec2(900.0, 900.0));
+    harness.run_steps(2);
+    // 播种展开态——直接点击文件名行展开
+    use retrovid::ui::theme::icons;
+    // 点首行文件名触发展开
+    if let Some(name_node) = harness.get_all_by_label_contains("hsbs").next() {
+        name_node.click();
+    }
+    harness.run_steps(2);
+    // 展开态:文字版 Open Containing Folder 按钮必须存在且可点不被吞
+    let btns: Vec<_> = harness.get_all_by_label_contains("Open Containing Folder").collect();
+    assert!(!btns.is_empty(), "展开态必须有文字动作钮");
+    let before_click_rect = btns[0].rect();
+    btns[0].click();
+    harness.run_steps(2);
+    // 点击后展开态保持（被吞=容器收起=按钮消失）——按钮仍存在即反证
+    let after: Vec<_> = harness.get_all_by_label_contains("Open Containing Folder").collect();
+    assert!(!after.is_empty(), "点击文字钮不得触发容器收起——吞并事故回归锁");
+    let _ = before_click_rect;
+    let _ = icons::COPY;
 }
 
 /// 远程条目：输入区首行落复制钮且无文件夹钮——点击走 copy_text 路径

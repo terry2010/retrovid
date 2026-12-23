@@ -253,9 +253,11 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
             // 来源动作钮（v1.2 用户裁决）——输入区是来源的自然上下文位：
             // 远程条目=复制页面链接（书签语义 url 即身份），本地条目=
             // 打开视频所在文件夹。与底部输出目录"Open Folder"语义分离
+            // 真实按钮铬（v1.2 用户实证根修）——dim 单字形 label 与折叠箭头
+            // 视觉同形同色=用户找不到已交付功能（真机投诉实证）。small_button
+            // 边框是"可点"的唯一可靠视觉信号；icon+文字短语消除语义猜测
             if let Some(r) = &job.remote {
-                let b = ui.add(egui::Label::new(egui::RichText::new(icons::COPY).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click()))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                let b = ui.small_button(icons::COPY)
                     .on_hover_text(t!(lang, "Copy Link"));
                 if b.clicked() {
                     ui.ctx().copy_text(r.url.clone());
@@ -263,8 +265,7 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
             } else {
                 let parent = job.input.parent().map(|p| p.to_path_buf());
                 let ok = opener_ok && parent.is_some();
-                let b = ui.add_enabled(ok, egui::Label::new(egui::RichText::new(icons::FOLDER_OPEN).size(metrics::FONT_SMALL).color(colors::text_dim())).sense(egui::Sense::click()))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                let b = ui.add_enabled(ok, egui::Button::new(icons::FOLDER_OPEN).small())
                     .on_hover_text(t!(lang, "Open Containing Folder"));
                 if b.clicked()
                     && let Some(dir) = parent
@@ -301,6 +302,29 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
         if detail_resp.clicked() {
             set_expanded(ui, id, "input", false);
         }
+        // 来源路径/URL行+文字动作钮（v1.2——展开区全宽无拥挤,
+        // 文字标签消灭图标语义猜测;区首图标铬钮是常显快速通道）。
+        // 必须在折叠感应容器之外——容器整体 interact 按命中平局
+        // 后注册优先吞并内部按钮点击（AGENTS.md 在册事故模式）
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(r) = &job.remote {
+                ui.label(egui::RichText::new(truncate_name(&r.url, 34)).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text_faint()))
+                    .on_hover_text(&r.url);
+                if ui.small_button(icon_text(icons::COPY, t!(lang, "Copy Link"))).clicked() {
+                    ui.ctx().copy_text(r.url.clone());
+                }
+            } else if let Some(dir) = job.input.parent().map(|p| p.to_path_buf()) {
+                let txt = dir.to_string_lossy().to_string();
+                ui.label(egui::RichText::new(truncate_name(&txt, 34)).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text_faint()))
+                    .on_hover_text(&txt);
+                if ui.add_enabled(opener_ok, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open Containing Folder"))).small()).clicked()
+                    && let Err(e) = crate::procx::open_in_file_manager(&dir)
+                {
+                    tracing::warn!("打开所在文件夹失败: {e}");
+                }
+            }
+        });
     } else if let Some(p) = probe {
         // 折叠态第二行：大小/时长/分辨率——点击展开（#2 悬停手型）
         let summary = format!(

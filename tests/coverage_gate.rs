@@ -41,7 +41,7 @@ fn run(f: &std::path::Path) -> std::process::Output {
 fn gate_accepts_healthy_coverage() {
     let dir = std::env::temp_dir().join(format!("covgate-ok-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let out = run(&fixture(&dir, "88.69%", "90.30%"));
+    let out = run(&fixture(&dir, "91.50%", "90.30%"));
     assert!(out.status.success(),
             "健康形状必须通过: {}", String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_dir_all(&dir);
@@ -51,7 +51,7 @@ fn gate_accepts_healthy_coverage() {
 fn gate_rejects_low_total_and_low_key_module() {
     let dir = std::env::temp_dir().join(format!("covgate-bad-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // 双低：总体 80<85 且 worker 75<88——两个维度都必须被咬住
+    // 双低：总体 80<90 且 worker 75<90——两个维度都必须被咬住
     let out = run(&fixture(&dir, "80.00%", "75.00%"));
     assert!(!out.status.success(), "低覆盖必须被拒（阴性对照——门禁不是橡皮图章）");
     let err = String::from_utf8_lossy(&out.stderr);

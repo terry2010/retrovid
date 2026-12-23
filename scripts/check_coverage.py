@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """覆盖率门禁（v1.0.10 后审计修复——原 CI 步骤名为门禁实则只 echo 无 enforcement）。
 
-规则（阈值依据 2026-12-15 实测基线留 1-2% 抖动余量，见 docs/AUDIT_LEDGER.md §5.1b）：
-  ①总体行覆盖 ≥ 85%（实测 88.69%）
-  ②关键模块白名单行覆盖 ≥ 88%——转换/串流/升级核心链路
-    （实测最薄 worker 90.30%——2.3% 余量；结构性低覆盖模块 main/procx/UI 不在列）
+规则（v1.2.2 用户裁决升位——总体/关键双 90% 硬门）：
+  ①总体行覆盖 ≥ 90%（v1.2.2 战役后实测 91.23%）
+  ②关键模块白名单行覆盖 ≥ 90%——转换/串流/升级核心链路
+    （实测最薄 worker 91.67%；结构性低覆盖模块 main/procx/UI 不在列）
 
 用法: check_coverage.py <cov-summary-file>
 退出码非零=门禁失败——输出全部违规项而非首个。
@@ -20,8 +20,8 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-TOTAL_MIN = 85.0
-KEY_MIN = 88.0
+TOTAL_MIN = 90.0
+KEY_MIN = 90.0
 KEY_MODULES = [
     "ffmpeg/command.rs",
     "ffmpeg/probe.rs",

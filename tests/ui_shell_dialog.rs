@@ -11,7 +11,7 @@ type ShellPair = (AppState, Option<TestDialogState>);
 
 #[test]
 fn shell_renders_test_dialog_floating_window() {
-    let Some(mut app) = app_with_real_job() else { return };
+    let Some(app) = app_with_real_job() else { return };
     let id = app.queue.jobs[0].id;
     let pair: ShellPair = (app, Some(TestDialogState::new(id)));
     let mut h = new_harness!(
@@ -33,7 +33,7 @@ fn shell_renders_test_dialog_floating_window() {
 
 #[test]
 fn shell_dialog_close_by_job_removal() {
-    let Some(mut app) = app_with_real_job() else { return };
+    let Some(app) = app_with_real_job() else { return };
     let id = app.queue.jobs[0].id;
     let pair: ShellPair = (app, Some(TestDialogState::new(id)));
     let mut h = new_harness!(

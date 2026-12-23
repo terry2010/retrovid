@@ -129,3 +129,66 @@ pub fn resolve_for_play(state: &OnlineState, entry: &OnlineEntry) -> Result<Remo
     *entry.resolved.lock().unwrap() = Some(rv.clone());
     Ok(rv)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry_fixture() -> RemoteEntry {
+        RemoteEntry {
+            site: Site::Bilibili,
+            vid: "av1".into(),
+            url: "https://www.bilibili.com/video/av1".into(),
+            title: "t".into(),
+            duration_secs: 60,
+            uploader: "u".into(),
+        }
+    }
+
+    #[test]
+    fn resolve_for_play_cached_hit_no_network() {
+        // 缓存命中直返——零 yt-dlp 零网络（v1.2.2 战役）
+        let state = OnlineState::default();
+        let reg = state.register(entry_fixture(), false);
+        let rv = RemoteVideo {
+            entry: entry_fixture(),
+            video_url: "https://cdn.example.com/v.mp4".into(),
+            audio_url: None,
+            fps: 30.0,
+            headers: String::new(),
+        };
+        *reg.resolved.lock().unwrap() = Some(rv.clone());
+        let got = resolve_for_play(&state, &reg).unwrap();
+        assert_eq!(got.video_url, rv.video_url, "缓存命中原样返回");
+    }
+
+    #[test]
+    fn resolve_for_play_missing_ytdlp_err() {
+        // yt-dlp 缺席——Network 错误形态（不 panic 不联网）
+        let state = OnlineState::default();
+        let reg = state.register(entry_fixture(), false);
+        match resolve_for_play(&state, &reg) {
+            Err(remote::RemoteError::Network(m)) => assert!(m.contains("yt-dlp"), "错误文案: {m}"),
+            other => panic!("应 Network 错误: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn register_idempotent_same_url() {
+        // 幂等键——同 URL 复用同 id 不双子
+        let state = OnlineState::default();
+        let a = state.register(entry_fixture(), false);
+        let b = state.register(entry_fixture(), false);
+        assert_eq!(a.id, b.id, "同 URL 幂等");
+    }
+
+    #[test]
+    fn unpin_keeps_entity_clears_flag() {
+        let state = OnlineState::default();
+        let e = state.register(entry_fixture(), true);
+        assert!(e.pinned.load(Ordering::Relaxed));
+        state.unpin(e.id);
+        assert!(!e.pinned.load(Ordering::Relaxed), "拔钉清标记");
+        assert!(state.entries.lock().unwrap().contains_key(&e.id), "实体保留");
+    }
+}

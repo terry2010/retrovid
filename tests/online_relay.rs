@@ -483,3 +483,152 @@ fn bilibili_stereo_layout_live() {
     srv.shared.transcoder.kill_all();
     drop(srv);
 }
+
+// ————— v1.2.2 战役：在线 handler 全链集成（http.rs 1142-1339 区） —————
+
+fn http_get_text(port: u16, path: &str) -> (u16, String) {
+    let (status, _headers, body) = http_get(port, path, None);
+    (status, String::from_utf8_lossy(&body).to_string())
+}
+
+fn start_server() -> Option<(LanServer, u16)> {
+    let (ff, fp) = bins()?;
+    let srv = LanServer::start(ff, fp, 0);
+    for _ in 0..100 {
+        if srv.shared.status.read().unwrap().running { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let st = srv.shared.status.read().unwrap();
+    assert!(st.running, "LAN 服务器启动失败: {:?}", st.error);
+    let port = st.port;
+    drop(st);
+    Some((srv, port))
+}
+
+fn online_entry(url: &str, vid: &str) -> RemoteEntry {
+    RemoteEntry {
+        site: Site::Bilibili,
+        vid: vid.into(),
+        url: url.into(),
+        title: format!("片{vid}"),
+        duration_secs: 120,
+        uploader: "UP主".into(),
+    }
+}
+
+/// 假 yt-dlp——无视参数输出罐装 flat-playlist JSON 行
+fn fake_ytdlp() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("fakeytdlp-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let p = dir.join("yt-dlp");
+    let body = r#"#!/bin/bash
+# flat 形态——bilisearch id 行
+for a in "$@"; do
+  if [ "$a" = "--flat-playlist" ]; then
+    echo '{"id":"111"}'
+    echo '{"id":"222"}'
+    exit 0
+  fi
+done
+# 全量解析形态（富化）——单条大 JSON
+echo '{"id":"x","title":"罐装搜索片","duration":100.0,"uploader":"u","channel":"c","formats":[{"url":"u480","height":480,"vcodec":"avc1.4d","acodec":"none","fps":30.0,"abr":0.0,"tbr":800.0,"protocol":"https"},{"url":"au","height":0,"vcodec":"none","acodec":"mp4a","fps":0.0,"abr":128.0,"tbr":128.0,"protocol":"https","http_headers":{"User-Agent":"test","Referer":"https://x"}}]}'
+exit 0
+"#;
+    if !p.exists() {
+        std::fs::write(&p, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    p
+}
+
+#[test]
+fn online_site_page_with_entries() {
+    let Some((srv, port)) = start_server() else { return };
+    // 推送区真相源=库内远程条目（URL Relay 队列合并语义在册）
+    let e = online_entry("https://www.bilibili.com/video/av111", "111");
+    srv.shared.library.write().unwrap().push(retrovid::lanserver::ServeItem {
+        id: 777,
+        name: "片111".into(),
+        input_path: std::path::PathBuf::from("https://www.bilibili.com/video/av111"),
+        output_path: None,
+        subtitle: retrovid::lanserver::SubtitleProjection::None,
+        stereo: retrovid::lanserver::StereoKind::None,
+        input3d: retrovid::input3d::Input3DFormat::Flat2D,
+        output3d: retrovid::input3d::Output3DFormat::Mono2D,
+        remote: Some(e),
+    });
+    let (status, body) = http_get_text(port, "/online/bilibili");
+    assert_eq!(status, 200, "在线站点页 200: {}", &body[..body.len().min(200)]);
+    assert!(body.contains("片111"), "条目行渲染");
+}
+
+#[test]
+fn online_site_page_unknown_site_404() {
+    let Some((_srv, port)) = start_server() else { return };
+    let (status, _) = http_get_text(port, "/online/nope");
+    assert_eq!(status, 404, "未知站点 404");
+}
+
+#[test]
+fn online_search_empty_query_renders() {
+    let Some((_srv, port)) = start_server() else { return };
+    let (status, _) = http_get_text(port, "/online/bilibili/search?q=");
+    assert_eq!(status, 200, "空查询早返 200");
+}
+
+#[test]
+fn online_search_missing_ytdlp_error_page() {
+    let Some((srv, port)) = start_server() else { return };
+    // yt-dlp 缺席——错误页渲染链（默认 None 态）
+    *srv.shared.online.ytdlp.lock().unwrap() = None;
+    let (status, body) = http_get_text(port, "/online/bilibili/search?q=test");
+    assert_eq!(status, 200);
+    assert!(body.contains("yt-dlp") || body.contains("unavailable"), "缺失提示渲染");
+}
+
+#[test]
+fn online_search_happy_path_with_stub() {
+    let Some((srv, port)) = start_server() else { return };
+    *srv.shared.online.ytdlp.lock().unwrap() = Some(fake_ytdlp());
+    let (status, body) = http_get_text(port, "/online/bilibili/search?q=hello");
+    assert_eq!(status, 200, "搜索 200");
+    assert!(body.contains("罐装搜索片"), "桩结果渲染+注册: len={}", body.len());
+}
+
+#[test]
+fn online_enqueue_redirects_and_inboxes() {
+    let Some((srv, port)) = start_server() else { return };
+    let e = online_entry("https://www.bilibili.com/video/av222", "222");
+    let reg = srv.shared.online.register(e, false);
+    let (status, _body) = http_get_text(port, &format!("/online/enqueue/{}", reg.id));
+    assert!(status == 303 || status == 302 || status == 301, "入队重定向: {status}");
+    assert!(!srv.shared.remote_add_inbox.lock().unwrap().is_empty(), "inbox 落账");
+}
+
+#[test]
+fn online_enqueue_unknown_404() {
+    let Some((_srv, port)) = start_server() else { return };
+    let (status, _) = http_get_text(port, "/online/enqueue/99999999");
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn online_related_wrong_site_404() {
+    let Some((srv, port)) = start_server() else { return };
+    let mut e = online_entry("https://www.youtube.com/watch?v=x", "x");
+    e.site = Site::YouTube;
+    let reg = srv.shared.online.register(e, false);
+    let (status, _) = http_get_text(port, &format!("/online/related/{}", reg.id));
+    assert_eq!(status, 404, "YouTube 无相关推荐");
+}
+
+#[test]
+fn online_related_unknown_entry_404() {
+    let Some((_srv, port)) = start_server() else { return };
+    let (status, _) = http_get_text(port, "/online/related/99999999");
+    assert_eq!(status, 404);
+}

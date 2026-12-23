@@ -77,6 +77,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - **覆盖率攻坚方法论**：`cargo llvm-cov --all-targets --lcov`+python 按 SF/DA 解析聚类未覆盖区段——先列区段内容再定补测策略（状态变体渲染确定性最高＞播种＞按钮点击＞直测方法）；容错点击（query_all+存在即点）必须用覆盖率实证仲裁——**测试绿≠覆盖着陆**
 - **并行测试二进制的进程计数归因纪律（v1.0.18 审计根修）**——同二进制内测试并行跑，任何"数本进程子进程"的断言（pgrep -P/ps ppid 匹配）天然被兄弟测试的子进程污染，负载下永不收敛=系统性 flaky（preview_player fd 泄漏测试干净串行两轮实测 left=2）。**正确姿势=命令行标记归因**：本测试用独占硬链输入文件，ps 扫描按 ppid==self+args 含唯一路径双条件计数——兄弟活动不可见、真泄漏仍必捕获。泛化：凡进程/资源计数类断言必须设计归因通道，不能数裸总数
 - **v1.2.2 覆盖率战役实证增补**：①egui ComboBox 弹层交互链在 kittest 真实可行——主钮按 `role=ComboBox`+`node.value()` 文本双过滤定位（显示文本走 value 域不走 name，label 查询对 combo 主钮结构性失明），点击后**弹层 selectable_label 项是普通 label 节点可按文本查询点击**；②私有 poll 状态机链（poll_selfupdate/poll_update_check 等）的集成测试通道=**channel 注入+公开 `handle_events()` 泵**——rx 字段注入预制事件后 handle_events 驱动全部私有 poll，无需把 poll 本身公开；③**ffmpeg `-headers` 对 file:// 输入是硬错误**（"Option headers not found"本机实证）——headers 装甲只能配 http(s) 输入，远程检测链的生产不变量即"headers 恒配远程 URL"，测试复现远程形态必须起本地 HTTP 服务喂片不能直接喂文件路径；④安装器 macOS 经 `/bin/sh` 间接 spawn——sh 自身恒在故 spawn 不暴露脚本缺失（失败在 shell 退出码域），测试 ReadyToRelaunch 用 /dev/null 伪脚本走 Ok 分支
+- **v1.2.2 覆盖率战役第二轮增补**：①**转换类测试必须隔离 output_dir**——`test_support::isolate_config` 只隔离配置目录，settings 默认 output_dir 仍指真实用户 `~/Videos/RetroVid`——任何跑真转换的测试不设 `app.settings.output_dir`=用户目录污染（远程下载 e2e 实证抓获）；②**llvm-cov 测量前必须 `cargo test --all-targets` 全绿**——20 分钟测量周期跑在带败测试的树上=纯浪费（EXIT=101 无 summary 实证），且**测量输出必须落文件**——`2>/dev/null` 吞 stderr 会让失败原因完全不可诊断；③**RETROVID_YTDLP_PATH env override 是 yt-dlp 全链测试注入面**（与 RETROVID_UPDATE_ENDPOINT 同哲学）——配双模态桩脚本（flat-playlist 行 JSON 形态+全量解析单条 JSON 形态按参数分流）+本地 mock CDN（Range 应答真测试片字节）可零外网驱动 resolve→窗口化下载→转码全链；④**在线 handler 集成测试基建**：`LanServer::start`+`srv.shared.online` 直注（ytdlp 路径/registry/library 全 pub）+裸 TCP HTTP——站点页行源是**库内远程条目非注册表**（推送区真相源迁移语义），搜索 spawn_blocking 链走桩即全覆盖；⑤共享配置污染的 update 变体——Skip 点击持久化 `update_skip_version` 经并行他例 `new()` restore 后 `update_available()` 抑制命中同版本=弹窗整体不渲染（failed_stage_error_matrix 连锁失败实证），helper 构造必须显式 clear
 - **超时装甲面复扫纪律**：`.output()` 裸调用会随新代码回潮（v1.0.1 在 test_dialog 内嵌字幕抽取+remux_vod 各捕获一起漏网）——审计时全库扫 `\.output()` 逐点核对。
 
 ## 三语规则（硬性要求）
@@ -189,7 +190,7 @@ open target/release/RetroVid.app # 实机验证打包品
 - [ ] release notes 含三语启动说明（mac/win 无证书启动方法）——按 v0.9.19 格式
 - [ ] **发版前必须本地 `bash scripts/package_macos.sh` 编译 macOS 最新版一次**（用户硬性规则 v1.0.1 起——CI 接管后本地验证不能省，tag 推送前跑通才算过闸）。**必须在主仓工作树跑**——产物落在 `target/release/`（用户实机验证的唯一入口），worktree/旁路构建不算数（v1.0.2 实证：worktree 构建后主仓 release 目录仍是旧版被用户抓包）
 - [ ] `cargo test --all-targets` 全绿
-- [ ] 覆盖率：**已机械化**（2026-12-15 审计修复）——`scripts/check_coverage.py` 在 ci.yml 执行：总体行覆盖 ≥85%+关键模块白名单 ≥88%（阈值依据/实测基线见 docs/AUDIT_LEDGER.md §5.1b）。此前 CI 步骤名为"≥90% 门禁"实则只 echo 无 enforcement 且 90% 从未成立
+- [ ] 覆盖率：**已机械化**（2026-12-15 审计修复）——`scripts/check_coverage.py` 在 ci.yml 执行：总体行覆盖 ≥90%+关键模块白名单 ≥90%（v1.2.2 升位）（阈值依据/实测基线见 docs/AUDIT_LEDGER.md §5.1b）。此前 CI 步骤名为"≥90% 门禁"实则只 echo 无 enforcement 且 90% 从未成立
 - [ ] `open` 实机启动 + `--version` 报告捆绑 ffmpeg
 
 ## 在途请求重建存活纪律（v1.2 发版关门实证）

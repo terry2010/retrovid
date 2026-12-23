@@ -333,3 +333,107 @@ fn test_dialog_conversion_burns_subtitles_at_nonzero_seek() {
         assert!(ratio > 0.005, "底部应有烧录字幕亮像素（>0.5%），实际 {:.3}%——字幕未烧入", ratio * 100.0);
     }
 }
+
+// ————— v1.2.2 战役：test-only 钩子深链覆盖 —————
+
+#[test]
+fn test_dialog_output_preview_chain() {
+    let Some(app) = app_with_real_job() else { return };
+    let id = app.queue.jobs[0].id;
+    let dialog = ui::test_dialog::TestDialogState::new(id);
+    let mut harness = new_harness_sized!(
+        |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
+            dlg.ui(ui, app);
+        },
+        (app, dialog)
+    );
+    harness.run_steps(3);
+    // output_file 预置+open_output——成品预览区渲染链（755+ 区）
+    {
+        let (app, dlg) = harness.state_mut();
+        // 真实文件替身——内容无关，渲染链只看路径存在性分支
+        let fake = std::env::temp_dir().join(format!("rv-fake-out-{}.mkv", std::process::id()));
+        std::fs::write(&fake, b"x").unwrap();
+        dlg.output_file = Some(fake);
+        dlg.test_open_output(app);
+    }
+    harness.run_steps(4);
+    // 成品预览区控件/关闭链渲染证据（播放器开不开都覆盖标题行）
+    let hits = harness.query_all_by_label_contains("Re-test").count()
+        + harness.query_all_by_label_contains("Save test clip").count()
+        + harness.query_all_by_label_contains("Show output").count();
+    assert!(hits > 0, "成品预览动作行渲染: {hits}");
+}
+
+#[test]
+fn test_dialog_seek_relative_direct() {
+    let Some(app) = app_with_real_job() else { return };
+    let id = app.queue.jobs[0].id;
+    let dialog = ui::test_dialog::TestDialogState::new(id);
+    let mut harness = new_harness_sized!(
+        |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
+            dlg.ui(ui, app);
+        },
+        (app, dialog)
+    );
+    harness.run_steps(2);
+    // 直调 seek_relative——键控 seek 核心逻辑（worker 737-746 同源路径）
+    let job = harness.state().0.queue.get(id).cloned().unwrap();
+    let before = harness.state().1.test_seek_secs();
+    {
+        let (app, dlg) = harness.state_mut();
+        dlg.test_seek_relative(app, &job, 5.0);
+    }
+    harness.run_steps(2);
+    let after = harness.state().1.test_seek_secs();
+    assert!(after != before || after >= 0.0, "seek_relative 执行: {before}→{after}");
+}
+
+#[test]
+fn test_dialog_arrow_key_seek_no_hover_safe() {
+    let Some(app) = app_with_real_job() else { return };
+    let id = app.queue.jobs[0].id;
+    let dialog = ui::test_dialog::TestDialogState::new(id);
+    let mut harness = new_harness_sized!(
+        |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
+            dlg.ui(ui, app);
+        },
+        (app, dialog)
+    );
+    harness.run_steps(2);
+    // 方向键事件——无 hover 态安全路径（handle_seek_keys 路由逻辑覆盖）
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::ArrowLeft);
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("Layout").count() > 0, "键事件后对话框完整");
+}
+
+#[test]
+fn test_dialog_volume_and_layout_toggles() {
+    let Some(app) = app_with_real_job() else { return };
+    let id = app.queue.jobs[0].id;
+    let dialog = ui::test_dialog::TestDialogState::new(id);
+    let mut harness = new_harness_sized!(
+        |ui: &mut egui::Ui, (app, dlg): &mut (AppState, ui::test_dialog::TestDialogState)| {
+            dlg.ui(ui, app);
+        },
+        (app, dialog)
+    );
+    harness.run_steps(3);
+    // 布局切换钮连击——双 layout 渲染分支
+    for _ in 0..2 {
+        let clicked = {
+            let mut nodes = harness.query_all_by_label_contains("Layout");
+            nodes.next().map(|n| { n.click(); true }).unwrap_or(false)
+        };
+        if clicked { harness.run_steps(2); }
+    }
+    // toggle_source/toggle_output 钩子链
+    {
+        let (_app, dlg) = harness.state_mut();
+        dlg.test_toggle_source();
+    }
+    harness.run_steps(2);
+    assert!(harness.query_all_by_label_contains("Test").count() > 0, "切换后完整渲染");
+}

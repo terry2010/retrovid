@@ -542,6 +542,14 @@ fn entry_from_flat(ytdlp: &Path, e: &serde_json::Value, proxy: Option<&str>) -> 
 
 /// yt-dlp 二进制定位——与 ffmpeg 同管道纪律（bundled 优先，dev 环境 bin/）
 pub fn locate_ytdlp() -> Option<PathBuf> {
+    // 显式指定最优先（RETROVID_YTDLP_PATH——自装路径定制+测试桩注入面，
+    // 与 RETROVID_UPDATE_ENDPOINT 同哲学：显式配置 > 自动探测）
+    if let Ok(p) = std::env::var("RETROVID_YTDLP_PATH") {
+        let cand = PathBuf::from(p);
+        if cand.exists() {
+            return Some(cand);
+        }
+    }
     // 与 ffmpeg bundled_dir 同款走查（实证模式直接复刻）——exe 向上逐级
     // 找 bin/ 与 Resources/bin/：覆盖 target/debug、deps、.app 布局。
     // 初版只查三级固定相对路径，.app 的 Contents/Resources/bin 完全

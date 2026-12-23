@@ -10,6 +10,9 @@ fn app_with_update(stage: SelfUpdateStage) -> AppState {
     retrovid::test_support::isolate_config();
     let mut app = AppState::new();
     app.settings.language = "en".into();
+    // 在册陷阱：并行他例 Skip 点击持久化 9.9.9 经 new() restore 泄漏——
+    // update_available() 抑制命中致弹窗整体不渲染（failed_stage_error_matrix 实证抓获）
+    app.settings.update_skip_version.clear();
     app.update_state = UpdateState::Done(Some(retrovid::updatecheck::UpdateInfo {
         latest: "9.9.9".into(),
         url: Some("https://example.com/dl".into()),
@@ -88,4 +91,82 @@ fn failed_stage_error_matrix() {
     let mut h = dialog_harness(app);
     h.run_steps(2);
     assert!(h.query_all_by_label_contains("network timeout detail").count() > 0, "detail 原文附渲");
+}
+
+// ————— v1.2.2 战役补刀：按钮点击链+富态渲染 —————
+
+#[test]
+fn prompt_later_click_dismisses() {
+    let app = app_with_update(SelfUpdateStage::Prompt);
+    let mut h = dialog_harness(app);
+    h.run_steps(3);
+    if let Some(btn) = h.get_all_by_label_contains("Later").next() {
+        btn.click();
+    }
+    h.run_steps(2);
+    assert!(!h.state().selfupdate_open, "Later 关窗");
+}
+
+#[test]
+fn prompt_skip_click_persists() {
+    let app = app_with_update(SelfUpdateStage::Prompt);
+    let mut h = dialog_harness(app);
+    h.run_steps(3);
+    if let Some(btn) = h.get_all_by_label_contains("Skip").next() {
+        btn.click();
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().settings.update_skip_version, "9.9.9", "Skip 持久化抑制");
+    assert!(!h.state().selfupdate_open);
+}
+
+#[test]
+fn prompt_with_announcement_scroll_area() {
+    let mut app = app_with_update(SelfUpdateStage::Prompt);
+    // 三语公告注入——pick_announcement 选段+滚动区渲染
+    app.update_state = UpdateState::Done(Some(retrovid::updatecheck::UpdateInfo {
+        latest: "9.9.9".into(),
+        url: Some("https://example.com/dl".into()),
+        notes: None,
+        assets: vec![],
+        notes_i18n: vec![("en".into(), "1. Great things\n2. More things".into())],
+    }));
+    let mut h = dialog_harness(app);
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Great things").count() > 0, "公告滚动区渲染");
+}
+
+#[test]
+fn downloading_slow_speed_hint_renders() {
+    // bps<1MB/s 且 elapsed>=5s——手动下载提示链
+    let app = app_with_update(SelfUpdateStage::Downloading {
+        downloaded: 3_000_000, total: 100_000_000, bps: 500_000.0, elapsed_secs: 6.0,
+    });
+    let mut h = dialog_harness(app);
+    h.run_steps(3);
+    let hits = h.query_all_by_label_contains("Too slow").count()
+        + h.query_all_by_label_contains("MB/s").count();
+    assert!(hits > 0, "慢速提示/速度行渲染: {hits}");
+}
+
+#[test]
+fn downloading_eta_minutes_variant() {
+    // ETA >=90s——分钟形态分支
+    let app = app_with_update(SelfUpdateStage::Downloading {
+        downloaded: 1_000_000, total: 500_000_000, bps: 2_000_000.0, elapsed_secs: 1.0,
+    });
+    let mut h = dialog_harness(app);
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("left").count() > 0, "ETA 行渲染");
+}
+
+#[test]
+fn archive_warning_variant_renders() {
+    let mut app = app_with_update(SelfUpdateStage::Prompt);
+    app.update_archive_warning = true;
+    let mut h = dialog_harness(app);
+    h.run_steps(3);
+    let hits = h.query_all_by_label_contains("zip archive").count()
+        + h.query_all_by_label_contains("cannot be updated").count();
+    assert!(hits > 0, "zip 直跑警示渲染: {hits}");
 }

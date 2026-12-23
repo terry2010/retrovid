@@ -394,3 +394,88 @@ fn diagnostics_empty_state_hint() {
     let hint = h.query_all_by_label_contains("/diag").count();
     assert!(hint > 0, "空诊断态应渲染 /diag 提示");
 }
+
+// ————— v1.2.2 战役补刀：收起态运行中播放摘要（stream_panel 272-289 区） —————
+
+#[test]
+fn collapsed_running_playback_summary() {
+    use retrovid::lanserver::LanServer;
+    retrovid::test_support::isolate_config();
+    let ff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg");
+    let fp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffprobe");
+    if !ff.exists() || !fp.exists() { return; }
+    let srv = LanServer::start(ff, fp, 0);
+    for _ in 0..60 {
+        if srv.shared.status.read().unwrap().running { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !srv.shared.status.read().unwrap().running { return; }
+    // 库条目+播放信标注入——infer_playback 归并链
+    srv.shared.library.write().unwrap().push(retrovid::lanserver::ServeItem {
+        id: 42,
+        name: "在播测试片".into(),
+        input_path: std::path::PathBuf::from("/tmp/x.mkv"),
+        output_path: None,
+        subtitle: retrovid::lanserver::SubtitleProjection::None,
+        stereo: retrovid::lanserver::StereoKind::None,
+        input3d: retrovid::input3d::Input3DFormat::Flat2D,
+        output3d: retrovid::input3d::Output3DFormat::Mono2D,
+        remote: None,
+    });
+    srv.shared.access.lock().unwrap().push_back(retrovid::lanserver::Access {
+        ts: std::time::Instant::now(),
+        client: "3ds-client".into(),
+        device: retrovid::lanserver::device::DeviceKind::N3ds,
+        kind: retrovid::lanserver::AccessKind::HlsSegment { item: 42, seq: 15 },
+    });
+    let mut app = retrovid::app::AppState::new();
+    app.settings.language = "en".into();
+    app.settings.update_skip_version.clear();
+    app.queue.jobs.clear();
+    app.stream_panel = retrovid::app::StreamPanelMode::Collapsed;
+    app.lan_server = Some(srv);
+    let mut h = new_harness!(
+        |ui: &mut egui::Ui, app: &mut retrovid::app::AppState| {
+            retrovid::ui::stream_panel::show(ui, app);
+        },
+        app
+    );
+    h.set_size(egui::vec2(800.0, 200.0));
+    h.run_steps(3);
+    // 播放摘要链证据：URL/设备/片名/位置——任一命中即过渲染链
+    let hits = h.query_all_by_label_contains("在播").count()
+        + h.query_all_by_label_contains("1:00").count()
+        + h.query_all_by_label_contains("http").count()
+        + h.query_all_by_label_contains("Copy").count();
+    assert!(hits > 0, "收起态播放摘要渲染: {hits}");
+}
+
+#[test]
+fn collapsed_no_playback_hint() {
+    use retrovid::lanserver::LanServer;
+    retrovid::test_support::isolate_config();
+    let ff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffmpeg");
+    let fp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin/ffprobe");
+    if !ff.exists() || !fp.exists() { return; }
+    let srv = LanServer::start(ff, fp, 0);
+    for _ in 0..60 {
+        if srv.shared.status.read().unwrap().running { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if !srv.shared.status.read().unwrap().running { return; }
+    let mut app = retrovid::app::AppState::new();
+    app.settings.language = "en".into();
+    app.settings.update_skip_version.clear();
+    app.queue.jobs.clear();
+    app.stream_panel = retrovid::app::StreamPanelMode::Collapsed;
+    app.lan_server = Some(srv);
+    let mut h = new_harness!(
+        |ui: &mut egui::Ui, app: &mut retrovid::app::AppState| {
+            retrovid::ui::stream_panel::show(ui, app);
+        },
+        app
+    );
+    h.set_size(egui::vec2(800.0, 200.0));
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("No active playback").count() > 0, "无播放提示渲染");
+}

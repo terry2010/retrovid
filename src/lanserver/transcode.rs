@@ -298,7 +298,9 @@ fn xcode_args(
     // 真机死亡点 38448=032-2902 解码失败输入类。封顶值对齐转换侧预设裁决
     // （3ds-sbs.toml=24 立体/3ds-2d.toml=30 平面——同几何输出同纪律）。
     // 仅在源超顶时启用——-r 强制 CFR，低帧率源上拉=复制帧画质净损失
-    let cap = if layout.is_packed_stereo() { prof.fps_cap_stereo } else { prof.fps_cap_flat };
+    // 封顶裁决按输出几何而非输入布局（v1.2 审计实证——mono 提取的
+    // 输出是平面,宏块率减半,吃立体顶=30fps 源冤杀到 24 丢帧）
+    let cap = if layout.is_packed_stereo() && !out_mono { prof.fps_cap_stereo } else { prof.fps_cap_flat };
     if cap > 0 && src_fps > cap as f64 + 0.01 {
         args.push("-r".into());
         args.push(cap.to_string().into());
@@ -820,6 +822,9 @@ impl TranscodeManager {
         // 从K续号起转——清单序号连续,播放器前向无缝;
         // 洞由既有回填链自动收敛,回拖自愈
         let mut resume_pos: Option<(u32, f64)> = None;
+        // 原始请求序号——携带链语义（审计实证: 携带回缩K=每翻一次
+        // 再回缩2片,连翻链位置持续折损;回缩是单次缓冲补偿非位置更新）
+        let mut orig_seq: Option<u32> = None;
         {
             let map = self.sessions.lock().unwrap();
             if let Some(s) = map.get(&(item, dev)) {
@@ -832,7 +837,16 @@ impl TranscodeManager {
                     return Ok(s.clone());
                 }
                 if let Some((seq, _)) = pos {
+                    orig_seq = Some(seq);
                     let k = seq.saturating_sub(2); // 缓冲前探回缩
+                    // 钳制片内（v1.2 审计）——越界序号（坏客户端/探测流量）
+                    // 会造出超时长巨洞+越过 EOF 的空转 seek，钳到片尾语义
+                    let k = match input_secs {
+                        // 末片序号=ceil-1（40s片10片序号0-9）——钳到ceil
+                        // 会放行 t=片长 的 EOF seek=空转零产出
+                        Some(secs) if secs > 0.0 => k.min(((secs / SEG_SECS as f64).ceil() as u32).saturating_sub(1)),
+                        _ => k,
+                    };
                     if k > 0 {
                         resume_pos = Some((k, k as f64 * SEG_SECS as f64));
                     }
@@ -986,18 +1000,34 @@ impl TranscodeManager {
                 }
             }
         }
+        // 位置保留播种(v1.2)——三态组合(审计根修续转退化):
+        // ①全新目录: 洞[0,K)+从K起转(原设计)
+        // ②部分目录前沿F<K: 保留已有分片+洞[F,K)+从K跳启——
+        //   翻回旧格式场景,从F磨叽前进=位置保留失败(K-F分钟空等)
+        // ③前沿F>=K: 内容已覆盖,续转原样(位置天然无损)
+        if let Some((k, t)) = resume_pos {
+            match resume_at {
+                None => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
+                    record_hole(&dir, 0, k);
+                    resume_at = Some((k, t));
+                    slog(&format!("ensure: 位置保留重建播种 item={item} hole=[0,{k}) resume_t={t:.1}"));
+                }
+                Some((n, _)) if k > n => {
+                    // 断供分片[0,n)保留在盘+清单(审计手术语义复核):
+                    // 播放器按URI顺序播放不计算序号——它们是可看资产;
+                    // 回拖进洞区时404挂起→seek_restart回拉自愈的触发器。
+                    // 清零反损失前段可seek性——洞只记真缺口[n,k)
+                    record_hole(&dir, n, k);
+                    resume_at = Some((k, t));
+                    slog(&format!("ensure: 位置保留跳启 item={item} hole=[{n},{k}) resume_t={t:.1}"));
+                }
+                _ => {}
+            }
+        }
         if resume_at.is_none() {
             let _ = std::fs::remove_dir_all(&dir);
-            // 位置保留重建播种(v1.2): 全新目录+捕获到播放位置→
-            // 洞记账[0,K)防播放器回拖死等(洞内分片请求会触发seek_restart
-            // 回拉自愈),从K续号起转保持清单序号连续——
-            // 洞由monitor自然完成后的backfill链自动回填收敛
-            if let Some((k, t)) = resume_pos {
-                std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
-                record_hole(&dir, 0, k);
-                resume_at = Some((k, t));
-                slog(&format!("ensure: 位置保留重建播种 item={item} hole=[0,{k}) resume_t={t:.1}"));
-            }
         }
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
         // 抢占标记——心跳由监控线程刷新（防长转码被误判孤儿）
@@ -1076,7 +1106,10 @@ impl TranscodeManager {
             dev,
             remux: false,
                 out_mono,
-                last_req: None,
+                // 位置携带（v1.2 审计）——快速连翻 A→B→C 时中间世代
+                // 未及收分片请求即弃,位置知识随会话消亡=退化零重转;
+                // 捕获值播种进新会话,重建链任意深度位置不丢
+                last_req: orig_seq.map(|s| (s, Instant::now())),
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral,
         }));
@@ -2301,6 +2334,26 @@ mod tests {
         assert_eq!(rpos(&mk(I::Flat2D, 30.0)), None);
         // 未知帧率（0）=不动（漏报优于误杀）
         assert_eq!(rpos(&mk(I::Flat2D, 0.0)), None);
+    }
+
+    /// mono 输出封顶维度审计实证（v1.2）——封顶裁决注释明言"同几何输出
+    /// 同纪律"：mono 提取的输出是平面几何（宏块率减半），吃立体封顶
+    /// =30fps 源被冤杀到 24 丢帧。输出性质而非输入布局必须驱动裁决
+    #[test]
+    fn xcode_args_fps_cap_mono_output_is_flat() {
+        use crate::input3d::Input3DFormat as I;
+        let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        let mk = |layout, fps, mono| xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, layout, false, fps, mono);
+        let rpos = |args: &[std::ffi::OsString]| {
+            args.iter().position(|a| a == "-r").map(|i| args[i + 1].to_string_lossy().to_string())
+        };
+        // 立体输入 30fps+mono输出——平面几何必须吃平面顶30(贴顶不动),
+        // 若吃立体顶24=冤杀丢帧
+        assert_eq!(rpos(&mk(I::Sbs, 30.0, true)), None, "mono输出30fps贴平面顶不动——吃立体顶=丢帧冤杀");
+        // 立体输入 60fps+mono输出——平面顶30
+        assert_eq!(rpos(&mk(I::Sbs, 60.0, true)).as_deref(), Some("30"), "mono输出60fps封平面顶30");
+        // 回归: 立体输出照旧立体顶
+        assert_eq!(rpos(&mk(I::Sbs, 30.0, false)).as_deref(), Some("24"), "立体输出照旧封24");
     }
 
     /// temp_file 原子写参数锁定（v1.0.1 审计修复——半成品分片服务根因）

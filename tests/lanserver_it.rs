@@ -1101,3 +1101,105 @@ fn flip_layout_rebuild_preserves_position() {
     let _ = std::fs::remove_dir_all(&dir2);
 }
 
+/// 续转+播种组合审计实证（v1.2）——翻回旧格式时部分缓存目录存在:
+/// 若播放位置K远超既有续转前沿F,从F磨叽前进=位置保留失败;
+/// 正确行为=保留已有分片[0,F)+洞记账[F,K)+从K跳启续号
+#[test]
+fn flip_back_rebuild_jumps_past_partial_frontier() {
+    let (ff, _) = match bins() { Some(b) => b, None => return };
+    let dir0 = std::env::temp_dir().join(format!("flipback-{}", std::process::id()));
+    std::fs::create_dir_all(&dir0).unwrap();
+    let input = dir0.join("long.mkv");
+    if !input.exists() {
+        let st = std::process::Command::new(&ff).args([
+            "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=40",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=40",
+            "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "28", "-c:a", "aac",
+            &input.to_string_lossy(),
+        ]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        if st.map(|s| !s.success()).unwrap_or(true) { return; }
+    }
+    use retrovid::input3d::Input3DFormat as I3;
+    use retrovid::lanserver::device::DeviceKind;
+    let tm = retrovid::lanserver::transcode::TranscodeManager::new();
+    let item = 882u64;
+    let dev = DeviceKind::N3ds;
+
+    // 世代A: Flat2D 起转,等首批分片(前沿推进到几)
+    let s1 = tm.ensure(item, dev, &input, &ff, I3::Flat2D, Some(40.0), false, 0.0, false).expect("世代A");
+    let dir_a = s1.lock().unwrap().dir.clone();
+    for _ in 0..100 {
+        let n = std::fs::read_dir(&dir_a).map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("seg")).count()).unwrap_or(0);
+        if n >= 2 { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // 记录A前沿(既有分片数),翻去Sbs(制造A中断部分缓存)
+    tm.note_seg_req(item, dev, 8);
+    let _s2 = tm.ensure(item, dev, &input, &ff, I3::Sbs, Some(40.0), false, 0.0, false).expect("世代B");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    // 翻回Flat2D——A的部分目录存在,播放位置K=9-2=7远超A前沿(~2-3)
+    tm.note_seg_req(item, dev, 9);
+    let s3 = tm.ensure(item, dev, &input, &ff, I3::Flat2D, Some(40.0), false, 0.0, false).expect("翻回世代");
+    let dir3 = s3.lock().unwrap().dir.clone();
+
+    // 证据一: 洞记账必须以K=7为末端(起点=既有前沿n,保留已有分片语义)
+    let holes = std::fs::read_to_string(dir3.join("holes.txt")).unwrap_or_default();
+    assert!(holes.contains(" 7"), "洞末端必须为K=7(位置跳启),holes={holes:?}");
+    // 证据二: ffmpeg从seq7续号起转——非从A前沿磨叽
+    let mut first_seg: Option<u32> = None;
+    for _ in 0..150 {
+        if let Ok(rd) = std::fs::read_dir(&dir3) {
+            let mut seqs: Vec<u32> = rd.flatten()
+                .filter_map(|e| e.file_name().to_string_lossy().strip_prefix("seg").and_then(|s| s.strip_suffix(".ts")).and_then(|s| s.parse::<u32>().ok()))
+                .collect();
+            seqs.sort();
+            // 既有分片0/1在盘——只看>=3的新产分片
+            if let Some(&f) = seqs.iter().find(|&&x| x >= 3) { first_seg = Some(f); break; }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(first_seg, Some(7), "翻回必须从K=7跳启而非前沿磨叽: first_new_seg={first_seg:?}");
+    tm.kill_all();
+    let _ = std::fs::remove_dir_all(&dir0);
+    let _ = std::fs::remove_dir_all(&dir3);
+}
+
+/// 位置携带链审计实证（v1.2）——快速连翻 A→B→C 中间世代未及收
+/// 分片请求即弃: 位置知识必须随重建链携带,否则第二次翻退化零重转
+#[test]
+fn rapid_double_flip_carries_position() {
+    let (ff, _) = match bins() { Some(b) => b, None => return };
+    let dir0 = std::env::temp_dir().join(format!("flipcarry-{}", std::process::id()));
+    std::fs::create_dir_all(&dir0).unwrap();
+    let input = dir0.join("long.mkv");
+    if !input.exists() {
+        let st = std::process::Command::new(&ff).args([
+            "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=40",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=40",
+            "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "28", "-c:a", "aac",
+            &input.to_string_lossy(),
+        ]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        if st.map(|s| !s.success()).unwrap_or(true) { return; }
+    }
+    use retrovid::input3d::Input3DFormat as I3;
+    use retrovid::lanserver::device::DeviceKind;
+    let tm = retrovid::lanserver::transcode::TranscodeManager::new();
+    let item = 883u64;
+    let dev = DeviceKind::N3ds;
+
+    // 世代A: Flat2D+note一次(唯一一次——之后不再note,模拟播放器未及请求)
+    let _s1 = tm.ensure(item, dev, &input, &ff, I3::Flat2D, Some(40.0), false, 0.0, false).expect("世代A");
+    tm.note_seg_req(item, dev, 8);
+    // 连翻: Flat2D→Sbs→SbsHalf,中间零note零等待
+    let _s2 = tm.ensure(item, dev, &input, &ff, I3::Sbs, Some(40.0), false, 0.0, false).expect("世代B");
+    let s3 = tm.ensure(item, dev, &input, &ff, I3::SbsHalf, Some(40.0), false, 0.0, false).expect("世代C");
+    let dir3 = s3.lock().unwrap().dir.clone();
+
+    // 证据: C世代洞记账必须有(位置经B携带到达)——无携带则last_req=None退化为零重转无洞
+    let holes = std::fs::read_to_string(dir3.join("holes.txt")).unwrap_or_default();
+    assert!(holes.contains(" 6"), "连翻后洞[0,6)必须在——位置携带链证据: holes={holes:?}");
+    tm.kill_all();
+    let _ = std::fs::remove_dir_all(&dir0);
+    let _ = std::fs::remove_dir_all(&dir3);
+}
+

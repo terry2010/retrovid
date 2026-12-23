@@ -238,14 +238,10 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
     let mut toggled = false;
     ui.horizontal(|ui| {
         section_icon(ui, t!(lang, "Input"));
-        // #9：首行始终显示文件名（展开态不再用区名顶替）——完整名在下方详情折行
-        let name = truncate_name(&job.file_name(), 30);
-        // sense(click) 让行成为真实可点击节点（真实鼠标+accesskit 测试均可触达）
-        let name_resp = ui.add(egui::Label::new(semibold(name, metrics::FONT_BODY).color(colors::text())).sense(egui::Sense::click()))
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if name_resp.clicked() {
-            toggled = true;
-        }
+        // 右簇先行布局（v1.2 拥挤事故根修）——箭头+动作钮先占右缘,
+        // 文件名在剩余全宽内 truncate 省略:旧版先放行文件名自然宽,
+        // CJK 30 字≈300px 吃满后右簇压字重叠（用户截图实证）。
+        // 结构化分离=文件名与右簇几何上不可能相碰
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add(egui::Label::new(egui::RichText::new(if is_open { icons::COLLAPSE } else { icons::EXPAND }).size(metrics::FONT_SMALL).color(colors::text_faint())).sense(egui::Sense::click())).clicked() {
                 toggled = true;
@@ -273,6 +269,16 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
                 {
                     tracing::warn!("打开所在文件夹失败: {e}");
                 }
+            }
+            // #9：首行始终显示文件名（展开态不再用区名顶替）——完整名在下方详情折行。
+            // 剩余全宽 allocate+truncate——rtl 布局内占满余量,文本从左缘起排,
+            // 视觉即徽章后自然位;省略号自适应任何面板宽
+            let nw = (ui.available_width() - 4.0).max(30.0);
+            // sense(click) 让行成为真实可点击节点（真实鼠标+accesskit 测试均可触达）
+            let name_resp = ui.add_sized([nw, 20.0], egui::Label::new(semibold(job.file_name(), metrics::FONT_BODY).color(colors::text())).truncate().sense(egui::Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if name_resp.clicked() {
+                toggled = true;
             }
         });
     });
@@ -306,23 +312,27 @@ fn show_input_section(ui: &mut egui::Ui, id: u64, job: &crate::queue::Job, probe
         // 文字标签消灭图标语义猜测;区首图标铬钮是常显快速通道）。
         // 必须在折叠感应容器之外——容器整体 interact 按命中平局
         // 后注册优先吞并内部按钮点击（AGENTS.md 在册事故模式）
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        // 按钮钉右缘（用户裁决"挪到详情右面"）——rtl 布局按钮先行,
+        // 路径/URL 在剩余全宽 truncate——结构化零压字,右缘对齐是
+        // 经典对话框动作位范式
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(r) = &job.remote {
-                ui.label(egui::RichText::new(truncate_name(&r.url, 34)).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text_faint()))
-                    .on_hover_text(&r.url);
                 if ui.small_button(icon_text(icons::COPY, t!(lang, "Copy Link"))).clicked() {
                     ui.ctx().copy_text(r.url.clone());
                 }
+                let uw = (ui.available_width() - 4.0).max(30.0);
+                ui.add_sized([uw, 16.0], egui::Label::new(egui::RichText::new(&r.url).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text_faint())).truncate())
+                    .on_hover_text(&r.url);
             } else if let Some(dir) = job.input.parent().map(|p| p.to_path_buf()) {
-                let txt = dir.to_string_lossy().to_string();
-                ui.label(egui::RichText::new(truncate_name(&txt, 34)).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text_faint()))
-                    .on_hover_text(&txt);
                 if ui.add_enabled(opener_ok, egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open Containing Folder"))).small()).clicked()
                     && let Err(e) = crate::procx::open_in_file_manager(&dir)
                 {
                     tracing::warn!("打开所在文件夹失败: {e}");
                 }
+                let txt = dir.to_string_lossy().to_string();
+                let uw = (ui.available_width() - 4.0).max(30.0);
+                ui.add_sized([uw, 16.0], egui::Label::new(egui::RichText::new(&txt).family(egui::FontFamily::Monospace).size(metrics::FONT_SMALL).color(colors::text_faint())).truncate())
+                    .on_hover_text(&txt);
             }
         });
     } else if let Some(p) = probe {

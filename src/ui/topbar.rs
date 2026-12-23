@@ -59,6 +59,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                     };
                     ui.monospace(egui::RichText::new(short).size(metrics::FONT_SMALL))
                         .on_hover_text(state.settings.output_dir.to_string_lossy().to_string());
+                    // 路径与按钮间呼吸位（v1.2 拥挤投诉）——默认 item_spacing
+                    // 在等宽小字号后视觉近乎相贴
+                    ui.add_space(4.0);
                     if ui.button(icon_text(icons::FOLDER_OPEN, "")).on_hover_text(t!(lang, "Choose output directory")).clicked()
                         && let Some(dir) = rfd::FileDialog::new()
                             .set_directory(&state.settings.output_dir)

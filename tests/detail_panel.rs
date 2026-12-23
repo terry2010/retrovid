@@ -1164,6 +1164,39 @@ fn detail_input_expanded_action_row_not_swallowed() {
     let _ = icons::COPY;
 }
 
+/// 压字事故几何反证（v1.2 用户截图实证根修）——首行文件名矩形与
+/// 右簇按钮矩形必须零相交;展开行路径文本与钉右钮同纪律
+#[test]
+fn detail_input_row_no_text_button_overlap() {
+    let Some(mut app) = app_with_real_job() else { return };
+    let id = app.queue.jobs[0].id;
+    app.selected = Some(id);
+    let mut harness = new_harness!(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            let mut td = None;
+            ui::detail::show(ui, app, &mut td);
+        },
+        app
+    );
+    harness.set_size(egui::vec2(500.0, 900.0));
+    harness.run_steps(3);
+    use retrovid::ui::theme::icons;
+    let name = harness.get_all_by_label_contains("hsbs").next().expect("文件名节点");
+    let btn = harness.get_all_by_label_contains(icons::FOLDER_OPEN).next().expect("文件夹钮节点");
+    let (nr, br) = (name.rect(), btn.rect());
+    assert!(nr.max.x <= br.min.x + 1.0,
+        "文件名与右簇必须零相交（压字反证）: name={nr:?} btn={br:?}");
+    // 展开后:路径文本与钉右文字钮同纪律
+    if let Some(nn) = harness.get_all_by_label_contains("hsbs").next() {
+        nn.click();
+    }
+    harness.run_steps(2);
+    let txtbtn = harness.get_all_by_label_contains("Open Containing Folder").next().expect("展开文字钮");
+    let br2 = txtbtn.rect();
+    // 钉右实证:按钮右缘贴近面板右缘(500宽窗口,详情面板在右385)
+    assert!(br2.max.x > 440.0, "按钮必须钉在详情右缘: {br2:?}");
+}
+
 /// 远程条目：输入区首行落复制钮且无文件夹钮——点击走 copy_text 路径
 #[test]
 fn detail_input_remote_has_copy_button() {

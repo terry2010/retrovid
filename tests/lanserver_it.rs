@@ -412,7 +412,7 @@ fn transcode_vt_produces_valid_hls_for_3ds() {
     }
     let (ff, _) = match bins() { Some(b) => b, None => return };
     let tm = retrovid::lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::input3d::Input3DFormat::Sbs, Some(5.0), false, 0.0).expect("会话创建");
+    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::input3d::Input3DFormat::Sbs, Some(5.0), false, 0.0, false).expect("会话创建");
     // 等完成——5s 片 vt 秒级
     for _ in 0..150 {
         if sess.lock().unwrap().done { break; }
@@ -438,7 +438,7 @@ fn transcode_no_sei_when_flat() {
     }
     let (ff, _) = match bins() { Some(b) => b, None => return };
     let tm = retrovid::lanserver::transcode::TranscodeManager::new();
-    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::input3d::Input3DFormat::Flat2D, Some(5.0), false, 0.0).expect("会话创建");
+    let sess = tm.ensure(778, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, retrovid::input3d::Input3DFormat::Flat2D, Some(5.0), false, 0.0, false).expect("会话创建");
     let dir = sess.lock().unwrap().dir.clone();
     let mut seg = None;
     for _ in 0..100 {
@@ -1036,3 +1036,68 @@ fn mp4fast_edge_cases() {
     assert!(is_faststart(&s), "跳过 free 见 moov");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 位置保留重建（v1.2 核心验证）——播放中改布局不再从零重转：
+/// 失配重建必须 ①洞记账[0,K) ②ffmpeg从K续号起转（seg序号连续）
+/// K=最近请求seq-2（缓冲前探回缩）。实证链: note_seg_req模拟播放位置→
+/// 翻布局触发重建→洞文件+续号分片双证据
+#[test]
+fn flip_layout_rebuild_preserves_position() {
+    let (ff, _) = match bins() { Some(b) => b, None => return };
+    // 40s 长片自生——标准资产 5s 不够位置语义(seq6=24s)
+    let dir0 = std::env::temp_dir().join(format!("flippos-{}", std::process::id()));
+    std::fs::create_dir_all(&dir0).unwrap();
+    let input = dir0.join("long.mkv");
+    if !input.exists() {
+        let st = std::process::Command::new(&ff).args([
+            "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=40",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=40",
+            "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "28", "-c:a", "aac",
+            &input.to_string_lossy(),
+        ]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        if st.map(|s| !s.success()).unwrap_or(true) { return; }
+    }
+    use retrovid::input3d::Input3DFormat as I3;
+    use retrovid::lanserver::device::DeviceKind;
+    let tm = retrovid::lanserver::transcode::TranscodeManager::new();
+    let item = 881u64;
+    let dev = DeviceKind::N3ds;
+
+    // 第一世代: Flat2D 起转
+    let s1 = tm.ensure(item, dev, &input, &ff, I3::Flat2D, Some(40.0), false, 0.0, false).expect("首世代");
+    // 等转码起步（分片落地证 ffmpeg 真跑）
+    for _ in 0..100 {
+        if s1.lock().unwrap().dir.read_dir().map(|mut rd| rd.any(|e| e.map(|x| x.file_name().to_string_lossy().starts_with("seg")).unwrap_or(false))).unwrap_or(false) { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // 模拟播放位置: 用户看到 seq=8(32s处)
+    tm.note_seg_req(item, dev, 8);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    // 翻布局触发重建——用户详情面板 Flat2D→Sbs
+    let s2 = tm.ensure(item, dev, &input, &ff, I3::Sbs, Some(40.0), false, 0.0, false).expect("重建世代");
+    let dir2 = s2.lock().unwrap().dir.clone();
+
+    // 证据一: 洞记账 [0,6)——K=8-2=6,洞内分片回拖自愈不死等
+    let holes = std::fs::read_to_string(dir2.join("holes.txt")).unwrap_or_default();
+    assert!(holes.contains("0-6") || holes.contains("0 6") || holes.contains("[0,6)"),
+        "洞记账[0,6)必须在: holes={holes:?}");
+
+    // 证据二: ffmpeg 从 seq6 续号起转——分片序号从 seg00006 起(非 seg00000)
+    let mut first_seg: Option<u32> = None;
+    for _ in 0..150 {
+        if let Ok(rd) = std::fs::read_dir(&dir2) {
+            let mut seqs: Vec<u32> = rd.flatten()
+                .filter_map(|e| e.file_name().to_string_lossy().strip_prefix("seg").and_then(|s| s.strip_suffix(".ts")).and_then(|s| s.parse::<u32>().ok()))
+                .collect();
+            seqs.sort();
+            if let Some(&f) = seqs.first() { first_seg = Some(f); break; }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(first_seg, Some(6), "重建必须从 seq6 续号(位置保留)而非 0(从零重转)");
+    tm.kill_all();
+    let _ = std::fs::remove_dir_all(&dir0);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+

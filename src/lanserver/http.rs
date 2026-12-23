@@ -610,10 +610,16 @@ async fn hls_playlist(
         item.output3d.as_input3d()
     };
     let src_fps = tc_probe.as_ref().map(|pr| pr.fps).unwrap_or(0.0);
-    let sess = if can_remux {
+    // Mono2D 输出偏好贯通串流（v1.2）——3D片临时按2D看的需求落地：
+    // 立体输入时 Mono2D 偏好=单眼提取输出；平面输入时归一化为 false
+    // （输出本来无异,避免无谓缓存分裂/重建抖动）。
+    // remux 被其否决——copy 无 vf 可挂单眼提取,单眼化必须重编码
+    let out_mono = matches!(item.output3d, crate::input3d::Output3DFormat::Mono2D)
+        && tc_layout.is_packed_stereo();
+    let sess = if can_remux && !out_mono {
         shared.transcoder.ensure_remux(id, d, &tc_input, &shared.ffmpeg, input_secs)
     } else {
-        shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, tc_layout, input_secs, interlaced, src_fps)
+        shared.transcoder.ensure(id, d, &tc_input, &shared.ffmpeg, tc_layout, input_secs, interlaced, src_fps, out_mono)
     };
     let sess = match sess {
         Ok(s) => s,
@@ -724,6 +730,9 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
                 device: dev_ua,
                 kind: AccessKind::HlsSegment { item: id, seq },
             });
+            // 位置保留重建输入证据（v1.2）——失配重建按最近请求序号续转,
+            // 用户改格式不再从零重转丢失播放位置
+            shared.transcoder.note_seg_req(id, d, seq);
         }
     // 目录必须来自会话——缓存 hash 不可重建（v0.9.2 架构）
     let Some(dir) = shared.transcoder.dir_of(id, d) else {
@@ -1293,6 +1302,9 @@ async fn hls_playlist_remote(
         });
         // 布局=条目投影（详情面板用户设定 resolved_input3d）——3D 几何
         // 与 SEI 信令的正确性源头；用户改布局→投影更新→会话失配重建
+        // out_mono 同本地路径推导——远程条目 Mono2D 偏好同等贯通
+        let out_mono = matches!(item.output3d, crate::input3d::Output3DFormat::Mono2D)
+            && item.input3d.is_packed_stereo();
         let sess = shared.transcoder.ensure_relay(
             id,
             d,
@@ -1303,6 +1315,7 @@ async fn hls_playlist_remote(
             item.input3d,
             Some(rv.entry.duration_secs as f64),
             rv.fps,
+            out_mono,
         );
         match sess {
             Ok(s) => serve_playlist_tail(&shared, s, id, d, peer, &params).await,

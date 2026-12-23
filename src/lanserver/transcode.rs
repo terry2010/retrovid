@@ -127,6 +127,7 @@ fn xcode_args(
     layout: crate::input3d::Input3DFormat,
     interlaced: bool,
     src_fps: f64,
+    out_mono: bool,
 ) -> Vec<std::ffi::OsString> {
     // 缩放——立体与平面几何本质不同（v0.9.14 画质根修）：
     // 平面片——装盒等比（超档才缩，小的不放大）；
@@ -150,16 +151,33 @@ fn xcode_args(
     // 无关）。这正是 homebrew 播放器对 800x240 SBS 的通行信令（setsar 1:2）。
     use crate::input3d::Input3DFormat as I;
     let force = format!("scale={maxw}:{maxh}:force_divisible_by=2,setsar=1/2", maxw = prof.max_w, maxh = prof.max_h);
-    let vf = match layout {
-        I::Ou => format!("stereo3d=abl:sbsl,{force}"),
-        I::OuReversed => format!("stereo3d=abr:sbsl,{force}"),
-        I::OuHalf => format!("stereo3d=abl:sbsl,scale=iw:ih*2:force_divisible_by=2,{force}"),
-        I::OuHalfReversed => format!("stereo3d=abr:sbsl,scale=iw:ih*2:force_divisible_by=2,{force}"),
-        I::Sbs | I::SbsReversed | I::SbsHalf | I::SbsHalfReversed => force,
-        _ => format!(
-            "scale='min({maxw},iw)':'min({maxh},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-            maxw = prof.max_w, maxh = prof.max_h
-        ),
+    let mono_fit = format!(
+        "scale='min({maxw},iw)':'min({maxh},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+        maxw = prof.max_w, maxh = prof.max_h
+    );
+    // out_mono 单眼提取（v1.2 output3d 贯通——Mono2D 落流）：
+    // 立体输入裁左眼+按封装方向解挤压→平面装盒。几何纪律:
+    // half家族挤压必须还原（crop后直接装盒会保住挤压态=变形输出）;
+    // 眼序无关紧要——单眼场景内容同构图,左右眼视差差异不可感知。
+    // 红利实证:Vita/PSP 无3D屏preset(requires_sbs=false→Auto解析Mono2D),
+    // 立体片串流从错误挤压输出自动变正确单眼平面
+    let vf = if out_mono {
+        match layout {
+            I::Sbs | I::SbsReversed => format!("crop=iw/2:ih:0:0,{mono_fit}"),
+            I::SbsHalf | I::SbsHalfReversed => format!("crop=iw/2:ih:0:0,scale=iw*2:ih:force_divisible_by=2,{mono_fit}"),
+            I::Ou | I::OuReversed => format!("crop=iw:ih/2:0:0,{mono_fit}"),
+            I::OuHalf | I::OuHalfReversed => format!("crop=iw:ih/2:0:0,scale=iw:ih*2:force_divisible_by=2,{mono_fit}"),
+            _ => mono_fit.clone(), // 平面输入——无需提取走常路
+        }
+    } else {
+        match layout {
+            I::Ou => format!("stereo3d=abl:sbsl,{force}"),
+            I::OuReversed => format!("stereo3d=abr:sbsl,{force}"),
+            I::OuHalf => format!("stereo3d=abl:sbsl,scale=iw:ih*2:force_divisible_by=2,{force}"),
+            I::OuHalfReversed => format!("stereo3d=abr:sbsl,scale=iw:ih*2:force_divisible_by=2,{force}"),
+            I::Sbs | I::SbsReversed | I::SbsHalf | I::SbsHalfReversed => force,
+            _ => mono_fit.clone(),
+        }
     };
     let segpat = dir.join("seg%05d.ts");
     let playlist = dir.join("index.m3u8");
@@ -264,7 +282,7 @@ fn xcode_args(
         // v1.0.2：Ou 输入经 stereo3d 重排后输出恒为 SBS——SEI 恒 3，
         // 不再按输入布局区分 3/4（旧 Ou=4 标记的是未重排的错误几何）
         let mut xp = prof.x264_params.to_string();
-        if layout.is_packed_stereo() {
+        if layout.is_packed_stereo() && !out_mono {
             if !xp.is_empty() {
                 xp.push(':');
             }
@@ -398,7 +416,7 @@ fn archive_index(dir: &Path) {
 fn respawn_locked(sg: &mut Session, start_seq: u32, start_secs: f64, limit_secs: Option<f64>) {
     archive_index(&sg.dir);
     let prof = device::profile(sg.dev);
-    let args = xcode_args(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs, sg.layout, sg.interlaced, sg.src_fps);
+    let args = xcode_args(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs, sg.layout, sg.interlaced, sg.src_fps, sg.out_mono);
     slog(&format!(
         "respawn: seq={start_seq} t={start_secs:.1} limit={:?} gen->{} dir={}",
         limit_secs, sg.generation + 1, sg.dir.display()
@@ -550,6 +568,12 @@ pub struct Session {
     /// 转码输入的真实 3D 布局（Input3DFormat——v1.0.2 起取代 StereoKind：
     /// Ou 家族需要 stereo3d 重排，布局粒度必须到变体级）
     pub layout: crate::input3d::Input3DFormat,
+    /// 输出单眼化（v1.2 output3d 贯通——Mono2D 输出偏好落流）：
+    /// 立体输入取左眼裁剪+解挤压按平面输出；失配判据第二维度
+    pub out_mono: bool,
+    /// 播放位置推断——播放器最近请求的分片序号+时刻。
+    /// 位置保留重建（布局/输出失配不再从零重转）的输入证据
+    pub last_req: Option<(u32, Instant)>,
     /// 输入隔行标记——respawn 重建命令需要（重 spawn 不经 probe 通道）
     pub interlaced: bool,
     /// 源帧率——fps 封顶判定（respawn 重建同需，不经 probe 通道）；0=未知不封顶
@@ -718,8 +742,9 @@ impl TranscodeManager {
         input_secs: Option<f64>,
         interlaced: bool,
         src_fps: f64,
+        out_mono: bool,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
-        self.ensure_inner(item, dev, &SessionInput::Local(input.to_path_buf()), ffmpeg, layout, input_secs, interlaced, src_fps, false, false)
+        self.ensure_inner(item, dev, &SessionInput::Local(input.to_path_buf()), ffmpeg, layout, input_secs, interlaced, src_fps, false, false, out_mono)
     }
 
     /// relay 会话入口（URL Relay——docs/URL_RELAY.md）——与本地 ensure 的分叉：
@@ -738,6 +763,7 @@ impl TranscodeManager {
         layout: crate::input3d::Input3DFormat,
         input_secs: Option<f64>,
         src_fps: f64,
+        out_mono: bool,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
         let input = SessionInput::Remote {
             video: video.to_string(),
@@ -748,7 +774,7 @@ impl TranscodeManager {
         // 远程条目布局=用户在详情面板的设定（Auto 已由投影链解析），
         // 立体几何/SEI 信令与本地文件同管道——布局失配弃旧重建机制
         // 使用户改设置后下次请求自动产出正确几何
-        self.ensure_inner(item, dev, &input, ffmpeg, layout, input_secs, false, src_fps, false, true)
+        self.ensure_inner(item, dev, &input, ffmpeg, layout, input_secs, false, src_fps, false, true, out_mono)
     }
 
     /// remux 切片模式——codec 兼容输入免重编码直接分片：
@@ -763,7 +789,9 @@ impl TranscodeManager {
         ffmpeg: &Path,
         input_secs: Option<f64>,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
-        self.ensure_inner(item, dev, &SessionInput::Local(input.to_path_buf()), ffmpeg, crate::input3d::Input3DFormat::Flat2D, input_secs, false, 0.0, true, false)
+        // remux 恒 out_mono=false——copy 路径无 vf 可挂单眼提取,
+        // 单眼化=必须重编码,http 决策层见 Mono2D 需求已排除 remux 候选
+        self.ensure_inner(item, dev, &SessionInput::Local(input.to_path_buf()), ffmpeg, crate::input3d::Input3DFormat::Flat2D, input_secs, false, 0.0, true, false, false)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -779,20 +807,37 @@ impl TranscodeManager {
         src_fps: f64,
         remux: bool,
         ephemeral: bool,
+        out_mono: bool,
     ) -> Result<std::sync::Arc<Mutex<Session>>, String> {
         // 快路径：已存在——但布局失配必须弃旧重建（v0.9.12 竞态自愈）：
         // probe 异步回填前播放则 session 以 Flat2D 创建，detected3d 回填后
         // 正确布局到来——key=(item,dev) 不含布局，无此检查则无 SEI 会话
         // 永久吸附，本次观看注定无自动 3D（v0.9.11 首日事故的另一半）
+        // 位置保留重建的输入证据——失配弃旧前捕获播放位置(v1.2):
+        // 用户看到几分钟发现几何错改格式,从零重转=位置全丢(审计实证痛点)。
+        // 播放器请求序号近似播放位置(缓冲前探2片=8s回缩保险,
+        // 宁可重看几秒不可跳过未看内容),新会话洞记账[0,K)+
+        // 从K续号起转——清单序号连续,播放器前向无缝;
+        // 洞由既有回填链自动收敛,回拖自愈
+        let mut resume_pos: Option<(u32, f64)> = None;
         {
             let map = self.sessions.lock().unwrap();
             if let Some(s) = map.get(&(item, dev)) {
-                let mismatch = s.lock().unwrap().layout != layout;
+                let (mismatch, pos) = {
+                    let sg = s.lock().unwrap();
+                    (sg.layout != layout || sg.out_mono != out_mono, sg.last_req)
+                };
                 if !mismatch {
                     s.lock().unwrap().last_touch = Instant::now();
                     return Ok(s.clone());
                 }
-                slog(&format!("ensure: 布局失配弃旧重建 item={item} dev={} layout={layout:?}", dev.key()));
+                if let Some((seq, _)) = pos {
+                    let k = seq.saturating_sub(2); // 缓冲前探回缩
+                    if k > 0 {
+                        resume_pos = Some((k, k as f64 * SEG_SECS as f64));
+                    }
+                }
+                slog(&format!("ensure: 布局/输出失配弃旧重建 item={item} dev={} layout={layout:?} mono={out_mono} resume={resume_pos:?}", dev.key()));
                 // 锁外处置——杀进程+移除，落入下方冷路径按新布局重开
                 drop(map);
                 let victim = {
@@ -819,9 +864,9 @@ impl TranscodeManager {
             // 错捞旧布局分片,新会话静默指向旧内容,用户看到的是字节级同一份
             // 错版转码（全幅SBS误选事故实证）。含布局则翻格式=换目录,
             // 翻回旧格式还能秒切保质期内缓存, TTL 统一兜底蒸发
-            relay_root().join(format!("{item:x}-{}-{layout:?}", dev.key()))
+            relay_root().join(format!("{item:x}-{}-{layout:?}{}", dev.key(), if out_mono { "-mono" } else { "" }))
         } else {
-            cache_dir(input.local_path().expect("local input for cache_dir"), dev, layout, remux)
+            cache_dir(input.local_path().expect("local input for cache_dir"), dev, layout, remux, out_mono)
         };
         // 冷命中——完成品缓存跨重启复用：零 ffmpeg 零等待，直接完成态会话。
         // 这是长片体验的结构性质变：Avatar 一生只转一次（v0.9.2 核心）
@@ -844,6 +889,8 @@ impl TranscodeManager {
                 last_restart: None,
                 dev,
                 remux,
+                out_mono,
+                last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral,
             }));
@@ -893,6 +940,8 @@ impl TranscodeManager {
                 last_restart: None,
                 dev,
                 remux,
+                out_mono,
+                last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral,
             }));
@@ -939,6 +988,16 @@ impl TranscodeManager {
         }
         if resume_at.is_none() {
             let _ = std::fs::remove_dir_all(&dir);
+            // 位置保留重建播种(v1.2): 全新目录+捕获到播放位置→
+            // 洞记账[0,K)防播放器回拖死等(洞内分片请求会触发seek_restart
+            // 回拉自愈),从K续号起转保持清单序号连续——
+            // 洞由monitor自然完成后的backfill链自动回填收敛
+            if let Some((k, t)) = resume_pos {
+                std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
+                record_hole(&dir, 0, k);
+                resume_at = Some((k, t));
+                slog(&format!("ensure: 位置保留重建播种 item={item} hole=[0,{k}) resume_t={t:.1}"));
+            }
         }
         std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir: {e}"))?;
         // 抢占标记——心跳由监控线程刷新（防长转码被误判孤儿）
@@ -953,7 +1012,7 @@ impl TranscodeManager {
             }
             return self.spawn_remux(item, dev, input.local_path().expect("remux is local-only"), ffmpeg, input_secs, &dir);
         }
-        let args = xcode_args(&prof, input, &dir, resume_at, None, layout, interlaced, src_fps);
+        let args = xcode_args(&prof, input, &dir, resume_at, None, layout, interlaced, src_fps, out_mono);
 
 
         // 预订 guard 持到本函数结束——覆盖 map 插入点，配额交接无缝
@@ -1016,6 +1075,8 @@ impl TranscodeManager {
             last_restart: None,
             dev,
             remux: false,
+                out_mono,
+                last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral,
         }));
@@ -1227,6 +1288,8 @@ impl TranscodeManager {
             last_restart: None,
             dev,
             remux: true,
+                out_mono: false,
+                last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
         }));
@@ -1277,6 +1340,15 @@ impl TranscodeManager {
 
     /// 触碰会话（segment 请求=活跃证据）
     /// 访问刷新——vod/分片消费必须 touch，否则长片播放中被 evict 断播
+    /// 播放位置回写——hls 分片处理器实证通道（v1.2 位置保留重建的输入证据）：
+    /// 播放器分片请求序号近似播放位置,失配重建按最近请求序号续转
+    pub fn note_seg_req(&self, item: u64, dev: DeviceKind, seq: u32) {
+        let map = self.sessions.lock().unwrap();
+        if let Some(s) = map.get(&(item, dev)) {
+            s.lock().unwrap().last_req = Some((seq, Instant::now()));
+        }
+    }
+
     pub fn touch(&self, item: u64, dev: DeviceKind) {
         let map = self.sessions.lock().unwrap();
         if let Some(s) = map.get(&(item, dev)) {
@@ -1911,7 +1983,7 @@ pub fn merged_playlist(dir: &Path) -> Option<String> {
     Some(out)
 }
 
-fn cache_key(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DFormat, remux: bool) -> String {
+fn cache_key(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DFormat, remux: bool, out_mono: bool) -> String {
     use std::hash::{Hash, Hasher};
     let canonical = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
     let (size, mtime) = std::fs::metadata(&canonical)
@@ -1931,7 +2003,9 @@ fn cache_key(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DForma
     // 立体眼=上下黑边；旧缓存全是非方形像素产物，必须全废重转
     // v8：setsar=1 反转为 setsar=1/2——v7 是误诊（DAR 3.33 反致半高黑边），
     // 播放器按整帧 DAR 定立体比例，须 1:2 使帧 DAR=屏比例 5:3；旧缓存全废
-    "v8".hash(&mut h);
+    // v9：out_mono 进 key+串流输出单眼化——v8 缓存无 mono 维度,
+    // 同输入同布局的 stereo/mono 产物会互踩,必须全废重转
+    "v9".hash(&mut h);
     canonical.to_string_lossy().hash(&mut h);
     size.hash(&mut h);
     mtime.hash(&mut h);
@@ -1940,11 +2014,12 @@ fn cache_key(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DForma
     // 不能只哈希 SEI 值（v1.0.2 前 Ou 与 OuReversed 同 fp=4 会互相污染缓存）
     (layout as u8).hash(&mut h);
     remux.hash(&mut h);
+    out_mono.hash(&mut h);
     format!("{:016x}", h.finish())
 }
 
-fn cache_dir(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DFormat, remux: bool) -> PathBuf {
-    cache_root().join(cache_key(input, dev, layout, remux))
+fn cache_dir(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DFormat, remux: bool, out_mono: bool) -> PathBuf {
+    cache_root().join(cache_key(input, dev, layout, remux, out_mono))
 }
 
 /// 测试/维护用——清除指定输入的全部缓存（两路径四设备全排列）
@@ -1953,7 +2028,8 @@ pub fn purge_cache_for(input: &Path) {
     for dev in [DeviceKind::N3ds, DeviceKind::Vita, DeviceKind::Psp, DeviceKind::Pc] {
         for remux in [false, true] {
             for &layout in crate::input3d::Input3DFormat::ALL {
-                let _ = std::fs::remove_dir_all(cache_dir(input, dev, layout, remux));
+                let _ = std::fs::remove_dir_all(cache_dir(input, dev, layout, remux, false));
+                let _ = std::fs::remove_dir_all(cache_dir(input, dev, layout, remux, true));
             }
         }
     }
@@ -2091,7 +2167,7 @@ mod tests {
         }
         let dev = crate::lanserver::device::DeviceKind::N3ds;
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(91, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(600.0), false, 0.0).expect("ensure");
+        let sess = tm.ensure(91, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(600.0), false, 0.0, false).expect("ensure");
         // 确定性测试窗——实证：Apple Silicon 上 640x480 testsrc 转码 ~46x 实时，
         // 600s 片 13s 转完（完成路径删 flag=测试永远输）。观看门控 SIGSTOP
         // 冻结转码：冻结进程永不完成，monitor 心跳照常（锁内直改 last_touch
@@ -2157,7 +2233,7 @@ mod tests {
         }
         let dev = crate::lanserver::device::DeviceKind::N3ds;
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(92, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(600.0), false, 0.0).expect("ensure");
+        let sess = tm.ensure(92, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(600.0), false, 0.0, false).expect("ensure");
         // 等首批分片落地（frontier>0——续转位置证据）
         let dir = sess.lock().unwrap().dir.clone();
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -2211,7 +2287,7 @@ mod tests {
     fn xcode_args_fps_cap() {
         use crate::input3d::Input3DFormat as I;
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let mk = |layout, fps| xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, layout, false, fps);
+        let mk = |layout, fps| xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, layout, false, fps, false);
         let rpos = |args: &[std::ffi::OsString]| {
             args.iter().position(|a| a == "-r").map(|i| args[i + 1].to_string_lossy().to_string())
         };
@@ -2231,7 +2307,7 @@ mod tests {
     #[test]
     fn xcode_args_hls_atomic_write() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let fi = flat.iter().position(|a| a == "-hls_flags").expect("hls_flags 必须存在");
         assert!(flat[fi + 1].contains("temp_file"), "原子写 flag: {}", flat[fi + 1]);
@@ -2259,7 +2335,7 @@ mod tests {
         }
         let dev = crate::lanserver::device::DeviceKind::N3ds;
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(92, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0).expect("ensure");
+        let sess = tm.ensure(92, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0, false).expect("ensure");
         let dir = sess.lock().unwrap().dir.clone();
         // 高频轮询 10s——捕捉写入中瞬间
         let mut saw_tmp = false;
@@ -2306,7 +2382,7 @@ mod tests {
     fn xcode_args_vt_branch_composition() {
         let mut prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         prof.use_vt = true;
-        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let joined = flat.join(" ");
         assert!(joined.contains("h264_videotoolbox"), "vt 编码器: {joined}");
@@ -2364,7 +2440,7 @@ mod tests {
         let tm = TranscodeManager::new();
         let dev = crate::lanserver::device::DeviceKind::N3ds;
         // 先起一次真会话拿到 cache 目录（hash 不可重建——只能查）
-        let s1 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0).expect("首次 ensure");
+        let s1 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0, false).expect("首次 ensure");
         let dir = s1.lock().unwrap().dir.clone();
         tm.kill_all();
         // 等残留 spawn 停
@@ -2377,7 +2453,7 @@ mod tests {
         }
         std::fs::write(dir.join("in-progress.flag"), "4000000").unwrap(); // 死 pid——不得误判他方活跃
         // ensure——必须进续转路径而非清零重来
-        let s2 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0).expect("续转 ensure");
+        let s2 = tm.ensure(42, dev, &video, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0, false).expect("续转 ensure");
         let _ = s2;
         // part 归档发生=续转路径实证
         assert!(dir.join("index_part0.m3u8").exists() || dir.join("index.m3u8").exists(),
@@ -2407,7 +2483,7 @@ mod tests {
         }
         let dev = crate::lanserver::device::DeviceKind::N3ds;
         // 按 key 公式定位缓存槽位并伪造"他方活跃"现场
-        let key = cache_key(&input, dev, crate::input3d::Input3DFormat::Flat2D, false);
+        let key = cache_key(&input, dev, crate::input3d::Input3DFormat::Flat2D, false, false);
         let dir = cache_root().join(&key);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2417,14 +2493,14 @@ mod tests {
         // in-progress.flag——本进程 pid=必然存活+新鲜
         std::fs::write(dir.join("in-progress.flag"), format!("{}", std::process::id())).unwrap();
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0)
+        let sess = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0, false)
             .expect("消费端 ensure");
         let sg = sess.lock().unwrap();
         assert!(sg.child.is_none(), "消费端不得持有转码进程——共享产物模式实证");
         assert_eq!(sg.dir, dir, "必须共享同一产物目录");
         drop(sg);
         // 二次 ensure——幂等返回同一会话（last_touch 刷新路径）
-        let sess2 = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0).expect("二次 ensure");
+        let sess2 = tm.ensure(77, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0, false).expect("二次 ensure");
         assert!(sess2.lock().unwrap().child.is_none(), "幂等共享");
         tm.kill_all();
         let _ = std::fs::remove_dir_all(&dir);
@@ -2451,7 +2527,7 @@ mod tests {
             assert!(st.status.success());
         }
         let dev = crate::lanserver::device::DeviceKind::N3ds;
-        let key = cache_key(&input, dev, crate::input3d::Input3DFormat::Flat2D, false);
+        let key = cache_key(&input, dev, crate::input3d::Input3DFormat::Flat2D, false, false);
         let dir = cache_root().join(&key);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2460,7 +2536,7 @@ mod tests {
         // 活锚——本进程 pid 制造合法消费端
         std::fs::write(dir.join("in-progress.flag"), format!("{}", std::process::id())).unwrap();
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(78, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0)
+        let sess = tm.ensure(78, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0, false)
             .expect("消费端 ensure");
         assert!(sess.lock().unwrap().child.is_none(), "消费端形态确认");
         // 对照组——生产者证据健在时不得误判 failed
@@ -2493,7 +2569,7 @@ mod tests {
             assert!(st.status.success());
         }
         let dev = crate::lanserver::device::DeviceKind::N3ds;
-        let key = cache_key(&input, dev, crate::input3d::Input3DFormat::Flat2D, false);
+        let key = cache_key(&input, dev, crate::input3d::Input3DFormat::Flat2D, false, false);
         let dir = cache_root().join(&key);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2502,7 +2578,7 @@ mod tests {
         // 死 pid（4M 不存在）——孤儿 flag
         std::fs::write(dir.join("in-progress.flag"), "4000000").unwrap();
         let tm = TranscodeManager::new();
-        let sess = tm.ensure(78, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0)
+        let sess = tm.ensure(78, dev, &input, &bins.ffmpeg, crate::input3d::Input3DFormat::Flat2D, Some(30.0), false, 0.0, false)
             .expect("ensure");
         // 必须自持转码进程（续转/重开生产者）——非消费端
         assert!(sess.lock().unwrap().child.is_some(), "死 pid 必须判孤儿——自持转码进程");
@@ -2563,7 +2639,7 @@ mod tests {
     #[test]
     fn xcode_args_backfill_limit_present() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, Some(12.5), crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, Some(12.5), crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let ti = flat.iter().position(|a| a == "-t").expect("limit 必须有 -t");
         assert_eq!(flat[ti + 1], "12.500", "限时毫秒精度");
@@ -2614,6 +2690,8 @@ mod tests {
             last_restart: None,
             dev: crate::lanserver::device::DeviceKind::N3ds,
             remux: false,
+            out_mono: false,
+            last_req: None,
             suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
         };
@@ -2660,6 +2738,8 @@ mod tests {
                 remux: false,
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
                 ephemeral: false,
+                out_mono: false,
+                last_req: None,
             }))
         };
         let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
@@ -2737,6 +2817,8 @@ mod tests {
                 remux: false,
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
                 ephemeral: false,
+                out_mono: false,
+                last_req: None,
             }))
         };
         let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
@@ -2810,6 +2892,8 @@ mod tests {
                 remux: false,
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
                 ephemeral: false,
+                out_mono: false,
+                last_req: None,
             }))
         };
         let spawn_sleep = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
@@ -2884,6 +2968,8 @@ mod tests {
             last_restart: None,
             dev: crate::lanserver::device::DeviceKind::N3ds,
             remux: false,
+            out_mono: false,
+            last_req: None,
             suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
         };
@@ -2900,13 +2986,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// mono 单眼提取 vf 参数级验证（v1.2 output3d 贯通）——
+    /// 几何: crop左眼+half家族解挤压+平面装盒无 setsar/无 frame-packing SEI;
+    /// 立体输出回归锁: setsar=1/2+frame-packing=3 必须在
+    #[test]
+    fn xcode_mono_vf_args() {
+        let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        use crate::input3d::Input3DFormat as I3;
+        let flat = |args: &[std::ffi::OsString]| args.iter().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");
+        let mk = |layout: I3, mono: bool| flat(&xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, layout, false, 0.0, mono));
+
+        // Sbs 全幅 mono——裁左眼+装盒,无 setsar 无 SEI
+        let s = mk(I3::Sbs, true);
+        assert!(s.contains("crop=iw/2:ih:0:0"), "全幅裁左眼: {s}");
+        assert!(!s.contains("setsar=1/2"), "mono 不得立体 SAR: {s}");
+        assert!(!s.contains("frame-packing"), "mono 不得立体 SEI: {s}");
+        assert!(!s.contains("scale=iw*2"), "全幅无需解挤压: {s}");
+
+        // SbsHalf mono——裁左眼+横向解挤压(挤压不还原=变形输出)
+        let s = mk(I3::SbsHalf, true);
+        assert!(s.contains("crop=iw/2:ih:0:0"), "半幅裁左眼: {s}");
+        assert!(s.contains("scale=iw*2:ih"), "半幅横向解挤压必需: {s}");
+
+        // Ou 全幅 mono——裁上半眼
+        let s = mk(I3::Ou, true);
+        assert!(s.contains("crop=iw:ih/2:0:0"), "OU裁上半: {s}");
+
+        // OuHalf mono——裁上半+纵向解挤压
+        let s = mk(I3::OuHalf, true);
+        assert!(s.contains("crop=iw:ih/2:0:0"), "OU半幅裁上半: {s}");
+        assert!(s.contains("scale=iw:ih*2"), "OU半幅纵向解挤压必需: {s}");
+
+        // 平面输入 mono——无裁剪纯装盒(归一化幂等)
+        let s = mk(I3::Flat2D, true);
+        assert!(!s.contains("crop="), "平面无眼可裁: {s}");
+
+        // 回归锁——立体输出路径不受 mono 改造污染
+        let s = mk(I3::Sbs, false);
+        assert!(s.contains("setsar=1/2"), "立体 SAR 必须在: {s}");
+        assert!(s.contains("frame-packing=3"), "立体 SEI 必须在: {s}");
+        assert!(!s.contains("crop="), "立体路径不得裁眼: {s}");
+    }
+
+    /// cache key mono 维度——同输入同布局 stereo/mono 必须分键(缓存互踩防线)
+    #[test]
+    fn cache_key_mono_dimension_splits() {
+        let dir = std::env::temp_dir().join(format!("ckmono-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("v.mkv");
+        std::fs::write(&f, b"x").unwrap();
+        let k1 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Sbs, false, false);
+        let k2 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Sbs, false, true);
+        assert_ne!(k1, k2, "stereo/mono 输出必须分键——同键=互踩缓存");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 串流 map specifier 回归锁——大写 V 排除封面（转换链同款 v1.0.1 修复）
     #[test]
     fn xcode_video_map_excludes_attached_pic() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         let args = xcode_args(
             &prof, &SessionInput::Local(std::path::PathBuf::from("/tmp/in.mkv")), std::path::Path::new("/tmp/x"),
-            None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0,
+            None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false,
         );
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         for w in flat.windows(2) {
@@ -2924,7 +3065,7 @@ mod tests {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         let args = xcode_args(
             &prof, &SessionInput::Local(std::path::PathBuf::from("/tmp/in.mkv")), dir,
-            Some((10, 40.0)), Some(20.0), crate::input3d::Input3DFormat::Flat2D, false, 0.0,
+            Some((10, 40.0)), Some(20.0), crate::input3d::Input3DFormat::Flat2D, false, 0.0, false,
         );
         let flat: Vec<String> = args.iter().map(|a| a.to_string_lossy().to_string()).collect();
         let joined = flat.join(" ");
@@ -2986,7 +3127,7 @@ mod tests {
             std::fs::copy(&asset, &input).expect("copy asset");
         }
         let tc = TranscodeManager::new();
-        let sess = tc.ensure(555, DeviceKind::N3ds, &input, &ff, crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0).expect("ensure");
+        let sess = tc.ensure(555, DeviceKind::N3ds, &input, &ff, crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0, false).expect("ensure");
         // 立即跳转 40s=seg10——frontier 0-1 记洞 [f,10)
         assert!(tc.seek_restart(555, DeviceKind::N3ds, 10), "seek_restart 应触发");
         {
@@ -3099,16 +3240,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("a.bin");
         std::fs::write(&f, b"x").unwrap();
-        let k1 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Flat2D, false);
-        let k2 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Flat2D, false);
+        let k1 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Flat2D, false, false);
+        let k2 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Flat2D, false, false);
         assert_eq!(k1, k2, "同输入同参数必须稳定");
-        let k3 = cache_key(&f, DeviceKind::Psp, crate::input3d::Input3DFormat::Flat2D, false);
+        let k3 = cache_key(&f, DeviceKind::Psp, crate::input3d::Input3DFormat::Flat2D, false, false);
         assert_ne!(k1, k3, "换设备档必须变 key");
-        let k4 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Flat2D, true);
+        let k4 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Flat2D, true, false);
         assert_ne!(k1, k4, "remux/重编码路径必须分 key");
         // 内容变（mtime/size 变）key 变——文件被替换后旧缓存自然失效
         std::fs::write(&f, b"xxxx").unwrap();
-        let k5 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Flat2D, false);
+        let k5 = cache_key(&f, DeviceKind::N3ds, crate::input3d::Input3DFormat::Flat2D, false, false);
         assert_ne!(k1, k5, "文件内容变化必须变 key");
     }
 
@@ -3126,7 +3267,7 @@ mod tests {
     #[test]
     fn ensure_requires_existing_input() {
         let m = TranscodeManager::new();
-        let r = m.ensure(1, DeviceKind::Psp, Path::new("/nonexistent/x.mp4"), Path::new("/bin/true"), crate::input3d::Input3DFormat::Flat2D, None, false, 0.0);
+        let r = m.ensure(1, DeviceKind::Psp, Path::new("/nonexistent/x.mp4"), Path::new("/bin/true"), crate::input3d::Input3DFormat::Flat2D, None, false, 0.0, false);
         assert!(r.is_err());
     }
 
@@ -3137,7 +3278,7 @@ mod tests {
         if !crate::test_support::ensure_e2e_assets() { return; }
         let input = crate::test_support::e2e_assets_dir().join("2d.mkv");
         let m = TranscodeManager::new();
-        let sess = m.ensure(999, DeviceKind::Psp, &input, &ff, crate::input3d::Input3DFormat::Flat2D, None, false, 0.0).expect("会话创建");
+        let sess = m.ensure(999, DeviceKind::Psp, &input, &ff, crate::input3d::Input3DFormat::Flat2D, None, false, 0.0, false).expect("会话创建");
         // 等 playlist 出现——veryfast 下数秒内
         let pl = sess.lock().unwrap().playlist();
         let mut waited = 0;
@@ -3169,14 +3310,14 @@ mod tests {
 
         // 冷命中实证——新 manager（模拟重启）ensure 同输入：零 ffmpeg 直接完成态
         let m2 = TranscodeManager::new();
-        let sess2 = m2.ensure(999, DeviceKind::Psp, &input, &ff, crate::input3d::Input3DFormat::Flat2D, None, false, 0.0).expect("冷命中会话");
+        let sess2 = m2.ensure(999, DeviceKind::Psp, &input, &ff, crate::input3d::Input3DFormat::Flat2D, None, false, 0.0, false).expect("冷命中会话");
         let sg2 = sess2.lock().unwrap();
         assert!(sg2.done, "冷命中必须立即完成态——重启复用是长片救赎");
         assert!(sg2.child.is_none(), "冷命中不起 ffmpeg");
         drop(sg2);
         m2.kill_all();
         // 清场——缓存目录删除，防污染后续测试的关键假设
-        let _ = std::fs::remove_dir_all(cache_dir(&input, DeviceKind::Psp, crate::input3d::Input3DFormat::Flat2D, false));
+        let _ = std::fs::remove_dir_all(cache_dir(&input, DeviceKind::Psp, crate::input3d::Input3DFormat::Flat2D, false, false));
     }
 
     /// SEI 扫描——Annex-B SEI NAL payload_type 45（frame_packing_arrangement）比特级证据。
@@ -3192,23 +3333,23 @@ mod tests {
     #[test]
     fn x264_params_frame_packing_constructed() {
         let prof3ds = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
-        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Sbs, false, 0.0);
+        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Sbs, false, 0.0, false);
         let pos = args.iter().position(|a| a == "-x264-params").expect("x264-params 应存在");
         let val = args[pos + 1].to_string_lossy();
         assert!(val.contains("frame-packing=3"), "SBS 应注入 type3: {val}");
         // OU→type3（v1.0.2：Ou 经 stereo3d 重排为 SBS 输出，SEI 恒 3——
         // 旧 type4 标记的是未重排的错误几何，3DS 按上下眼切会全错）
-        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Ou, false, 0.0);
+        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Ou, false, 0.0, false);
         let pos = args.iter().position(|a| a == "-x264-params").unwrap();
         assert!(args[pos + 1].to_string_lossy().contains("frame-packing=3"), "OU 重排后输出 SBS 应注入 type3");
         // 2D 不注入
-        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof3ds, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
         let pos = args.iter().position(|a| a == "-x264-params").unwrap();
         assert!(!args[pos + 1].to_string_lossy().contains("frame-packing"), "2D 不得注入 SEI");
         // 统一 x264 架构——任何设备档不得再出现 videotoolbox 编码器（v0.9.11 vt 退役）
         for dev in [crate::lanserver::device::DeviceKind::N3ds, crate::lanserver::device::DeviceKind::Psp, crate::lanserver::device::DeviceKind::Vita, crate::lanserver::device::DeviceKind::Pc] {
             let p = crate::lanserver::device::profile(dev);
-            let args = xcode_args(&p, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+            let args = xcode_args(&p, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
             assert!(!args.iter().any(|a| a.to_string_lossy().contains("h264_videotoolbox")), "{dev:?} 不应再用 vt 编码器");
             // hwaccel 解码卸载全设备在位
             assert!(args.iter().any(|a| a == "-hwaccel"), "{dev:?} 应有 hwaccel 解码");
@@ -3224,13 +3365,13 @@ mod tests {
         // v1.0.1 实证轮——串流链隔行接线回归锁：yadif 必须在 scale 之前
         // （缩放混合场间错位后梳齿纹永久烧入——顺序即正确性本身）
         let prof = device::profile(DeviceKind::Psp);
-        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), std::path::Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, true, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), std::path::Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, true, 0.0, false);
         let pos = args.iter().position(|a| a == "-vf").expect("-vf 必在");
         let vf = args[pos + 1].to_string_lossy().to_string();
         assert!(vf.starts_with("yadif,"), "隔行输入 vf 必须 yadif 起手: {vf}");
         assert!(vf.find("yadif").unwrap() < vf.find("scale").unwrap(), "yadif 必须先于 scale: {vf}");
         // 渐进输入不得插入（白插 yadif 是画质净损失）
-        let args2 = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), std::path::Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args2 = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), std::path::Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
         let pos2 = args2.iter().position(|a| a == "-vf").unwrap();
         assert!(!args2[pos2 + 1].to_string_lossy().contains("yadif"), "渐进输入禁插 yadif");
     }
@@ -3239,7 +3380,7 @@ mod tests {
     fn stereo_scale_full_frame_constructed() {
         let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
         // 立体——强制拉伸到整框，不保 AR
-        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Sbs, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Sbs, false, 0.0, false);
         let pos = args.iter().position(|a| a == "-vf").unwrap();
         let vf = args[pos + 1].to_string_lossy().to_string();
         assert!(vf.starts_with("scale=800:240"), "立体帧必须整帧拉伸满框: {vf}");
@@ -3252,13 +3393,13 @@ mod tests {
             (crate::input3d::Input3DFormat::OuHalf, "stereo3d=abl:sbsl,scale=iw:ih*2:force_divisible_by=2,scale=800:240"),
             (crate::input3d::Input3DFormat::OuHalfReversed, "stereo3d=abr:sbsl,scale=iw:ih*2:force_divisible_by=2,scale=800:240"),
         ] {
-            let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, layout, false, 0.0);
+            let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, layout, false, 0.0, false);
             let pos = args.iter().position(|a| a == "-vf").unwrap();
             let vf_ou = args[pos + 1].to_string_lossy().to_string();
             assert!(vf_ou.starts_with(expect), "{layout:?} vf 必须 {expect}: {vf_ou}");
         }
         // 平面——装盒等比维持（防放大+宏块率纪律）
-        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0);
+        let args = xcode_args(&prof, &SessionInput::Local(std::path::PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
         let pos = args.iter().position(|a| a == "-vf").unwrap();
         let vf2d = args[pos + 1].to_string_lossy().to_string();
         assert!(vf2d.contains("force_original_aspect_ratio"), "平面片保持装盒等比: {vf2d}");
@@ -3302,6 +3443,8 @@ mod tests {
                 last_restart: None,
                 dev: DeviceKind::N3ds,
                 remux: false,
+                out_mono: false,
+                last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
             }));
@@ -3388,6 +3531,8 @@ mod tests {
                 last_restart: None,
                 dev: DeviceKind::N3ds,
                 remux,
+                out_mono: false,
+                last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
             }));
@@ -3416,6 +3561,8 @@ mod tests {
             last_restart: None,
             dev: DeviceKind::N3ds,
             remux: false,
+            out_mono: false,
+            last_req: None,
             suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
         }));
@@ -3470,8 +3617,8 @@ mod tests {
         std::fs::copy(&asset, &input2d).unwrap();
 
         let m = TranscodeManager::new();
-        let sess3d = m.ensure(501, DeviceKind::N3ds, &input3d, &ff, crate::input3d::Input3DFormat::Sbs, None, false, 0.0).expect("3d 会话");
-        let sess2d = m.ensure(502, DeviceKind::N3ds, &input2d, &ff, crate::input3d::Input3DFormat::Flat2D, None, false, 0.0).expect("2d 会话");
+        let sess3d = m.ensure(501, DeviceKind::N3ds, &input3d, &ff, crate::input3d::Input3DFormat::Sbs, None, false, 0.0, false).expect("3d 会话");
+        let sess2d = m.ensure(502, DeviceKind::N3ds, &input2d, &ff, crate::input3d::Input3DFormat::Flat2D, None, false, 0.0, false).expect("2d 会话");
         // 等两边第一分片落盘
         let dir3d = sess3d.lock().unwrap().dir.clone();
         let dir2d = sess2d.lock().unwrap().dir.clone();

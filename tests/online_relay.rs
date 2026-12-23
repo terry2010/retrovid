@@ -76,6 +76,7 @@ fn relay_sweep_evaporates_ephemeral() {
         retrovid::input3d::Input3DFormat::Flat2D,
         Some(60.0),
         30.0,
+        false,
     );
     let Ok(sess) = sess else { return };
     let dir = sess.lock().unwrap().dir.clone();
@@ -105,9 +106,9 @@ fn relay_dir_scoped_by_layout() {
     let item = lanserver::online::ONLINE_ID_BASE + 77;
     // 同 item/dev 先 Flat2D 后 Sbs——第二发触发失配弃旧重建
     let s1 = tm.ensure_relay(item, lanserver::device::DeviceKind::N3ds, "http://127.0.0.1:1/nothing.mp4", None, "", &ff,
-        retrovid::input3d::Input3DFormat::Flat2D, Some(60.0), 30.0).expect("s1");
+        retrovid::input3d::Input3DFormat::Flat2D, Some(60.0), 30.0, false).expect("s1");
     let s2 = tm.ensure_relay(item, lanserver::device::DeviceKind::N3ds, "http://127.0.0.1:1/nothing.mp4", None, "", &ff,
-        retrovid::input3d::Input3DFormat::Sbs, Some(60.0), 30.0).expect("s2");
+        retrovid::input3d::Input3DFormat::Sbs, Some(60.0), 30.0, false).expect("s2");
     let d1 = s1.lock().unwrap().dir.clone();
     let d2 = s2.lock().unwrap().dir.clone();
     assert_ne!(d1, d2, "不同布局必须不同目录——否则冷命中错捞旧布局分片");

@@ -738,7 +738,11 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
     let Some(dir) = shared.transcoder.dir_of(id, d) else {
         return (StatusCode::NOT_FOUND, "no session").into_response();
     };
-    let path: PathBuf = dir.join(&seg);
+    // 可变绑定（v1.2 审计实证）——失配重建换代后新会话目录不同
+    // （layout/mono 双维都在 key），等待循环检查旧路径永假=
+    // 在途请求必吃 90s 超时。播放管线恒有 2-4 个在途请求,
+    // 翻转几乎必触发停滞——位置保留的无缝性被其对消
+    let mut path: PathBuf = dir.join(&seg);
     if !path.exists() {
         // 未来分片挂起服务（v0.9.8）+跳转驱动转码（v0.9.9）：
         // 近未来（gap 小）——挂起等顺序追赶，几秒收敛；
@@ -779,6 +783,11 @@ async fn hls_segment(State(shared): State<Arc<Shared>>, Path((id, dev, seg)): Pa
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            // 每圈重解析会话目录——重建换代后新世代产物在新目录,
+            // 同 seq 语义即新格式内容（正是请求者要的）
+            if let Some(d2) = shared.transcoder.dir_of(id, d) {
+                path = d2.join(&seg);
+            }
             if path.exists() {
                 super::transcode::slog(&format!("seg served-after-wait: item={id} seq={req_seq} waited {:?}", waited0.elapsed()));
                 break;

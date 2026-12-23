@@ -1203,3 +1203,50 @@ fn rapid_double_flip_carries_position() {
     let _ = std::fs::remove_dir_all(&dir3);
 }
 
+/// 在途分片请求重建存活审计实证（v1.2）——等待中的分片请求遭遇
+/// 失配重建换代: 旧版 dir 静态绑定永假=90s死等;修复后重解析新目录
+/// 秒级收敛。判别设计: 24s短片新世代快速完成→未修代码 done态退出
+/// 404(快败),修复后200携新格式内容(秒回)
+#[test]
+fn inflight_segment_request_survives_rebuild() {
+    let (ff, _) = match bins() { Some(b) => b, None => return };
+    let dir0 = std::env::temp_dir().join(format!("inflight-{}", std::process::id()));
+    std::fs::create_dir_all(&dir0).unwrap();
+    let input = dir0.join("v.mkv");
+    if !input.exists() {
+        let st = std::process::Command::new(&ff).args([
+            "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=24",
+            "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-crf", "28", "-c:a", "aac",
+            &input.to_string_lossy(),
+        ]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        if st.map(|s| !s.success()).unwrap_or(true) { return; }
+    }
+    use retrovid::input3d::Input3DFormat as I3;
+    let items = vec![ServeItem { id: 1, name: "v".into(), input_path: input.clone(), output_path: None, subtitle: retrovid::lanserver::SubtitleProjection::None, stereo: retrovid::lanserver::StereoKind::None, input3d: I3::Flat2D, output3d: retrovid::input3d::Output3DFormat::Mono2D, remote: None }];
+    let Some((mut srv, port)) = start_with_items(items) else { return };
+    // 世代A起转(playlist触发)
+    let (st, _, _) = http_get(port, "/live/1/3ds/index.m3u8", "x");
+    assert_eq!(st, 200, "playlist 200");
+    // 后台在途请求: seg5(远未来——世代A来不及产到)
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = http_get(port, "/live/1/3ds/seg00005.ts", "x");
+        let _ = tx.send(r.0);
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // 翻转触发重建——直接ensure异布局(等效playlist投影驱动)
+    let tm = &srv.shared.transcoder;
+    let _ = tm.ensure(1, retrovid::lanserver::device::DeviceKind::N3ds, &input, &ff, I3::Sbs, Some(24.0), false, 0.0, false);
+    // 裁决: 修复后25s内200(新世代seq5产出即serve);未修则90s超时或done态404
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    let mut status = None;
+    while std::time::Instant::now() < deadline {
+        if let Ok(s) = rx.try_recv() { status = Some(s); break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(status, Some(200), "在途请求必须200存活——重建重解析实证(未修=90s超时/404快败): {status:?}");
+    srv.stop();
+    let _ = std::fs::remove_dir_all(&dir0);
+}
+

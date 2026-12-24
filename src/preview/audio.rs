@@ -74,6 +74,7 @@ impl AudioPipe {
         seek_secs: f64,
         audio_track: Option<u32>,
         stop: Arc<AtomicBool>,
+        headers: Option<&str>,
     ) -> anyhow::Result<Self> {
         // 打开声卡（无声卡环境直接失败 → 上层静默降级）
         let mut stream = rodio::DeviceSinkBuilder::open_default_sink()
@@ -86,20 +87,34 @@ impl AudioPipe {
             None => "0:a:0".to_string(),
         };
 
-        let mut child = Command::new(&bins.ffmpeg)
-            .args([
-                "-hide_banner", "-loglevel", "error",
-                "-ss", &format!("{:.3}", seek_secs),
-                "-stream_loop", "-1",
-                "-i", &input.to_string_lossy(),
-                "-vn",
-                "-map", &map_arg,
-                "-f", "f32le",
-                "-acodec", "pcm_f32le",
-                "-ar", &SAMPLE_RATE.to_string(),
-                "-ac", &CHANNELS.to_string(),
-                "-",
-            ])
+        // 远程直链装甲——与视频管道同规（headers/重连/证书束三件套）
+        let mut args: Vec<String> = vec![
+            "-hide_banner".into(), "-loglevel".into(), "error".into(),
+            "-ss".into(), format!("{seek_secs:.3}"),
+        ];
+        crate::preview::video::apply_input_armor(&mut args, headers);
+        args.extend([
+            "-stream_loop".into(), "-1".into(),
+            "-i".into(), input.to_string_lossy().to_string(),
+            "-vn".into(),
+            "-map".into(), map_arg,
+            "-f".into(), "f32le".into(),
+            "-acodec".into(), "pcm_f32le".into(),
+            "-ar".into(), SAMPLE_RATE.to_string(),
+            "-ac".into(), CHANNELS.to_string(),
+            "-".into(),
+        ]);
+        let cert = if headers.is_some() {
+            crate::ffmpeg::ssl_cert_file_env()
+        } else {
+            None
+        };
+        let mut cmd = Command::new(&bins.ffmpeg);
+        if let Some((k, v)) = &cert {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
+            .args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .stdin(Stdio::null())

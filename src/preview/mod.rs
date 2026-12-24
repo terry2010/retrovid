@@ -55,10 +55,14 @@ impl PreviewPlayer {
         src_h: u32,
     ) -> anyhow::Result<()> {
         // 成品/普通文件按无压扁处理（Sbs 因子为 1.0）
-        self.open_with_subtitles(bins, input, seek_secs, audio_track, src_w, src_h, None, crate::input3d::Input3DFormat::Sbs)
+        self.open_with_subtitles(bins, input, seek_secs, audio_track, src_w, src_h, None, crate::input3d::Input3DFormat::Sbs, None, None)
     }
 
     /// 带字幕烧录的打开——`burn_ass` 为布局感知 ASS（按原始时间轴，配合 -copyts）
+    /// `headers`/`audio_input`：远程直链两件套（在线片测试预览）——
+    /// headers 注入反爬+重连装甲+证书束；audio_input 分离轨时音频管道
+    /// 改读独立音流 URL（B站 DASH 音视频分离），None 与视频同输入。
+    /// 本地均 None——零行为分叉
     #[allow(clippy::too_many_arguments)] // 媒体管线装配参数成组出现，结构体重构收益低于可读性损失
     pub fn open_with_subtitles(
         &mut self,
@@ -70,6 +74,8 @@ impl PreviewPlayer {
         src_h: u32,
         burn_ass: Option<&Path>,
         input3d: crate::input3d::Input3DFormat,
+        headers: Option<&str>,
+        audio_input: Option<&Path>,
     ) -> anyhow::Result<()> {
         self.stop();
         self.stop_flag = Arc::new(AtomicBool::new(false));
@@ -81,14 +87,15 @@ impl PreviewPlayer {
         let eff_w = (src_w as f64 * fx).max(1.0);
         let eff_h = (src_h as f64 * fy).max(1.0);
         let scale_h = ((eff_h * scale_w as f64 / eff_w) as u32) / 2 * 2;
-        match video::VideoPipe::spawn(bins, input, seek_secs, scale_w, scale_h, self.stop_flag.clone(), burn_ass) {
+        match video::VideoPipe::spawn(bins, input, seek_secs, scale_w, scale_h, self.stop_flag.clone(), burn_ass, headers) {
             Ok(vp) => self.video = Some(vp),
             Err(e) => tracing::warn!("视频预览管道失败: {e}"),
         }
 
-        // 音频管道（无音轨/无声卡静默降级）
+        // 音频管道（无音轨/无声卡静默降级）——分离轨远程片读独立音流
         if audio_track.is_some() {
-            match audio::AudioPipe::spawn(bins, input, seek_secs, audio_track, self.stop_flag.clone()) {
+            let ainput = audio_input.unwrap_or(input);
+            match audio::AudioPipe::spawn(bins, ainput, seek_secs, audio_track, self.stop_flag.clone(), headers) {
                 Ok(ap) => self.audio = Some(ap),
                 Err(e) => tracing::warn!("音频预览管道失败（静默降级）: {e}"),
             }

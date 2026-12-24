@@ -88,6 +88,19 @@ pub struct TestDialogState {
     out_bar_hover: bool,
     /// 首开自适应已完成（只贴合一次，尊重用户手动缩放）
     fit_done: bool,
+    /// 远程片解析态（在线视频源预览）——后台 yt-dlp 解析一次性结果：
+    /// 直链+反爬头+几何元数据。None=未发起/进行中
+    remote_rv: Option<crate::lanserver::remote::RemoteVideo>,
+    /// 解析结果通道（后台线程→UI 帧排水）
+    remote_rx: Option<std::sync::mpsc::Receiver<Result<crate::lanserver::remote::RemoteVideo, String>>>,
+    /// 解析失败显形（否则用户永远对着"加载中"猜——v1.2.2 前远程片
+    /// 源预览拿页面 URL 裸喂 ffmpeg 的悬空 bug 正是零显形）
+    remote_err: Option<String>,
+    /// 解析已发起守卫（reopen 每帧可能跑——只 spawn 一次）
+    remote_started: bool,
+    /// 解析到位后待重建旗——show() 帧首消费（reopen 在解析完成前空转,
+    /// 无此旗则直链到了也无人触发重建=第二种"永远加载中"）
+    pending_src_reopen: bool,
 }
 
 impl TestDialogState {
@@ -128,6 +141,11 @@ impl TestDialogState {
             src_bar_hover: false,
             out_bar_hover: false,
             fit_done: false,
+            remote_rv: None,
+            remote_rx: None,
+            remote_err: None,
+            remote_started: false,
+            pending_src_reopen: false,
         }
     }
 
@@ -205,10 +223,17 @@ impl TestDialogState {
             // 字幕签名监听：拖入字幕/切换源/调整样式 → 立即重建预览管道（保持当前位置）
             let sig = Self::sub_signature(&job);
             if sig != self.sub_signature {
-                let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
+                let duration = self.src_duration(state, &job);
                 self.seek_secs = self.play_pos(duration).clamp(0.0, (duration - 1.0).max(0.0));
                 self.reopen_source_preview(state, &job);
             }
+        }
+
+        // 远程解析到位重建——直链到达前的 reopen 全部空转（解析是后台线程，
+        // 完成时刻在帧间隙）,无此消费则远程片源预览永远停在"加载中"
+        if self.pending_src_reopen {
+            self.pending_src_reopen = false;
+            self.reopen_source_preview(state, &job);
         }
 
         // 更新纹理
@@ -227,8 +252,10 @@ impl TestDialogState {
             ui.horizontal(|ui| {
                 ui.label(crate::ui::theme::semibold(crate::ui::queue_panel::truncate_name(&job_for_params.file_name(), 30), crate::ui::theme::metrics::FONT_BODY));
                 let probe = state.probes.get(&self.job_id);
-                if let Some(p) = probe {
-                    ui.label(egui::RichText::new(human_duration(p.duration_secs)).size(crate::ui::theme::metrics::FONT_SMALL).color(colors::text_dim()));
+                let dur_shown = probe.map(|p| p.duration_secs)
+                    .or_else(|| if job.duration_us > 0 { Some(job.duration_us as f64 / 1e6) } else { None });
+                if let Some(d) = dur_shown {
+                    ui.label(egui::RichText::new(human_duration(d)).size(crate::ui::theme::metrics::FONT_SMALL).color(colors::text_dim()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button(icon_text(icons::LAYOUT, t!(state.lang(), "Layout"))).clicked() {
@@ -311,11 +338,96 @@ impl TestDialogState {
         self.reopen_source_preview(state, &job);
     }
 
+    /// 源时长统一真相链：probe（本地实测）→ job.duration_us（远程 entry
+    /// 元数据——probe 链不接远程条目）→ 60s 兜底
+    fn src_duration(&self, state: &AppState, job: &Job) -> f64 {
+        state.probes.get(&self.job_id).map(|p| p.duration_secs)
+            .or_else(|| if job.duration_us > 0 { Some(job.duration_us as f64 / 1e6) } else { None })
+            .unwrap_or(60.0)
+    }
+
+    /// 远程片解析排水+发起（在线视频源预览支撑）——每帧/重建前调用。
+    /// 解析成功即触发管道重建（直链到手前的 reopen 全是空转）
+    fn poll_remote_resolve(&mut self, state: &AppState, job: &Job) {
+        let done = match &self.remote_rx {
+            Some(rx) => rx.try_recv().ok(),
+            None => None,
+        };
+        if let Some(res) = done {
+            self.remote_rx = None;
+            match res {
+                Ok(rv) => {
+                    self.remote_rv = Some(rv);
+                    self.remote_err = None;
+                    self.pending_src_reopen = true;
+                }
+                Err(e) => {
+                    self.remote_err = Some(e);
+                }
+            }
+        }
+        // 发起守卫——远程条目+无结果+无错误+未发起 才 spawn
+        let Some(rmeta) = &job.remote else { return };
+        if self.remote_started || self.remote_rv.is_some() || self.remote_err.is_some() {
+            return;
+        }
+        // 共享缓存命中即免解析——worker 预解析成果直通（零 yt-dlp 零等待）
+        if let Some(cached) = &job.remote_rv {
+            self.remote_rv = Some(cached.clone());
+            return;
+        }
+        self.remote_started = true;
+        let Some(ytdlp) = crate::lanserver::remote::locate_ytdlp() else {
+            self.remote_err = Some("yt-dlp missing — cannot resolve remote video".into());
+            return;
+        };
+        let url = rmeta.url.clone();
+        let site = rmeta.site;
+        let proxy_mode = state.settings.proxy_mode.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.remote_rx = Some(rx);
+        std::thread::spawn(move || {
+            let proxy = crate::lanserver::proxysense::for_site(site, &proxy_mode);
+            let r = crate::lanserver::remote::resolve(&ytdlp, &url, proxy.as_deref())
+                .map_err(|e| match e {
+                    crate::lanserver::remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
+                    crate::lanserver::remote::RemoteError::Restricted => "video restricted (region/age/login)".to_string(),
+                    crate::lanserver::remote::RemoteError::Network(m) => format!("resolve failed: {m}"),
+                });
+            let _ = tx.send(r);
+        });
+    }
+
     /// 统一重建源预览管道：字幕签名评估 + ASS 生成 + 音量应用 + 位置基准重置
     fn reopen_source_preview(&mut self, state: &AppState, job: &Job) {
         let Some(bins) = &state.bins else { return };
+        // 远程分叉——页面 URL 不是媒体（v1.2.2 前裸喂 ffmpeg 永世"加载中"）：
+        // yt-dlp 解析 CDN 直链+反爬头后 ffmpeg 流式预览；解析未就绪=空转等排水
+        let remote_ready = if job.remote.is_some() {
+            // 共享缓存直通——检测 worker 预解析命中即零等待（8.9s yt-dlp
+            // 解析实证是开弹窗延迟主体）；未命中才走弹窗自解析通道
+            if self.remote_rv.is_none()
+                && let Some(cached) = &job.remote_rv {
+                    self.remote_rv = Some(cached.clone());
+                }
+            self.poll_remote_resolve(state, job);
+            self.remote_rv.clone()
+        } else {
+            None
+        };
+        if job.remote.is_some() && remote_ready.is_none() {
+            return; // 解析中/失败——UI 层按 remote_err/loading 显形
+        }
         let probe = state.probes.get(&self.job_id);
-        let (w, h) = probe.map(|p| (p.width, p.height)).unwrap_or((1920, 1080));
+        let (w, h) = probe.map(|p| (p.width, p.height))
+            .or_else(|| remote_ready.as_ref().and_then(|rv| {
+                if rv.width > 0 && rv.height > 0 {
+                    Some((rv.width as u32, rv.height as u32))
+                } else {
+                    None
+                }
+            }))
+            .unwrap_or((1920, 1080));
         let audio_track = Some(job.audio_track.unwrap_or(0));
 
         // 预览字幕：有字幕源即烧（mux 模式也近似预览最终效果）；
@@ -334,9 +446,17 @@ impl TestDialogState {
                 }
         self.sub_signature = Self::sub_signature(job);
 
+        let (input, headers, audio_input) = match &remote_ready {
+            Some(rv) => {
+                let vinput = std::path::PathBuf::from(&rv.video_url);
+                let ainput = rv.audio_url.as_ref().map(std::path::PathBuf::from);
+                (vinput, Some(rv.headers.as_str()), ainput)
+            }
+            None => (job.input.clone(), None, None),
+        };
         let _ = self.src_player.open_with_subtitles(
-            bins, &job.input, self.seek_secs, audio_track, w, h, self.preview_ass.as_deref(),
-            job.effective_input3d(),
+            bins, &input, self.seek_secs, audio_track, w, h, self.preview_ass.as_deref(),
+            job.effective_input3d(), headers, audio_input.as_deref(),
         );
         self.src_player.set_volume(self.volume);
         self.pos_base = self.seek_secs;
@@ -357,6 +477,11 @@ impl TestDialogState {
             SubtitleSource::None => None,
             SubtitleSource::External(p) => Some(p.clone()),
             SubtitleSource::Embedded { track } => {
+                // 远程条目跳过——job.input 是页面 URL 非媒体,ffmpeg 抽取=
+                // UI 线程网络往返注定失败（平台字幕本就是外挂非内嵌语义）
+                if job.remote.is_some() {
+                    return None;
+                }
                 let bins = state.bins.as_ref()?;
                 let out = crate::tempclean::secure_temp_subdir("retrovid_test").join(format!("preview_ext_{}_{}.srt", self.job_id, track));
                 if out.exists() {
@@ -470,6 +595,27 @@ impl TestDialogState {
 
     /// 测试桥：注入播放位置（v0.5.3 flake 修复——harness 测试确定性 seek）
     /// 注：不能 #[cfg(test)]——集成测试链接的是无 cfg(test) 的 lib
+    /// 测试桥：远程解析状态机驱动+观测（在线片源预览修复的回归锁）
+    #[doc(hidden)]
+    pub fn test_poll_remote(&mut self, state: &AppState, job: &crate::queue::Job) {
+        self.poll_remote_resolve(state, job);
+    }
+
+    #[doc(hidden)]
+    pub fn test_remote_err(&self) -> Option<String> {
+        self.remote_err.clone()
+    }
+
+    #[doc(hidden)]
+    pub fn test_remote_ready(&self) -> bool {
+        self.remote_rv.is_some()
+    }
+
+    #[doc(hidden)]
+    pub fn test_pending_reopen(&self) -> bool {
+        self.pending_src_reopen
+    }
+
     #[doc(hidden)]
     pub fn test_set_position(&mut self, secs: f64) {
         self.pos_base = secs;
@@ -540,7 +686,7 @@ impl TestDialogState {
         let avail = ui.available_width().min(1920.0);
         let aspect = self.src_texture.as_ref().map(|t| t.resolution()[1] as f32 / t.resolution()[0].max(1) as f32).unwrap_or(0.5);
         let size = egui::vec2(avail, avail * aspect);
-        let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
+        let duration = self.src_duration(state, job);
 
         // 视频画面——点击切换暂停/播放（#5）
         let mut toggled = false;
@@ -553,7 +699,11 @@ impl TestDialogState {
         } else {
             ui.allocate_ui(size, |ui| {
                 ui.centered_and_justified(|ui| {
-                    ui.small(t!(self.lang, "Loading…"));
+                    if let Some(e) = &self.remote_err {
+                        ui.small(format!("⚠ {e}"));
+                    } else {
+                        ui.small(t!(self.lang, "Loading…"));
+                    }
                 });
             });
         }
@@ -710,7 +860,7 @@ impl TestDialogState {
     }
 
     fn seek_relative(&mut self, state: &AppState, job: &Job, delta: f64) {
-        let duration = state.probes.get(&self.job_id).map(|p| p.duration_secs).unwrap_or(60.0);
+        let duration = self.src_duration(state, job);
         self.seek_secs = (self.play_pos(duration) + delta).clamp(0.0, (duration - 1.0).max(0.0));
         self.reopen_source_preview(state, job);
     }
@@ -994,6 +1144,7 @@ impl TestDialogState {
             }
         let spec = ConvertSpec {
             input: job.input.clone(),
+            input_headers: None,
             audio_input: None,
             output: output.clone(),
             preset: preset.clone(),
@@ -1027,8 +1178,36 @@ impl TestDialogState {
         let work_dir = crate::tempclean::secure_temp_subdir("retrovid_test");
         let lang_copy = self.lang;
 
+        // 远程直链两件套提前捕获——对话框预览解析态复用（通常已就绪=零延迟）；
+        // 未就绪则转换线程自行解析（worker 线程阻塞无妨,UX 无缝）
+        let dialog_rv = self.remote_rv.clone();
+        let proxy_mode = state.settings.proxy_mode.clone();
+
         std::thread::spawn(move || {
             let converter = Converter::new(bins).with_pid_slot(pid_slot);
+            // 远程分叉——job.input 是页面 URL 非媒体（v1.2.2 实证 TLS/cert 报错
+            // 链：裸喂 ffmpeg 注定失败）:解析 CDN 直链+反爬头流式转换。
+            // 复用预览解析结果;缺席则本线程自解析（proxy 感知）
+            let mut spec = spec;
+            if let Some(rmeta) = &job.remote {
+                let rv = dialog_rv.or_else(|| {
+                    let ytdlp = crate::lanserver::remote::locate_ytdlp()?;
+                    let proxy = crate::lanserver::proxysense::for_site(rmeta.site, &proxy_mode);
+                    crate::lanserver::remote::resolve(&ytdlp, &rmeta.url, proxy.as_deref()).ok()
+                });
+                match rv {
+                    Some(rv) => {
+                        spec.input = std::path::PathBuf::from(&rv.video_url);
+                        spec.audio_input = rv.audio_url.as_ref().map(std::path::PathBuf::from);
+                        spec.input_headers = Some(rv.headers.clone());
+                    }
+                    None => {
+                        let _ = tx.send(TestEvent::Failed(
+                            trf(lang_copy, "Remote resolve failed — cannot convert online video", &[])));
+                        return;
+                    }
+                }
+            }
             // 字幕准备
             let prep_job = {
                 let mut j = job.clone();
@@ -1038,8 +1217,7 @@ impl TestDialogState {
                 j.seek_secs = spec.seek_secs;
                 j
             };
-            let mut spec = spec;
-            match converter.prepare_subtitles(&job.input, &prep_job, &preset, &work_dir) {
+            match converter.prepare_subtitles(&spec.input, &prep_job, &preset, &work_dir) {
                 Ok(p) => {
                     spec.burn_ass_file = p.burn_ass;
                     spec.mux_ass_file = p.mux_ass;

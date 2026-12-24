@@ -103,6 +103,10 @@ pub struct RemoteVideo {
     pub audio_url: Option<String>,
     /// 源帧率——转码 fps 封顶判定需要（yt-dlp formats 元数据）；0=未知
     pub fps: f64,
+    /// 源几何——预览管道 aspect 正确性需要（formats 元数据免费字段，
+    /// 免 probe 二次网络往返）；0=未知（调用方回退默认画幅）
+    pub width: i64,
+    pub height: i64,
     /// ffmpeg `-headers` 格式（"K: v\r\n" 串）——实证：B站 CDN 无浏览器
     /// UA+Referer 必 403（2026-12 探针矩阵：bare/Lavf/noref 全 403，
     /// browser+ref 206）。yt-dlp format JSON 自带所需头，照抄即浏览器形态
@@ -260,6 +264,7 @@ fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, 
     #[derive(Clone)]
     struct Fmt {
         url: String,
+        width: i64,
         height: i64,
         vcodec: String,
         acodec: String,
@@ -287,6 +292,7 @@ fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, 
         let ac = f.get("acodec").and_then(|x| x.as_str()).unwrap_or("none");
         let e = Fmt {
             url,
+            width: f.get("width").and_then(|x| x.as_i64()).unwrap_or(0),
             height: f.get("height").and_then(|x| x.as_i64()).unwrap_or(0),
             vcodec: vc.to_string(),
             acodec: ac.to_string(),
@@ -357,6 +363,8 @@ fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, 
         video_url: chosen.url,
         audio_url,
         fps: chosen.fps,
+        width: chosen.width,
+        height: chosen.height,
     })
 }
 

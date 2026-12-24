@@ -53,6 +53,11 @@ pub struct Job {
     /// input 字段对远程条目=页面 URL 的 PathBuf 化（仅身份/查重用途，
     /// 磁盘上不存在——probe/直发链必须按 remote 分叉，禁止拿它当文件）
     pub remote: Option<RemoteEntry>,
+    /// 远程直链运行时缓存（不持久化）——检测/预览/转换三方共享：
+    /// yt-dlp 解析 8.9s 实证是远程交互延迟的 84%，任一消费者解析后
+    /// 写回即全员零等待（此前检测解析完丢弃、预览重新解析=双重付费）。
+    /// CDN 签名时效小时级,会话内缓存安全;正式转换下载相恒新鲜解析不受影响
+    pub remote_rv: Option<crate::lanserver::remote::RemoteVideo>,
 }
 
 impl Job {
@@ -77,6 +82,7 @@ impl Job {
             output3d: crate::input3d::Output3DFormat::Auto,
             error: None,
             remote: None,
+            remote_rv: None,
         }
     }
 

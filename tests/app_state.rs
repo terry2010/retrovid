@@ -613,13 +613,25 @@ fn scan_detect3d_dispatch_rules() {
     // Auto 未检测——应派发
     app.scan_detect3d();
     assert!(app.detect3d_queued.contains(&id), "Auto 远程条目必须派发检测");
-    // 手工指定后不派发
+    // 手工指定+无缓存——仍派发但纯预解析（8.9s yt-dlp 共享缓存纪律：
+    // 检测不需要≠直链不需要，弹窗预览/试转零等待资产）
     app.push_online_url(fake_entry("scan2"));
     let id2 = app.queue.jobs.iter().find(|j| j.remote.as_ref().map(|r| r.vid.contains("scan2")) == Some(true)).unwrap().id;
     app.queue.get_mut(id2).unwrap().input3d = retrovid::input3d::Input3DFormat::Sbs;
     app.detect3d_queued.clear();
     app.scan_detect3d();
-    assert!(!app.detect3d_queued.contains(&id2), "手工指定永不派发（手工优先纪律）");
+    assert!(app.detect3d_queued.contains(&id2), "手工指定无缓存=预解析派发（检测跳过但直链必取）");
+    // 缓存已齐（rv 写回）——零需求不派发
+    let job = app.queue.get_mut(id2).unwrap();
+    job.remote_rv = Some(retrovid::lanserver::remote::RemoteVideo {
+        entry: job.remote.clone().unwrap(),
+        video_url: "https://cdn.example.com/v.m4s".into(),
+        audio_url: None, fps: 30.0, width: 1920, height: 1080,
+        headers: "User-Agent: x\r\n".into(),
+    });
+    app.detect3d_queued.clear();
+    app.scan_detect3d();
+    assert!(!app.detect3d_queued.contains(&id2), "缓存齐+手工格式=零需求不派发");
 }
 
 #[test]

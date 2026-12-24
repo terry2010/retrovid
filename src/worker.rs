@@ -304,6 +304,13 @@ impl Converter {
             .stderr(Stdio::piped())
             .stdin(Stdio::null())
             .hide_console();
+        // 远程直链 SSL 证书束修正（在线片试转流式转换）——静态 ffmpeg openssl
+        // 默认搜索路径在 macOS 不存在，缺注入 CDN 全链 tls verify failed
+        // （detect 链 live 实证同一坑——v1.2.2 用户试转报错复现根因）
+        if spec.input_headers.is_some()
+            && let Some((k, v)) = crate::ffmpeg::ssl_cert_file_env() {
+                cmd.env(k, v);
+            }
         // burn 滤镜只引用裸文件名（filtergraph 转义无解——见 command.rs），
         // cwd 设为 ASS 所在目录使相对引用生效；输入/输出皆绝对路径不受影响
         if spec.burn_ass_file.is_some()
@@ -336,9 +343,14 @@ impl Converter {
         });
 
         // 进度读取循环
-        let duration_us = probe::probe(&self.bins.ffprobe, &spec.input)
-            .map(|p| (p.duration_secs * 1e6) as u64)
-            .unwrap_or(0);
+        let is_remote_input = spec.input.to_string_lossy().starts_with("http");
+        let duration_us = if is_remote_input {
+            0 // 远程直链——probe 无 headers 必 403 白耗往返;时长兜底链正确覆盖
+        } else {
+            probe::probe(&self.bins.ffprobe, &spec.input)
+                .map(|p| (p.duration_secs * 1e6) as u64)
+                .unwrap_or(0)
+        };
         let effective_duration_us = if let Some(t) = spec.duration_secs {
             let t_us = (t * 1e6) as u64;
             if duration_us > 0 { duration_us.min(t_us) } else { t_us }

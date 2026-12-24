@@ -48,6 +48,7 @@ fn spec_for(input: &Path, output: &Path) -> ConvertSpec {
     let job = Job::new(1, input.to_path_buf(), "3ds-2d".into());
     ConvertSpec {
         input: input.to_path_buf(),
+        input_headers: None,
         audio_input: None,
         output: output.to_path_buf(),
         preset: preset.clone(),
@@ -185,7 +186,7 @@ fn preview_video_pipe_produces_frames() {
     let input = make_input(&dir, "prev.mkv", 3);
     let b = bins();
     let stop = Arc::new(AtomicBool::new(false));
-    let mut pipe = retrovid::preview::video::VideoPipe::spawn(&b, &input, 0.0, 320, 180, stop.clone(), None)
+    let mut pipe = retrovid::preview::video::VideoPipe::spawn(&b, &input, 0.0, 320, 180, stop.clone(), None, None)
         .expect("视频管道启动");
     assert!(pipe.width > 0 && pipe.height > 0, "管道尺寸有效");
     // 等最多 3s 收帧
@@ -210,7 +211,7 @@ fn preview_audio_pipe_or_graceful_degrade() {
     // 最小断言（v1.0.12 P2）：前置契约——输入素材必须真实存在，否则双分支均空转
     assert!(input.exists(), "音频管道测试输入缺失: {}", input.display());
     // 无声卡环境应优雅失败（Err），有声卡则管道工作
-    match retrovid::preview::audio::AudioPipe::spawn(&b, &input, 0.0, Some(0), stop.clone()) {
+    match retrovid::preview::audio::AudioPipe::spawn(&b, &input, 0.0, Some(0), stop.clone(), None) {
         Ok(pipe) => {
             // 播放 500ms 验证不 panic
             std::thread::sleep(Duration::from_millis(500));

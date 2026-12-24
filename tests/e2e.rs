@@ -80,6 +80,7 @@ fn make_spec(preset_id: &str, input: &Path, output: &Path, input3d: Input3DForma
     let preset = reg.get(preset_id).unwrap().clone();
     ConvertSpec {
         input: input.to_path_buf(),
+        input_headers: None,
         audio_input: None,
         output: output.to_path_buf(),
         preset,

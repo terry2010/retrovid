@@ -265,6 +265,7 @@ fn completion_collision_shifts_not_overwrites() {
     let target = out_dir.join("movie.mp4");
     let mk_spec = || retrovid::ffmpeg::command::ConvertSpec {
         input: asset.clone(),
+        input_headers: None,
         audio_input: None,
         output: target.clone(),
         preset: preset.clone(),
@@ -448,6 +449,7 @@ fn convert_cancelled_cleans_part_file() {
     let preset = reg.get("3ds-2d").expect("preset").clone();
     let spec = retrovid::ffmpeg::command::ConvertSpec {
         input: input.clone(),
+        input_headers: None,
         audio_input: None,
         output: output.clone(),
         preset,

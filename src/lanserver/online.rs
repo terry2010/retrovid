@@ -155,6 +155,8 @@ mod tests {
             video_url: "https://cdn.example.com/v.mp4".into(),
             audio_url: None,
             fps: 30.0,
+            width: 1920,
+            height: 1080,
             headers: String::new(),
         };
         *reg.resolved.lock().unwrap() = Some(rv.clone());

@@ -8,6 +8,10 @@ use std::path::PathBuf;
 #[derive(Debug, Clone)]
 pub struct ConvertSpec {
     pub input: PathBuf,
+    /// 远程直链反爬头（ffmpeg -headers 串）——在线片试转流式转换通路。
+    /// Some 时注入 -headers+reconnect 装甲于媒体输入（视频/音频各一份,
+    /// ffmpeg 输入选项按 -i 逐一生效）+SSL 证书束 env；本地 None 零分叉
+    pub input_headers: Option<String>,
     /// 分离音频轨第二输入（URL Relay 远程转换——YouTube/B站高清格式
     /// 音视频分轨，下载落两个临时文件；-map 0:v + -map 1:a 配对）
     pub audio_input: Option<PathBuf>,
@@ -73,11 +77,27 @@ pub fn build_args(spec: &ConvertSpec) -> Vec<String> {
             args.push("-ss".into());
             args.push(format!("{:.3}", ss));
         }
+    // 远程装甲——媒体输入逐 -i 注入（输入选项按输入逐一生效）；
+    // 字幕输入是本地文件绝不注入（file 协议无 headers 选项 ffmpeg 硬拒在册）
+    if let Some(h) = &spec.input_headers {
+        crate::preview::video::apply_input_armor(&mut args, Some(h));
+    }
     args.push("-i".into());
     args.push(spec.input.to_string_lossy().to_string());
     // 分离音频轨第二输入（远程转换）——必须紧跟主输入：
     // ffmpeg 输入序号按 -i 出现序，音频轨恒为输入 1
     if let Some(ain) = &spec.audio_input {
+        // -ss 逐输入再生效——输入选项按 -i 逐一生效，主输入的 seek 不波及
+        // 音频输入（v1.2.2 用户实证：试转 seek 后视频从 30s 起而音频从 0 起
+        // ——音画两张皮,片头静音段被误报"没有音乐只有噪声"）
+        if let Some(ss) = spec.seek_secs
+            && ss > 0.0 {
+                args.push("-ss".into());
+                args.push(format!("{ss:.3}"));
+            }
+        if let Some(h) = &spec.input_headers {
+            crate::preview::video::apply_input_armor(&mut args, Some(h));
+        }
         args.push("-i".into());
         args.push(ain.to_string_lossy().to_string());
     }
@@ -490,6 +510,7 @@ mod tests {
         let preset = reg.get(preset_id).unwrap().clone();
         ConvertSpec {
             input: PathBuf::from("/in/movie.mkv"),
+            input_headers: None,
             audio_input: None,
             output: PathBuf::from("/out/movie.mkv"),
             preset,
@@ -508,6 +529,61 @@ mod tests {
             final_style: AssStyleSpec::default(),
             overwrite_ok: true,
         }
+    }
+
+    /// -ss 逐输入契约（v1.2.2 用户实证"没有音乐只有噪声"根修回归锁）——
+    /// 分离音轨时音频输入必须自带 seek（ffmpeg 输入选项逐 -i 生效）,
+    /// 否则视频从 seek 点起而音频从 0 起——片头静音段覆盖正片音乐
+    #[test]
+    fn build_args_seek_applies_per_media_input() {
+        let mut spec = spec_for("3ds-2d");
+        spec.input = PathBuf::from("/in/video.mp4");
+        spec.audio_input = Some(PathBuf::from("/in/audio.m4a"));
+        spec.seek_secs = Some(30.0);
+        let args = build_args(&spec);
+        let ss_count = args.iter().filter(|a| *a == "-ss").count();
+        assert_eq!(ss_count, 2, "双媒体输入必须各有一份 -ss: {}", args.join(" "));
+        // 每份 -ss 后随 30 秒值且都在某个 -i 前
+        let ss_pos: Vec<usize> = args.iter().enumerate()
+            .filter(|(_, a)| *a == "-ss").map(|(i, _)| i).collect();
+        let ipos: Vec<usize> = args.iter().enumerate()
+            .filter(|(_, a)| *a == "-i").map(|(i, _)| i).collect();
+        for sp in &ss_pos {
+            assert_eq!(args[sp + 1], "30.000", "seek 值正确");
+            assert!(ipos.iter().any(|ip| ip > sp), "-ss 必须先于某输入");
+        }
+        // 无分离轨单输入——只一份 -ss（本地行为不变）
+        let mut s2 = spec_for("3ds-2d");
+        s2.seek_secs = Some(15.0);
+        let a2 = build_args(&s2);
+        assert_eq!(a2.iter().filter(|a| *a == "-ss").count(), 1, "单输入单 -ss");
+    }
+
+    /// 远程装甲注入契约（在线片试转流式转换通路回归锁）——
+    /// headers 必须在每个媒体 -i 前（输入选项逐输入生效）;
+    /// 字幕输入是本地文件绝不注入（file 协议硬拒在册）;None 零分叉
+    #[test]
+    fn build_args_remote_armor_contract() {
+        let mut spec = spec_for("3ds-2d");
+        spec.input = PathBuf::from("https://cdn.example.com/v.m4s");
+        spec.audio_input = Some(PathBuf::from("https://cdn.example.com/a.m4s"));
+        spec.input_headers = Some("User-Agent: X\r\nReferer: R\r\n".into());
+        let args = build_args(&spec);
+        // 媒体输入两处 -i 各有一份 headers 前置
+        let ipos: Vec<usize> = args.iter().enumerate()
+            .filter(|(_, a)| *a == "-i").map(|(i, _)| i).collect();
+        let hpos: Vec<usize> = args.iter().enumerate()
+            .filter(|(_, a)| *a == "-headers").map(|(i, _)| i).collect();
+        assert!(ipos.len() >= 2, "视频+音频双输入: {ipos:?}");
+        assert_eq!(hpos.len(), 2, "每个媒体输入一份装甲: {hpos:?}");
+        for hp in &hpos {
+            assert!(ipos.iter().any(|ip| ip > hp), "headers 必须先于某个 -i（输入选项语义）");
+        }
+        assert!(args.iter().any(|a| a == "-reconnect"), "重连装甲在列");
+        // None 零分叉——本地行为不变性
+        let local = build_args(&spec_for("3ds-2d"));
+        assert!(!local.iter().any(|a| a == "-headers"), "本地绝不出 headers");
+        assert!(!local.iter().any(|a| a == "-reconnect"), "本地绝不出 reconnect");
     }
 
     /// fill_input_geometry 传播语义回归锁（2026-12-16 六轮审计）——

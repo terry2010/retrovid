@@ -188,6 +188,9 @@ pub struct ProbeEvent {
 pub struct Detect3dEvent {
     pub id: u64,
     pub detected: Option<crate::input3d::Input3DFormat>,
+    /// 解析直链共享缓存——检测/预览/转换三方复用（8.9s yt-dlp 实证
+    /// 是远程交互延迟主体,一次解析全员零等待）;解析失败 None
+    pub rv: Option<crate::lanserver::remote::RemoteVideo>,
 }
 
 /// 检测请求——proxy_mode 随请求快照(settings运行期可变)
@@ -196,6 +199,9 @@ pub struct Detect3dRequest {
     pub url: String,
     pub site: crate::lanserver::remote::Site,
     pub proxy_mode: String,
+    /// false=纯预解析（用户已手工指定格式——检测不需要但直链缓存
+    /// 仍是预览/转换的零等待资产）；true=检测+解析双使命
+    pub need_detect: bool,
 }
 
 /// 更新检查状态机（v1.0.1）——用户裁决：API 不可达/异常=按无新版处理
@@ -399,21 +405,29 @@ impl AppState {
             std::thread::spawn(move || {
                 let converter = Converter::new(bins);
                 while let Ok(req) = detect3d_work_rx.recv() {
-                    let detected = (|| {
+                    // 解析+检测分离——rv 无条件外传共享缓存（弹窗预览/试转零等待），
+                    // 检测仅在需要时跑（need_detect=false 的纯预解析请求零浪费）
+                    let rv: Option<crate::lanserver::remote::RemoteVideo> = (|| {
                         let ytdlp = crate::lanserver::remote::locate_ytdlp()?;
                         let proxy = crate::lanserver::proxysense::for_site(req.site, &req.proxy_mode);
-                        let rv = crate::lanserver::remote::resolve(&ytdlp, &req.url, proxy.as_deref()).ok()?;
+                        crate::lanserver::remote::resolve(&ytdlp, &req.url, proxy.as_deref()).ok()
+                    })();
+                    let detected = rv.as_ref().and_then(|rv| {
+                        if !req.need_detect {
+                            return None;
+                        }
                         let dur = rv.entry.duration_secs as f64;
                         if dur < 4.0 {
                             return None; // 太短采样无意义
                         }
                         converter.detect_content_stereo(&rv.video_url, dur, Some(&rv.headers))
-                    })();
+                    });
+                    let rv_out = rv;
                     crate::lanserver::transcode::slog(&format!(
                         "[detect3d] id={} result={:?}", req.id,
                         detected.map(|d| format!("{d:?}")).unwrap_or_else(|| "none".into())
                     ));
-                    if detect3d_result_tx.send(Detect3dEvent { id: req.id, detected }).is_err() {
+                    if detect3d_result_tx.send(Detect3dEvent { id: req.id, detected, rv: rv_out }).is_err() {
                         break;
                     }
                 }
@@ -757,10 +771,11 @@ impl AppState {
         }
         for job in &self.queue.jobs {
             let Some(rmeta) = &job.remote else { continue };
-            if !matches!(job.input3d, crate::input3d::Input3DFormat::Auto)
-                || job.detected3d.is_some()
-                || self.detect3d_queued.contains(&job.id)
-            {
+            let need_detect = matches!(job.input3d, crate::input3d::Input3DFormat::Auto)
+                && job.detected3d.is_none();
+            // 解析缓存缺失=预览/转换的 8.9s 重复付费——检测无关也预解析
+            let need_resolve = job.remote_rv.is_none();
+            if (!need_detect && !need_resolve) || self.detect3d_queued.contains(&job.id) {
                 continue;
             }
             self.detect3d_queued.insert(job.id);
@@ -769,6 +784,7 @@ impl AppState {
                 url: rmeta.url.clone(),
                 site: rmeta.site,
                 proxy_mode: self.settings.proxy_mode.clone(),
+                need_detect,
             });
         }
     }
@@ -780,6 +796,13 @@ impl AppState {
     pub fn drain_detect3d(&mut self) -> bool {
         let mut changed = false;
         while let Ok(ev) = self.detect3d_rx.try_recv() {
+            // 直链缓存写回——与检测独立（手工格式用户也享预解析零等待）
+            if let Some(rv) = ev.rv
+                && let Some(job) = self.queue.get_mut(ev.id)
+                    && job.remote_rv.is_none() {
+                        job.remote_rv = Some(rv);
+                        changed = true;
+                    }
             let Some(d) = ev.detected else { continue };
             let Some(job) = self.queue.get_mut(ev.id) else { continue };
             if matches!(job.input3d, crate::input3d::Input3DFormat::Auto) && job.detected3d.is_none() {
@@ -1095,6 +1118,7 @@ impl AppState {
         let work_dir = crate::tempclean::secure_temp_subdir("retrovid-subs");
         let spec = ConvertSpec {
             input: job.input.clone(),
+            input_headers: None,
             audio_input: None, // 远程分离轨时 worker 下载相填充
             output: output.clone(),
             preset: preset.clone(),

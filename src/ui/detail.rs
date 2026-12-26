@@ -79,7 +79,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
             ui.add_space(metrics::SPACE_XS);
 
             // 内容区：滚动区限高+剩余空间填充——按钮真正钉在底部（#12）
-            let btn_h = 104.0; // 两排按钮+分隔线+间距的真实占用（小号按钮排实测）
+            // 宽度判决前置——窄面板第二排溢出即升三排（重叠事故根修），
+            // 滚动区预切高度必须按同一判决留出第三排
+            let open_label = icon_text(icons::FOLDER_OPEN, t!(lang, "Open Folder"));
+            let remove_label = icon_text(icons::CLOSE, t!(lang, "Remove"));
+            let full_label = icon_text(icons::PLAY, t!(lang, "Full Conversion"));
+            let row2_need = measure_btn_row(ui, &[open_label.clone(), remove_label.clone(), full_label.clone()]);
+            let row2_fits = row2_need <= ui.available_width();
+            let btn_h = if row2_fits { 104.0 } else { 104.0 + 30.0 }; // 两排/三排+分隔线+间距实测占用
             let avail = ui.available_height();
             egui::ScrollArea::vertical()
                 .max_height((avail - btn_h).max(120.0))
@@ -145,8 +152,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                 }
             });
             ui.add_space(metrics::SPACE_XS);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            // 第二排自适应——egui 水平溢出不换行直接重叠（用户窄面板实证：
+            // Full Conversion 叠在 Remove 上）。宽度够=经典对话框范式
+            // （次级左/主确认右同排）；不够=主角独立行右对齐，零重叠优雅降级。
+            // 判决与滚动区预切同源（row2_fits），两态高度一致
+            let render_utility = |ui: &mut egui::Ui, state: &mut AppState| {
                 // 启用条件（用户裁决）：输出目录里有文件即可打开——不管是不是
                 // 本应用转换的。read_dir().next() 只取首项，大目录也是 O(1)
                 let dir = output_dir_of(state, &job);
@@ -154,7 +164,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                 // 时灰显而非假动作——2026-12-15 审计根修）。两因分别给 tooltip
                 let opener_ok = state.file_opener_available;
                 let openable = dir_nonempty(&dir) && opener_ok;
-                let btn = egui::Button::new(icon_text(icons::FOLDER_OPEN, t!(lang, "Open Folder"))).small();
+                let btn = egui::Button::new(open_label.clone()).small();
                 let resp = ui.add_enabled(openable, btn);
                 let resp = if !opener_ok {
                     resp.on_disabled_hover_text(t!(lang, "No file manager opener found — install xdg-utils (restart app after installing)"))
@@ -166,16 +176,48 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, test_dialog: &mut Option<Te
                 {
                     tracing::warn!("打开文件夹失败: {e}");
                 }
-                if ui.add_enabled(!is_running, egui::Button::new(icon_text(icons::CLOSE, t!(lang, "Remove"))).small()).clicked() {
+                if ui.add_enabled(!is_running, egui::Button::new(remove_label.clone()).small()).clicked() {
                     state.remove_job(id);
                 }
+            };
+            if row2_fits {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    render_utility(ui, state);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button_enabled(ui, !is_running, full_label.clone()).clicked() {
+                            state.start_job(id, None);
+                        }
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    render_utility(ui, state);
+                });
+                ui.add_space(metrics::SPACE_XS);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if primary_button_enabled(ui, !is_running, icon_text(icons::PLAY, t!(lang, "Full Conversion"))).clicked() {
+                    if primary_button_enabled(ui, !is_running, full_label.clone()).clicked() {
                         state.start_job(id, None);
                     }
                 });
-            });
+            }
         });
+}
+
+/// 按钮行宽度预算（纯测量，零分配）——egui 水平溢出不换行直接重叠
+/// （详情面板窄化实证事故），必须先知宽度再选布局。
+/// small/普通按钮水平规则相同：text+button_padding.x×2（egui 0.38 实证
+/// CLASS_SMALL 只削垂直 padding）——icon_text 已把图标编进字符串,
+/// galley 测量全串即真实宽度。buffer 覆盖字距舍入
+fn measure_btn_row(ui: &egui::Ui, labels: &[String]) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let pad = ui.spacing().button_padding.x * 2.0;
+    let spacing = 6.0; // 调用点 item_spacing.x 契约
+    let text_w: f32 = labels.iter().map(|l| {
+        ui.fonts_mut(|f| f.layout_no_wrap(l.clone(), font.clone(), egui::Color32::WHITE)).size().x + pad
+    }).sum();
+    text_w + spacing * labels.len().saturating_sub(1) as f32 + 4.0
 }
 
 // ——— 输入区（#13）：图标行+紧凑两行，点击展开完整信息 ———

@@ -1231,3 +1231,30 @@ fn detail_input_remote_has_copy_button() {
     harness.run_steps(2);
 }
 
+
+/// 动作按钮排零重叠回归锁（2026-12-24 用户实证事故——窄宽度下
+/// Full Conversion 叠在 Remove 上：egui 水平溢出不换行直接重叠）。
+/// 英文=最宽文案面（用户事故语言），多宽度矩阵裁决：
+/// 任意宽度下三主角按钮矩形两两零相交
+#[test]
+fn detail_action_buttons_never_overlap() {
+    use retrovid::ui::theme::icons;
+    for width in [500.0f32, 440.0, 395.0, 360.0] {
+        let Some(mut app) = app_with_real_job() else { return };
+        let id = app.queue.jobs[0].id;
+        app.selected = Some(id);
+        let mut harness = detail_harness(app);
+        harness.set_size(egui::vec2(width, 900.0));
+        harness.run_steps(3);
+        let full = harness.get_all_by_label_contains(icons::PLAY).next().map(|n| n.rect());
+        let remove = harness.get_all_by_label_contains(&format!("{}", icons::CLOSE)).next().map(|n| n.rect());
+        let open = harness.get_all_by_label_contains(icons::FOLDER_OPEN).next().map(|n| n.rect());
+        let (Some(fr), Some(rr), Some(or)) = (full, remove, open) else {
+            panic!("宽度 {width}: 三按钮必须全部渲染 full={full:?} remove={remove:?} open={open:?}");
+        };
+        assert!(!fr.intersects(rr),
+            "宽度 {width}: Full Conversion 与 Remove 零相交纪律 fr={fr:?} rr={rr:?}");
+        assert!(!fr.intersects(or),
+            "宽度 {width}: Full Conversion 与 Open Folder 零相交纪律 fr={fr:?} or={or:?}");
+    }
+}

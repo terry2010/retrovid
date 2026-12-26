@@ -104,6 +104,48 @@ fn queue_panel_empty_state() {
 
 
 #[test]
+fn queue_proxy_button_opens_per_site_panel_and_saves_independent() {
+    retrovid::test_support::isolate_config();
+    let mut app = AppState::new();
+    app.queue.jobs.clear();
+    app.selected = None;
+    app.settings.language = "en".into();
+    app.settings.default_preset = "3ds-sbs".into();
+    app.settings.proxy_mode = "direct".into();
+    app.settings.proxy_bilibili = "direct".into();
+    let mut harness = new_harness_sized!(
+        |ui: &mut egui::Ui, app: &mut AppState| {
+            ui::queue_panel::show(ui, app);
+        },
+        app
+    );
+    harness.run_steps(2);
+    click_label!(harness, "Proxy");
+    harness.run_steps(2);
+    assert_exists!(harness, "YouTube");
+    assert_exists!(harness, "bilibili");
+    let click_nth = |h: &Harness<'_, AppState>, label: &str, nth: usize| {
+        let mut nodes: Vec<_> = h.query_all_by_label_contains(label).collect();
+        nodes.sort_by_key(|n| {
+            let b = n.accesskit_node().data().bounds().unwrap_or_default();
+            (b.y0 as i64, b.x0 as i64)
+        });
+        nodes.get(nth).unwrap_or_else(|| panic!("缺节点 {label}#{nth}")).click();
+    };
+    // YouTube -> Auto（第一行）
+    click_nth(&harness, "Auto", 0);
+    harness.run_steps(2);
+    assert_eq!(harness.state().settings.proxy_mode, "auto", "YouTube 切换生效");
+    assert_eq!(harness.state().settings.proxy_bilibili, "direct", "B站不随之变化");
+    // Bilibili -> Custom（第二行）
+    click_nth(&harness, "Custom", 1);
+    harness.run_steps(2);
+    assert_eq!(harness.state().settings.proxy_bilibili, "http://127.0.0.1:7890", "B站自定义代理");
+    assert_eq!(harness.state().settings.proxy_mode, "auto", "YouTube 保持独立");
+}
+
+
+#[test]
 fn queue_card_preset_combo_changes() {
     let Some(app) = app_with_real_job() else { return };
     let id = app.queue.jobs[0].id;

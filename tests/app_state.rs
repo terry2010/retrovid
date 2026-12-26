@@ -635,6 +635,38 @@ fn scan_detect3d_dispatch_rules() {
 }
 
 #[test]
+fn set_proxy_setting_updates_only_target_site_and_invalidates_cache() {
+    let mut app = fresh_app();
+    app.settings.proxy_mode = "direct".into();
+    app.settings.proxy_bilibili = "direct".into();
+    let mut yt = fake_entry("ytproxy");
+    yt.site = Site::YouTube;
+    yt.url = "https://www.youtube.com/watch?v=ytproxy".into();
+    app.push_online_url(yt);
+    app.push_online_url(fake_entry("bproxy"));
+    for j in &mut app.queue.jobs {
+        if let Some(r) = &j.remote {
+            j.remote_rv = Some(retrovid::lanserver::remote::RemoteVideo {
+                entry: r.clone(),
+                video_url: "https://cdn.example.com/x".into(),
+                audio_url: None, fps: 30.0, width: 1920, height: 1080,
+                headers: String::new(),
+            });
+        }
+    }
+    app.set_proxy_setting(Site::YouTube, "http://127.0.0.1:7890".into());
+    assert_eq!(app.settings.proxy_mode, "http://127.0.0.1:7890");
+    assert_eq!(app.settings.proxy_bilibili, "direct", "B站设置不受影响");
+    let yt_job = app.queue.jobs.iter().find(|j| j.remote.as_ref().is_some_and(|r| r.site == Site::YouTube)).unwrap();
+    let b_job = app.queue.jobs.iter().find(|j| j.remote.as_ref().is_some_and(|r| r.site == Site::Bilibili)).unwrap();
+    assert!(yt_job.remote_rv.is_none(), "目标站解析缓存必须失效");
+    assert!(b_job.remote_rv.is_some(), "另一站缓存保留");
+    app.set_proxy_setting(Site::Bilibili, "auto".into());
+    assert_eq!(app.settings.proxy_bilibili, "auto");
+    assert_eq!(app.settings.proxy_mode, "http://127.0.0.1:7890", "两站独立保存");
+}
+
+#[test]
 fn drain_detect3d_empty_noop() {
     let mut app = fresh_app();
     assert!(!app.drain_detect3d(), "空排水=false");

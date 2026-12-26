@@ -1157,10 +1157,10 @@ async fn online_search(
     let Some(ytdlp) = shared.online.ytdlp_path() else {
         return Html(pages::online_results(st, dev, &q, &[], Some("yt-dlp missing — online search unavailable".into()))).into_response();
     };
-    let proxy_setting = shared.online.proxy_setting.lock().unwrap().clone();
+    let proxy_prefs = shared.online.proxy_prefs.lock().unwrap().clone();
     let qc = q_trim.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let proxy = super::proxysense::for_site(st, &proxy_setting);
+        let proxy = super::proxysense::for_site(st, &proxy_prefs);
         remote::search(&ytdlp, st, &qc, proxy.as_deref(), 8)
     })
     .await;
@@ -1265,7 +1265,7 @@ async fn hls_playlist_remote(
     // 在详情面板改 3D 格式后的唯一生效通道，短路会让设定永远不落流
     {
         let ytdlp = shared.online.ytdlp_path();
-        let proxy_setting = shared.online.proxy_setting.lock().unwrap().clone();
+        let proxy_prefs = shared.online.proxy_prefs.lock().unwrap().clone();
         let page_url = rmeta.url.clone();
         let site = rmeta.site;
         let shared_c = shared.clone();
@@ -1282,7 +1282,7 @@ async fn hls_playlist_remote(
             let Some(yd) = ytdlp else {
                 return Err(remote::RemoteError::Network("yt-dlp missing".into()));
             };
-            let proxy = super::proxysense::for_site(site, &proxy_setting);
+            let proxy = super::proxysense::for_site(site, &proxy_prefs);
             let rv = remote::resolve(&yd, &page_url, proxy.as_deref())?;
             shared.resolve_cache.lock().unwrap().insert(page_url, (rv.clone(), std::time::Instant::now()));
             Ok(rv)
@@ -1309,8 +1309,8 @@ async fn hls_playlist_remote(
                 proxy,
             })
         };
-        let proxy_setting2 = shared.online.proxy_setting.lock().unwrap().clone();
-        let proxy = super::proxysense::for_site(rmeta.site, &proxy_setting2);
+        let proxy_prefs2 = shared.online.proxy_prefs.lock().unwrap().clone();
+        let proxy = super::proxysense::for_site(rmeta.site, &proxy_prefs2);
         let vkey = upstream_of(&rv.video_url, proxy.clone());
         let vurl = format!("http://127.0.0.1:{port}/relay/up/{vkey}");
         let aurl = rv.audio_url.as_deref().map(|a| {

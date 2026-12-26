@@ -525,6 +525,7 @@ pub mod icons {
     pub const CUBE: &str = ph::CUBE;
     pub const EXPAND: &str = ph::CARET_DOWN;
     pub const COLLAPSE: &str = ph::CARET_UP;
+    pub const PROXY: &str = ph::GLOBE;
 }
 
 /// 图标+文字组合（图标着色与文字一致，间距一致）

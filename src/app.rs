@@ -20,9 +20,9 @@ pub struct ConversionTask {
     pub preset: crate::presets::Preset,
     pub spec: ConvertSpec,
     /// 远程转换上下文（URL Relay——job.remote 存在时 Some）：
-    /// yt-dlp 路径+代理配置快照——worker 线程无 settings 通路，
+    /// yt-dlp 路径+分站代理配置快照——worker 线程无 settings 通路，
     /// 派发时快照同出口语义随任务走
-    pub remote_ctx: Option<(std::path::PathBuf, String)>,
+    pub remote_ctx: Option<(std::path::PathBuf, crate::lanserver::proxysense::ProxyPrefs)>,
     pub work_dir: PathBuf,
 }
 
@@ -193,12 +193,12 @@ pub struct Detect3dEvent {
     pub rv: Option<crate::lanserver::remote::RemoteVideo>,
 }
 
-/// 检测请求——proxy_mode 随请求快照(settings运行期可变)
+/// 检测请求——分站代理配置随请求快照(settings运行期可变)
 pub struct Detect3dRequest {
     pub id: u64,
     pub url: String,
     pub site: crate::lanserver::remote::Site,
-    pub proxy_mode: String,
+    pub proxy_prefs: crate::lanserver::proxysense::ProxyPrefs,
     /// false=纯预解析（用户已手工指定格式——检测不需要但直链缓存
     /// 仍是预览/转换的零等待资产）；true=检测+解析双使命
     pub need_detect: bool,
@@ -409,7 +409,7 @@ impl AppState {
                     // 检测仅在需要时跑（need_detect=false 的纯预解析请求零浪费）
                     let rv: Option<crate::lanserver::remote::RemoteVideo> = (|| {
                         let ytdlp = crate::lanserver::remote::locate_ytdlp()?;
-                        let proxy = crate::lanserver::proxysense::for_site(req.site, &req.proxy_mode);
+                        let proxy = crate::lanserver::proxysense::for_site(req.site, &req.proxy_prefs);
                         crate::lanserver::remote::resolve(&ytdlp, &req.url, proxy.as_deref()).ok()
                     })();
                     let detected = rv.as_ref().and_then(|rv| {
@@ -638,12 +638,60 @@ impl AppState {
     pub fn sync_online_state(&mut self) {
         let Some(srv) = &self.lan_server else { return };
         use crate::lanserver::remote::Site;
-        *srv.shared.online.proxy_setting.lock().unwrap() = self.settings.proxy_mode.clone();
+        *srv.shared.online.proxy_prefs.lock().unwrap() =
+            crate::lanserver::proxysense::ProxyPrefs::from_settings(&self.settings);
         {
             let mut terms = srv.shared.online.quick_terms.lock().unwrap();
             terms.insert(Site::YouTube, self.settings.quick_terms_youtube.clone());
             terms.insert(Site::Bilibili, self.settings.quick_terms_bilibili.clone());
         }
+    }
+
+    /// 读取单站代理配置（UI 显示/持久化）
+    pub fn proxy_setting(&self, site: crate::lanserver::remote::Site) -> &str {
+        use crate::lanserver::remote::Site;
+        match site {
+            Site::YouTube => &self.settings.proxy_mode,
+            Site::Bilibili => &self.settings.proxy_bilibili,
+        }
+    }
+
+    /// 修改单站代理配置——立即落盘 + 失效旧出口解析缓存（CDN 直链绑 IP，
+    /// 不清则新代理设置不会即时生效且旧观测 IP 派生的链接随机 403）+ 镜像运行中服务器
+    pub fn set_proxy_setting(&mut self, site: crate::lanserver::remote::Site, value: String) {
+        use crate::lanserver::remote::Site;
+        {
+            let slot = match site {
+                Site::YouTube => &mut self.settings.proxy_mode,
+                Site::Bilibili => &mut self.settings.proxy_bilibili,
+            };
+            if *slot == value {
+                return;
+            }
+            *slot = value;
+        }
+        if let Err(e) = self.settings.save() {
+            tracing::warn!("保存代理设置失败: {e}");
+        }
+        for job in &mut self.queue.jobs {
+            if job.remote.as_ref().is_some_and(|r| r.site == site) {
+                job.remote_rv = None;
+            }
+        }
+        if let Some(srv) = &self.lan_server {
+            let shared = &srv.shared;
+            if let Ok(mut cache) = shared.resolve_cache.lock() {
+                cache.retain(|url, _| crate::lanserver::remote::detect_site(url) != Some(site));
+            }
+            if let Ok(entries) = shared.online.entries.lock() {
+                for e in entries.values() {
+                    if e.meta.site == site {
+                        *e.resolved.lock().unwrap() = None;
+                    }
+                }
+            }
+        }
+        self.sync_online_state();
     }
 
     /// 启动恢复——settings.online_pushes → 远程队列条目（URL Relay 队列合并）。
@@ -717,14 +765,14 @@ impl AppState {
             return;
         };
         crate::lanserver::transcode::slog(&format!("[online] push worker spawn: {}", ytdlp.display()));
-        let proxy_setting = self.settings.proxy_mode.clone();
+        let proxy_prefs = crate::lanserver::proxysense::ProxyPrefs::from_settings(&self.settings);
         let (tx, rx) = std::sync::mpsc::channel();
         self.online_push_busy = true;
         self.online_push_error = None;
         self.online_push_rx = Some(rx);
         std::thread::spawn(move || {
             let site = crate::lanserver::remote::detect_site(&url).unwrap();
-            let proxy = crate::lanserver::proxysense::for_site(site, &proxy_setting);
+            let proxy = crate::lanserver::proxysense::for_site(site, &proxy_prefs);
             let r = crate::lanserver::remote::resolve(&ytdlp, &url, proxy.as_deref())
                 .map(|rv| rv.entry)
                 .map_err(|e| match e {
@@ -783,7 +831,7 @@ impl AppState {
                 id: job.id,
                 url: rmeta.url.clone(),
                 site: rmeta.site,
-                proxy_mode: self.settings.proxy_mode.clone(),
+                proxy_prefs: crate::lanserver::proxysense::ProxyPrefs::from_settings(&self.settings),
                 need_detect,
             });
         }
@@ -926,12 +974,12 @@ impl AppState {
         // canonical 名——站点+vid 消毒（文件名安全字符集）
         let stem = format!("{}-{}", rmeta.site.key(), rmeta.vid.replace(|c: char| !c.is_alphanumeric(), "_"));
         let cache = Self::websub_cache_dir();
-        let proxy_mode = self.settings.proxy_mode.clone();
+        let proxy_prefs = crate::lanserver::proxysense::ProxyPrefs::from_settings(&self.settings);
         let (tx, rx) = std::sync::mpsc::channel();
         self.sub_fetch_busy = true;
         self.sub_fetch_rx = Some(rx);
         std::thread::spawn(move || {
-            let proxy = crate::lanserver::proxysense::for_site(rmeta.site, &proxy_mode);
+            let proxy = crate::lanserver::proxysense::for_site(rmeta.site, &proxy_prefs);
             let r = crate::lanserver::remote::fetch_subtitles(&ytdlp, &rmeta.url, proxy.as_deref(), &cache, &stem);
             let _ = tx.send((id, r));
         });
@@ -1159,7 +1207,9 @@ impl AppState {
         let mut spec = spec;
         crate::ffmpeg::command::fill_input_geometry(&mut spec, probe_ref);
         let remote_ctx = if job.remote.is_some() {
-            crate::lanserver::remote::locate_ytdlp().map(|yd| (yd, self.settings.proxy_mode.clone()))
+            crate::lanserver::remote::locate_ytdlp().map(|yd| {
+                (yd, crate::lanserver::proxysense::ProxyPrefs::from_settings(&self.settings))
+            })
         } else {
             None
         };
@@ -1638,11 +1688,11 @@ fn process_task(
         let mut dl_temps: Vec<std::path::PathBuf> = Vec::new();
         if let Some(rmeta) = &task.job.remote {
             let phase_result = (|| -> Result<(), String> {
-                let Some((ytdlp, proxy_mode)) = &task.remote_ctx else {
+                let Some((ytdlp, proxy_prefs)) = &task.remote_ctx else {
                     return Err("yt-dlp missing — cannot resolve remote video".into());
                 };
                 let _ = tx.send(JobEvent::Log { id, line: format!("resolving {} …", rmeta.url) });
-                let proxy = crate::lanserver::proxysense::for_site(rmeta.site, proxy_mode);
+                let proxy = crate::lanserver::proxysense::for_site(rmeta.site, proxy_prefs);
                 let rv = crate::lanserver::remote::resolve(ytdlp, &rmeta.url, proxy.as_deref())
                     .map_err(|e| match e {
                         crate::lanserver::remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),

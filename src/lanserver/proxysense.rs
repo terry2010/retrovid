@@ -5,25 +5,59 @@
 //! 旅行换网。反 403 主武器是重解析不是切路——回退链在调用方编排。
 //!
 //! 裁决三级：
-//! 1. 用户显式设置（auto/direct/自定义 URL）最高优先
+//! 1. 用户显式设置（auto/direct/自定义 URL）最高优先——分站独立保存
 //! 2. auto 模式：系统代理探测→环境变量补充
-//! 3. Bilibili 恒直连（国内 CDN 过代理纯绕路）——不参与本体系
+//! 3. 默认 Bilibili=direct（空串哨兵），保持历史恒直连；用户可改为代理
 
 use super::remote::Site;
 
-/// 站点级出口裁决——返回 None=直连，Some=代理 URL
-pub fn for_site(site: Site, setting: &str) -> Option<String> {
-    if site == Site::Bilibili {
-        // 恒直连纪律——空串哨兵（显式直连）而非 None（自动/env 回退）：
-        // ureq/yt-dlp 的 env 自动探测在代理机器上会无声劫持 B站流量绕路
-        return Some(String::new());
-    }
-    for_youtube(setting)
+/// 分站代理配置快照——settings 持久化的内存投影。
+/// ProxyPrefs 随请求/任务传入 worker，避免线程持有 Settings 全局态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyPrefs {
+    /// YouTube 代理（对应 settings.proxy_mode）
+    pub youtube: String,
+    /// Bilibili 代理（对应 settings.proxy_bilibili）
+    pub bilibili: String,
 }
 
-/// YouTube 出口裁决——三态语义：
-/// "direct"=用户显式直连；URL 串（http:// 开头）=显式代理；其他（含 auto）=自动探测
-pub fn for_youtube(setting: &str) -> Option<String> {
+impl Default for ProxyPrefs {
+    fn default() -> Self {
+        Self {
+            youtube: "auto".into(),
+            bilibili: "direct".into(),
+        }
+    }
+}
+
+impl ProxyPrefs {
+    pub fn from_settings(s: &crate::settings::Settings) -> Self {
+        Self {
+            youtube: s.proxy_mode.clone(),
+            bilibili: s.proxy_bilibili.clone(),
+        }
+    }
+
+    /// 按站点取配置串（显示/快照/裁决的唯一分站入口）
+    pub fn setting_for(&self, site: Site) -> &str {
+        match site {
+            Site::YouTube => &self.youtube,
+            Site::Bilibili => &self.bilibili,
+        }
+    }
+}
+
+/// 站点级出口裁决——按站点取独立配置后裁决。
+/// 返回 None=自动（未检出，交给 env 默认），Some("")=显式直连，
+/// Some(url)=显式代理 URL
+pub fn for_site(site: Site, prefs: &ProxyPrefs) -> Option<String> {
+    resolve_setting(prefs.setting_for(site))
+}
+
+/// 单站点配置串→出口裁决——三态语义：
+/// "direct"=用户显式直连；URL 串（http(s)/socks 开头）=显式代理；
+/// 其他（含 auto）=自动探测（系统代理→env）
+pub fn resolve_setting(setting: &str) -> Option<String> {
     match setting {
         // 空串=显式直连哨兵（与 None=自动无果 区分——yt-dlp 语义见 remote.rs）
         "direct" => return Some(String::new()),
@@ -148,23 +182,39 @@ fn detect_windows_proxy() -> Option<String> {
 mod tests {
     use super::*;
 
-    /// v1.2.2 战役——裁决矩阵全覆盖
+    fn prefs(youtube: &str, bilibili: &str) -> ProxyPrefs {
+        ProxyPrefs { youtube: youtube.into(), bilibili: bilibili.into() }
+    }
+
+    /// v1.2.2 战役——裁决矩阵全覆盖 + 分站独立配置
     #[test]
-    fn for_site_bilibili_hardwired_direct() {
-        // 恒直连纪律——任何设置下 B站都是空串哨兵(显式直连)
-        for setting in ["direct", "auto", "http://127.0.0.1:7890", ""] {
-            assert_eq!(for_site(crate::lanserver::remote::Site::Bilibili, setting), Some(String::new()));
-        }
+    fn for_site_per_site_independent() {
+        let p = prefs("http://127.0.0.1:7890", "direct");
+        assert_eq!(for_site(Site::YouTube, &p).as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(for_site(Site::Bilibili, &p).as_deref(), Some(""), "B 站独立保持直连");
+        // 反方向——改 B 站代理不影响 YouTube
+        let p = prefs("direct", "socks5://127.0.0.1:1080");
+        assert_eq!(for_site(Site::YouTube, &p).as_deref(), Some(""), "YouTube 独立直连");
+        assert_eq!(for_site(Site::Bilibili, &p).as_deref(), Some("socks5://127.0.0.1:1080"));
     }
 
     #[test]
-    fn for_youtube_explicit_paths() {
-        assert_eq!(for_youtube("direct"), Some(String::new()), "显式直连哨兵");
-        assert_eq!(for_youtube("http://127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"), "显式代理原样");
-        assert_eq!(for_youtube("socks5://x:1").as_deref(), Some("socks5://x:1"));
+    fn default_prefs_preserve_legacy_behavior() {
+        let p = ProxyPrefs::default();
+        assert_eq!(p.youtube, "auto", "YouTube 默认自动探测");
+        assert_eq!(p.bilibili, "direct", "B 站默认显式直连");
+        assert_eq!(for_site(Site::Bilibili, &p).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn resolve_setting_explicit_paths() {
+        assert_eq!(resolve_setting("direct"), Some(String::new()), "显式直连哨兵");
+        assert_eq!(resolve_setting("http://127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"), "显式代理原样");
+        assert_eq!(resolve_setting("socks5://x:1").as_deref(), Some("socks5://x:1"));
+        assert_eq!(resolve_setting("https://proxy:8443").as_deref(), Some("https://proxy:8443"));
         // auto/空——走系统+env 探测,结果环境相关只验不 panic
-        let _ = for_youtube("auto");
-        let _ = for_youtube("");
+        let _ = resolve_setting("auto");
+        let _ = resolve_setting("");
     }
 
     #[test]
@@ -188,16 +238,12 @@ mod tests {
     }
 
     #[test]
-    fn bilibili_always_direct() {
-        // 空串哨兵=显式直连——env 代理机器上 B站流量不被劫持（三态语义）
-        assert_eq!(for_site(Site::Bilibili, "http://127.0.0.1:7890").as_deref(), Some(""));
-        assert_eq!(for_site(Site::Bilibili, "auto").as_deref(), Some(""));
-    }
-
-    #[test]
     fn explicit_setting_wins() {
-        assert_eq!(for_youtube("direct").as_deref(), Some(""));
-        assert_eq!(for_youtube("http://127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(resolve_setting("direct").as_deref(), Some(""));
+        assert_eq!(resolve_setting("http://127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"));
+        // B 站也可被用户显式配置代理
+        let p = prefs("auto", "http://127.0.0.1:7890");
+        assert_eq!(for_site(Site::Bilibili, &p).as_deref(), Some("http://127.0.0.1:7890"));
     }
 
     #[test]

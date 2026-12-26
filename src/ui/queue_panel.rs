@@ -57,15 +57,31 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             // 详情参数（3D 格式等）与本地文件同款编辑
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let input_w = (ui.available_width() - 150.0).max(160.0);
+                let lang = state.lang();
+                let add_label = crate::i18n::tr(lang, "Add URL").to_string();
+                let proxy_label = icon_text(icons::PROXY, crate::i18n::tr(lang, "Proxy"));
+                // 宽度预算：输入框 + 代理钮 + 添加链接钮同排不溢出
+                let btn_font = egui::TextStyle::Button.resolve(ui.style());
+                let btn_pad = ui.spacing().button_padding.x * 2.0;
+                let text_w = |s: &str| ui.fonts_mut(|f| {
+                    f.layout_no_wrap(s.to_owned(), btn_font.clone(), egui::Color32::WHITE).size().x + btn_pad
+                });
+                let input_w = (ui.available_width()
+                    - text_w(&add_label)
+                    - text_w(&proxy_label)
+                    - 6.0 * 2.0
+                    - 4.0)
+                    .max(120.0);
                 let resp = ui.add_sized(
                     [input_w, metrics::SPACE_LG],
                     egui::TextEdit::singleline(&mut state.online_push_input)
                         .hint_text(crate::i18n::tr(lang, "Paste YouTube / bilibili URL…")),
                 );
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let proxy_btn = ui.button(proxy_label);
+                proxy_popup(&proxy_btn, state);
                 let busy = state.online_push_busy;
-                if ui.add_enabled(!busy, egui::Button::new(crate::i18n::tr(lang, "Add URL"))).clicked() || (enter && !busy) {
+                if ui.add_enabled(!busy, egui::Button::new(add_label)).clicked() || (enter && !busy) {
                     state.start_online_push();
                 }
                 if busy {
@@ -355,6 +371,75 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 state.remove_job(id);
             }
         });
+}
+
+/// 代理面板——点击代理按钮弹出，分站独立选择（YouTube / bilibili）。
+/// 选择即时保存；自定义 URL 走文本输入，改动即时落盘。
+fn proxy_popup(anchor: &egui::Response, state: &mut AppState) {
+    egui::Popup::from_toggle_button_response(anchor)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(4.0)
+        .show(|ui| {
+            ui.set_min_width(300.0);
+            ui.label(semibold(t!(state.lang(), "Proxy"), metrics::FONT_HEADING));
+            ui.add_space(metrics::SPACE_XS);
+            proxy_site_controls(ui, state, crate::lanserver::remote::Site::YouTube, "YouTube");
+            ui.add_space(metrics::SPACE_SM);
+            proxy_site_controls(ui, state, crate::lanserver::remote::Site::Bilibili, "bilibili");
+        });
+}
+
+fn proxy_kind(setting: &str) -> &'static str {
+    match setting {
+        "auto" => "auto",
+        "direct" => "direct",
+        _ => "custom",
+    }
+}
+
+/// 单站代理控件：Auto（系统/环境）/ Direct / Custom（URL）
+fn proxy_site_controls(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    site: crate::lanserver::remote::Site,
+    title: &str,
+) {
+    let lang = state.lang();
+    ui.label(semibold(title, metrics::FONT_BODY).color(colors::text_dim()));
+    let current = state.proxy_setting(site).to_string();
+    let mut next = proxy_kind(&current).to_string();
+    let opts: [(String, &str); 3] = [
+        ("auto".into(), crate::i18n::tr(lang, "Auto")),
+        ("direct".into(), crate::i18n::tr(lang, "Direct")),
+        ("custom".into(), crate::i18n::tr(lang, "Custom")),
+    ];
+    let opts_ref: Vec<(String, &str)> = opts.iter().map(|(v, l)| (v.clone(), *l)).collect();
+    if crate::ui::theme::segmented(ui, &mut next, &opts_ref) {
+        let value = match next.as_str() {
+            "auto" => "auto".to_string(),
+            "direct" => "direct".to_string(),
+            _ => {
+                if proxy_kind(&current) == "custom" {
+                    current.clone()
+                } else {
+                    "http://127.0.0.1:7890".to_string()
+                }
+            }
+        };
+        state.set_proxy_setting(site, value);
+    }
+    let current = state.proxy_setting(site).to_string();
+    if proxy_kind(&current) == "custom" {
+        let mut url = current;
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut url)
+                .hint_text("http://127.0.0.1:7890")
+                .desired_width(ui.available_width().max(200.0)),
+        );
+        if resp.changed() {
+            state.set_proxy_setting(site, url);
+        }
+    }
 }
 
 pub fn truncate_name(name: &str, max: usize) -> String {

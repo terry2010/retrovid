@@ -35,8 +35,8 @@ pub struct OnlineState {
     pub quick_terms: Mutex<HashMap<Site, Vec<String>>>,
     /// yt-dlp 路径——启动时定位，None=功能禁用（页面给安装引导）
     pub ytdlp: Mutex<Option<std::path::PathBuf>>,
-    /// 代理配置镜像（三态："auto"|"direct"|URL）——proxysense 裁决的输入
-    pub proxy_setting: Mutex<String>,
+    /// 分站代理配置镜像（YouTube/Bilibili 各一份）——proxysense 裁决的输入
+    pub proxy_prefs: Mutex<super::proxysense::ProxyPrefs>,
 }
 
 impl Default for OnlineState {
@@ -47,7 +47,7 @@ impl Default for OnlineState {
             pinned_order: Mutex::new(Vec::new()),
             quick_terms: Mutex::new(HashMap::new()),
             ytdlp: Mutex::new(None),
-            proxy_setting: Mutex::new("auto".into()),
+            proxy_prefs: Mutex::new(super::proxysense::ProxyPrefs::default()),
         }
     }
 }
@@ -113,7 +113,7 @@ impl OnlineState {
 }
 
 /// 解析编排——播放触发时的按需解析（阻塞！调用方负责 spawn_blocking）。
-/// 会话内命中直接复用；Bilibili 恒直连，YouTube 走代理裁决
+/// 会话内命中直接复用；两站各自读取独立代理配置（YouTube/Bilibili）
 pub fn resolve_for_play(state: &OnlineState, entry: &OnlineEntry) -> Result<RemoteVideo, remote::RemoteError> {
     {
         let cached = entry.resolved.lock().unwrap();
@@ -124,7 +124,8 @@ pub fn resolve_for_play(state: &OnlineState, entry: &OnlineEntry) -> Result<Remo
     let Some(ytdlp) = state.ytdlp_path() else {
         return Err(remote::RemoteError::Network("yt-dlp missing".into()));
     };
-    let proxy = crate::lanserver::proxysense::for_site(entry.meta.site, &state.proxy_setting.lock().unwrap());
+    let prefs = state.proxy_prefs.lock().unwrap().clone();
+    let proxy = crate::lanserver::proxysense::for_site(entry.meta.site, &prefs);
     let rv = remote::resolve(&ytdlp, &entry.meta.url, proxy.as_deref())?;
     *entry.resolved.lock().unwrap() = Some(rv.clone());
     Ok(rv)

@@ -37,11 +37,15 @@ pub struct Settings {
     /// （sparkle 同款语义；空串=无跳过）。新版本发布自然解锁（字符串不等）
     #[serde(default)]
     pub update_skip_version: String,
-    /// 在线观看代理三态（URL Relay §4.5）——"auto"（默认自动探测）/
+    /// YouTube 代理三态（URL Relay §4.5）——"auto"（默认自动探测）/
     /// "direct"（显式直连）/URL 串（http://host:port 显式代理）。
-    /// Bilibili 恒直连不参与；仅作用于 YouTube 解析+拉流
+    /// 字段名保留历史命名；B 站独立配置在 proxy_bilibili
     #[serde(default = "default_proxy_mode")]
     pub proxy_mode: String,
+    /// Bilibili 代理三态（同 YouTube 语义）——默认 "direct"（显式直连 /
+    /// 空串哨兵）保持历史行为；用户在 URL 输入框旁代理面板中独立设置
+    #[serde(default = "default_proxy_bilibili")]
+    pub proxy_bilibili: String,
     /// 推送的在线视频——推送时已解析元数据（标题/时长/UP主），
     /// 链接是书签不是内容（合规边界内）
     #[serde(default)]
@@ -80,6 +84,10 @@ fn default_proxy_mode() -> String {
     "auto".into()
 }
 
+fn default_proxy_bilibili() -> String {
+    "direct".into()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -95,6 +103,7 @@ impl Default for Settings {
             update_last_attempt_day: String::new(),
             update_skip_version: String::new(),
             proxy_mode: default_proxy_mode(),
+            proxy_bilibili: default_proxy_bilibili(),
             online_pushes: Vec::new(),
             quick_terms_youtube: Vec::new(),
             quick_terms_bilibili: Vec::new(),
@@ -261,6 +270,29 @@ mod tests {
         let s = Settings::default();
         s.save_to(&p).unwrap();
         assert!(p.exists());
+    }
+
+    #[test]
+    fn proxy_settings_defaults_roundtrip_and_partial() {
+        let s = Settings::default();
+        assert_eq!(s.proxy_mode, "auto", "YouTube 默认自动探测");
+        assert_eq!(s.proxy_bilibili, "direct", "B站默认直连");
+        let dir = tmpdir("proxy");
+        let p = dir.join("s.toml");
+        let s2 = Settings {
+            proxy_mode: "http://127.0.0.1:7890".into(),
+            proxy_bilibili: "socks5://127.0.0.1:1080".into(),
+            ..Default::default()
+        };
+        s2.save_to(&p).unwrap();
+        let loaded = Settings::load_from(&p);
+        assert_eq!(loaded.proxy_mode, "http://127.0.0.1:7890");
+        assert_eq!(loaded.proxy_bilibili, "socks5://127.0.0.1:1080");
+        // 旧配置只含 proxy_mode——B站字段缺省回落直连
+        std::fs::write(&p, "proxy_mode = \"direct\"\n").unwrap();
+        let legacy = Settings::load_from(&p);
+        assert_eq!(legacy.proxy_mode, "direct");
+        assert_eq!(legacy.proxy_bilibili, "direct");
     }
 
     #[test]

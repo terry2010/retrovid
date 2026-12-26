@@ -221,6 +221,8 @@ fn zh(key: &'static str) -> &'static str {
         // —— 队列面板 ——
         "Video Queue" => "视频队列",
         "Add URL" => "添加链接",
+        "Proxy" => "代理",
+        "Direct" => "直连",
         "Platform subtitles (download)" => "平台字幕（下载）",
         "Platform subtitles (fetching…)" => "平台字幕（拉取中…）",
         "Paste YouTube / bilibili URL…" => "粘贴 YouTube/B站链接…",
@@ -474,6 +476,8 @@ fn ja(key: &'static str) -> &'static str {
         // —— 队列面板 ——
         "Video Queue" => "動画キュー",
         "Add URL" => "URLを追加",
+        "Proxy" => "プロキシ",
+        "Direct" => "直接",
         "Platform subtitles (download)" => "プラットフォーム字幕（ダウンロード）",
         "Platform subtitles (fetching…)" => "プラットフォーム字幕（取得中…）",
         "Paste YouTube / bilibili URL…" => "YouTube/bilibili のURLを貼り付け…",

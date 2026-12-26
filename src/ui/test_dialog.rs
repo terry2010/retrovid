@@ -383,11 +383,11 @@ impl TestDialogState {
         };
         let url = rmeta.url.clone();
         let site = rmeta.site;
-        let proxy_mode = state.settings.proxy_mode.clone();
+        let proxy_prefs = crate::lanserver::proxysense::ProxyPrefs::from_settings(&state.settings);
         let (tx, rx) = std::sync::mpsc::channel();
         self.remote_rx = Some(rx);
         std::thread::spawn(move || {
-            let proxy = crate::lanserver::proxysense::for_site(site, &proxy_mode);
+            let proxy = crate::lanserver::proxysense::for_site(site, &proxy_prefs);
             let r = crate::lanserver::remote::resolve(&ytdlp, &url, proxy.as_deref())
                 .map_err(|e| match e {
                     crate::lanserver::remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
@@ -1181,7 +1181,7 @@ impl TestDialogState {
         // 远程直链两件套提前捕获——对话框预览解析态复用（通常已就绪=零延迟）；
         // 未就绪则转换线程自行解析（worker 线程阻塞无妨,UX 无缝）
         let dialog_rv = self.remote_rv.clone();
-        let proxy_mode = state.settings.proxy_mode.clone();
+        let proxy_prefs = crate::lanserver::proxysense::ProxyPrefs::from_settings(&state.settings);
 
         std::thread::spawn(move || {
             let converter = Converter::new(bins).with_pid_slot(pid_slot);
@@ -1192,7 +1192,7 @@ impl TestDialogState {
             if let Some(rmeta) = &job.remote {
                 let rv = dialog_rv.or_else(|| {
                     let ytdlp = crate::lanserver::remote::locate_ytdlp()?;
-                    let proxy = crate::lanserver::proxysense::for_site(rmeta.site, &proxy_mode);
+                    let proxy = crate::lanserver::proxysense::for_site(rmeta.site, &proxy_prefs);
                     crate::lanserver::remote::resolve(&ytdlp, &rmeta.url, proxy.as_deref()).ok()
                 });
                 match rv {

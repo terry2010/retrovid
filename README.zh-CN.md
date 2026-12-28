@@ -1,18 +1,35 @@
-# RetroVid — 在 Nintendo 3DS、PSP 与 PS Vita 上看 YouTube、B站与本地视频
+# RetroVid 桌面版 — 在 Nintendo 3DS、PSP 与 PS Vita 上看 YouTube、B站与本地视频
 
-[English](README.md) · **简体中文** · [日本語](README.ja.md)
+[English](https://github.com/terry2010/retrovid/blob/main/README.md) · **简体中文** · [日本語](https://github.com/terry2010/retrovid/blob/main/README.ja.md)
 
-[![最新版本](https://img.shields.io/github/v/release/terry2010/retrovid)](../../releases)
-[![许可证: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](LICENSE)
+[![最新版本](https://img.shields.io/github/v/release/terry2010/retrovid)](https://github.com/terry2010/retrovid/releases)
+[![许可证: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
 [![平台](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#下载)
+[![Android 版](https://img.shields.io/badge/Android-RetroVid%20Android-3ddc84)](https://github.com/terry2010/retrovid-android)
 
-**RetroVid 是在复古掌机上看电影和视频最简单的方式。** 它有三种用法：
+**RetroVid 桌面版是在复古掌机上看电影和视频最简单的方式，支持 macOS、Windows 与 Linux。** 它有三种用法：
 
-1. **粘贴链接即刻看（在线串流）**——把 YouTube 或 Bilibili 链接粘进 RetroVid，实时转码直送掌机浏览器。**不下载、不等待、不占磁盘**——只有你看的那几分钟流经电脑。这是目前 Nintendo 3DS 上看 YouTube 唯一可行的方式。
+> **想在 Android 手机上用？** 请用 **[RetroVid Android](https://github.com/terry2010/retrovid-android)**——同款视频转换、局域网 HLS 串流与 YouTube/Bilibili 中继，完全在手机运行（Android 8.0+、arm64-v8a、Apache-2.0）。[Android 网站](https://terry2010.github.io/retrovid-android/) · [Android 下载](https://github.com/terry2010/retrovid-android/releases/latest)
+
+1. **粘贴链接即刻看（在线串流）**——把 YouTube 或 Bilibili 链接粘进 RetroVid，实时转码直送掌机浏览器。**不下载、不等待、不占磁盘**——只有你看的那几分钟流经电脑。这是目前 Nintendo 3DS 上看 YouTube 为数不多的实用方式之一。
 2. **WiFi 串流（局域网播放）**——在电脑上选中视频，用掌机浏览器打开 RetroVid 显示的局域网地址（或扫它的二维码），视频即刻播放。实时转码数秒内开始，拖动进度近乎即时，**在 New Nintendo 3DS/2DS 和 PS Vita 上无需任何破解、homebrew 或改装**。
 3. **转换为文件**——一键把普通视频转成掌机可用的格式：Nintendo 3DS 的 3D 左右格式 MKV、PSP 的 MP4、PS Vita 的 MKV。拷贝到 SD 卡即可离线播放。
 
-RetroVid 自带 ffmpeg——无需安装任何其他软件。支持 macOS、Windows、Linux，使用 Rust + egui 编写。
+RetroVid 桌面版自带 ffmpeg——无需安装任何其他软件。支持 macOS、Windows、Linux，使用 Rust + egui 编写。
+
+**速览：** RetroVid 桌面版（macOS/Windows/Linux，Rust + egui）可通过局域网把本地或在线视频串流到 New 3DS/2DS、PS Vita、PSP 浏览器，支持视频转换为 3DS/PSP/Vita 格式，内置 FFmpeg；许可证为 BSL-1.1（每个版本发布 4 年后转 Apache-2.0）。兄弟手机应用为 [RetroVid Android](https://github.com/terry2010/retrovid-android)（Android 8.0+、arm64-v8a、Apache-2.0）。
+
+## RetroVid 桌面版与 RetroVid Android 对比
+
+| | **RetroVid 桌面版**（本仓库） | **[RetroVid Android](https://github.com/terry2010/retrovid-android)** |
+|---|---|---|
+| 运行平台 | macOS、Windows、Linux | Android 8.0+ 手机/平板（arm64-v8a） |
+| 适合场景 | 大屏批量转换与桌面工作流 | 无电脑、随身使用、手机热点 |
+| 转换引擎 | 电脑内置静态 FFmpeg | 手机内置 FFmpeg 9.1（arm64） |
+| 共同点 | RetroVid 家族的行为基线 | 相同预设、3D 检测、HLS 串流、字幕与在线中继模型 |
+| 许可证 | BSL-1.1（每版本发布 4 年后转 Apache-2.0） | Apache-2.0 |
+| 下载 | [桌面版 Releases](https://github.com/terry2010/retrovid/releases/latest) | [Android APK Releases](https://github.com/terry2010/retrovid-android/releases/latest) |
+| 源码 | [terry2010/retrovid](https://github.com/terry2010/retrovid) | [terry2010/retrovid-android](https://github.com/terry2010/retrovid-android) |
 
 ![RetroVid 主窗口（中文）](.github/screenshots/main-zh.png)
 
@@ -46,7 +63,7 @@ RetroVid 自带 ffmpeg——无需安装任何其他软件。支持 macOS、Wind
 - **3DS 3D 视频**：自动检测 12 种 3D 片源（左右/上下/红蓝/半宽变体）→ 800×240 SBS MKV，适配 homebrew 3DS 播放器（topos / Video player for 3DS）
 - **老 3DS 专用预设**：400×240 MPEG-4 规格（`Old 3DS` 档）——老 3DS/2DS 只有软解，带不动 New 3DS 的 H.264 输出
 - **PSP / PS Vita**：480×272 MP4（AVC baseline），960×544 MKV（High profile）
-- **字幕硬烧录**：外挂或内嵌字幕轨直接烧进画面——这是在 3DS 上获得可读的中文字幕的唯一方式（3DS 浏览器字体缺简体字形）。SBS 片源支持带 3D 景深的双眼字幕
+- **字幕硬烧录**：外挂或内嵌字幕轨直接烧进画面——这是在 3DS 上获得可读中文字幕的可靠方式（3DS 浏览器字体缺简体字形）。SBS 片源支持带 3D 景深的双眼字幕
 - **音轨选择**：多音轨片源任选其一
 - **试转窗口**：带声音预览源片与输出，可试转任意 3s/5s/10s/30s 区间并保存样片
 - **批量队列**：拖放添加，顺序转换，`.part` 未完成文件保护，失败自动清理
@@ -63,7 +80,7 @@ brew install --cask terry2010/tap/retrovid
 
 cask 安装时自动清除 quarantine 标记——装完双击即开，无需任何额外操作。以后用 `brew upgrade --cask retrovid` 一键升级。
 
-或从 [Releases](../../releases) 直接下载安装包：macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。手动安装的 macOS 包为 ad-hoc 签名——macOS 15+ 首次启动后在系统设置 → 隐私与安全性中点"仍要打开"（macOS 14 及更早右键 → 打开）。Windows 上 SmartScreen 会因 exe 未签名告警——点"更多信息"→"仍要运行"。两者每台机器只需一次。
+或从 [Releases](https://github.com/terry2010/retrovid/releases) 直接下载安装包：macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。手动安装的 macOS 包为 ad-hoc 签名——macOS 15+ 首次启动后在系统设置 → 隐私与安全性中点"仍要打开"（macOS 14 及更早右键 → 打开）。Windows 上 SmartScreen 会因 exe 未签名告警——点"更多信息"→"仍要运行"。两者每台机器只需一次。
 
 ## 更新检查
 
@@ -136,8 +153,23 @@ cargo llvm-cov                # 覆盖率（门禁：≥90%）
 
 ### 支持哪些操作系统？
 
-macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。预编译包见 [Releases](../../releases) 页。
+macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。预编译包见 [Releases](https://github.com/terry2010/retrovid/releases) 页。
 
 ### RetroVid 免费吗？
 
-非商业使用免费，依据 Business Source License 1.1。不允许商业竞争。每个版本在发布四年后自动转换为 Apache-2.0。见 [LICENSE](LICENSE)。
+非商业使用免费，依据 Business Source License 1.1。不允许商业竞争。每个版本在发布四年后自动转换为 Apache-2.0。见 [LICENSE](https://github.com/terry2010/retrovid/blob/main/LICENSE)。
+
+### 有 Android 手机版吗？
+
+有——[RetroVid Android](https://github.com/terry2010/retrovid-android) 是兄弟 Android 应用（Android 8.0+、arm64-v8a、Apache-2.0）。它在手机上运行视频转换、局域网 HLS 串流和 YouTube/Bilibili 中继，并与 RetroVid 桌面版共享预设、设备档位与串流行为。桌面批量工作流用 RetroVid 桌面版；完全不用电脑时用 RetroVid Android。
+
+### 应该选桌面版还是 Android 版？
+
+需要 Mac / Windows / Linux 电脑、大屏和桌面批量转换时选 **RetroVid 桌面版**；需要 Android 8.0+ arm64 手机的随身无电脑方案（含手机热点串流）时选 **[RetroVid Android](https://github.com/terry2010/retrovid-android)**。
+
+## 相关项目
+
+- [RetroVid Android](https://github.com/terry2010/retrovid-android) — 兄弟 Android 应用（Apache-2.0）
+- [RetroVid Android 网站](https://terry2010.github.io/retrovid-android/) — 落地页、FAQ 与结构化数据
+- [RetroVid Android llms.txt](https://github.com/terry2010/retrovid-android/blob/main/llms.txt) — Android 版机器可读概述
+- [RetroVid 桌面版 llms.txt](https://github.com/terry2010/retrovid/blob/main/llms.txt) — 桌面版机器可读概述

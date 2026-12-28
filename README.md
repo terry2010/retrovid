@@ -1,18 +1,35 @@
-# RetroVid — Watch YouTube, Bilibili & Local Videos on Nintendo 3DS, PSP & PS Vita
+# RetroVid Desktop — Watch YouTube, Bilibili & Local Videos on Nintendo 3DS, PSP & PS Vita
 
-**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
+**English** · [简体中文](https://github.com/terry2010/retrovid/blob/main/README.zh-CN.md) · [日本語](https://github.com/terry2010/retrovid/blob/main/README.ja.md)
 
-[![Latest release](https://img.shields.io/github/v/release/terry2010/retrovid)](../../releases)
-[![License: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/terry2010/retrovid)](https://github.com/terry2010/retrovid/releases)
+[![License: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#download)
+[![Android companion](https://img.shields.io/badge/Android-RetroVid%20Android-3ddc84)](https://github.com/terry2010/retrovid-android)
 
-**RetroVid is the easiest way to watch movies and videos on retro handheld game consoles.** It works in three ways:
+**RetroVid Desktop is the easiest way to watch movies and videos on retro handheld game consoles from macOS, Windows or Linux.** It works in three ways:
 
-1. **Paste a link, watch instantly (online streaming)** — paste a YouTube or Bilibili URL into RetroVid and it streams straight to your console's browser, transcoded live. **No downloading, no waiting, no disk usage** — only the minutes you actually watch ever flow through your computer. This is currently the only practical way to watch YouTube on a Nintendo 3DS.
+> **On Android instead?** Use **[RetroVid Android](https://github.com/terry2010/retrovid-android)** — the sibling app that runs the same conversion, LAN HLS streaming and YouTube/Bilibili relay on an Android phone (Android 8.0+, arm64-v8a, Apache-2.0). [Android website](https://terry2010.github.io/retrovid-android/) · [Android releases](https://github.com/terry2010/retrovid-android/releases/latest)
+
+1. **Paste a link, watch instantly (online streaming)** — paste a YouTube or Bilibili URL into RetroVid and it streams straight to your console's browser, transcoded live. **No downloading, no waiting, no disk usage** — only the minutes you actually watch ever flow through your computer. This is one of the few practical ways to watch YouTube on a Nintendo 3DS today.
 2. **Stream over WiFi (LAN streaming)** — pick a video on your computer, point your console's browser at the local address RetroVid shows you (or scan its QR code), and the video plays. Live transcoding starts in seconds, seeking is near-instant, and **no homebrew, hacking, or modding is required on a New Nintendo 3DS/2DS or PS Vita**.
 3. **Convert to files** — turn ordinary videos into console-ready formats in one click: 3D side-by-side MKV for the Nintendo 3DS, MP4 for PSP, MKV for PS Vita. Copy to the SD card and play offline.
 
-RetroVid bundles its own ffmpeg — nothing else needs to be installed. It runs on macOS, Windows, and Linux, and is written in Rust with the egui GUI toolkit.
+RetroVid Desktop bundles its own ffmpeg — nothing else needs to be installed. It runs on macOS, Windows, and Linux, and is written in Rust with the egui GUI toolkit.
+
+**At a glance:** RetroVid Desktop (macOS/Windows/Linux, Rust + egui) streams local or online video to New 3DS/2DS, PS Vita and PSP browsers over LAN, converts videos to 3DS/PSP/Vita formats, bundles FFmpeg, and is BSL-1.1 (Apache-2.0 four years after each release). The sibling mobile app is [RetroVid Android](https://github.com/terry2010/retrovid-android) (Android 8.0+, arm64-v8a, Apache-2.0).
+
+## RetroVid Desktop vs RetroVid Android
+
+| | **RetroVid Desktop** (this repository) | **[RetroVid Android](https://github.com/terry2010/retrovid-android)** |
+|---|---|---|
+| Runs on | macOS, Windows, Linux | Android 8.0+ phone/tablet (arm64-v8a) |
+| Best for | Large-screen batch conversion and desktop workflow | No-PC, portable, phone-hotspot workflow |
+| Conversion engine | Bundled static FFmpeg on PC | Bundled FFmpeg 9.1 on-device (arm64) |
+| Shared behavior | Behavior baseline for the RetroVid family | Same presets, 3D detection, HLS streaming, subtitles and online-relay model |
+| License | BSL-1.1 (converts to Apache-2.0 four years after each release) | Apache-2.0 |
+| Download | [Desktop releases](https://github.com/terry2010/retrovid/releases/latest) | [Android APK releases](https://github.com/terry2010/retrovid-android/releases/latest) |
+| Source | [terry2010/retrovid](https://github.com/terry2010/retrovid) | [terry2010/retrovid-android](https://github.com/terry2010/retrovid-android) |
 
 ![RetroVid main window (English)](.github/screenshots/main-en.png)
 
@@ -46,7 +63,7 @@ RetroVid bundles its own ffmpeg — nothing else needs to be installed. It runs 
 - **3DS 3D video**: auto-detects 12 kinds of 3D sources (SBS / over-under / anaglyph / half-width variants) → 800×240 SBS MKV ready for homebrew 3DS video players (topos / Video player for 3DS)
 - **Old 3DS variants**: dedicated 400×240 MPEG-4 presets (`Old 3DS`) for the original 3DS/2DS models, whose software decoders can't keep up with the New-3DS H.264 output
 - **PSP / PS Vita**: 480×272 MP4 (AVC baseline), 960×544 MKV (High profile)
-- **Hardcoded subtitles**: external or embedded tracks burned into the picture — the only way to get readable Chinese subtitles on a 3DS, whose browser font lacks simplified Chinese glyphs. Dual-eye subtitles with 3D depth offset on SBS sources
+- **Hardcoded subtitles**: external or embedded tracks burned into the picture — the reliable way to get readable Chinese subtitles on a 3DS, whose browser font lacks simplified Chinese glyphs. Dual-eye subtitles with 3D depth offset on SBS sources
 - **Audio track selection**: pick any track from multi-audio sources
 - **Test conversion window**: preview source and output with sound, test-convert any 3s/5s/10s/30s range, save sample clips
 - **Batch queue**: drag & drop, sequential conversion, `.part` incomplete-file protection, automatic cleanup on failure
@@ -63,7 +80,7 @@ brew install --cask terry2010/tap/retrovid
 
 The cask automatically removes the quarantine flag on install, so the app opens on first double-click — no Gatekeeper dance. Upgrade anytime with `brew upgrade --cask retrovid`.
 
-Or download packages directly from [Releases](../../releases): macOS (.dmg), Windows (.zip), Linux (tar.gz). Manual macOS installs are ad-hoc signed — on macOS 15+ go to System Settings → Privacy & Security → "Open Anyway" after the first-launch dialog (right-click → Open on macOS 14 or earlier). On Windows, SmartScreen will warn because the exe is unsigned — click "More info" → "Run anyway". Both are once per machine.
+Or download packages directly from [Releases](https://github.com/terry2010/retrovid/releases): macOS (.dmg), Windows (.zip), Linux (tar.gz). Manual macOS installs are ad-hoc signed — on macOS 15+ go to System Settings → Privacy & Security → "Open Anyway" after the first-launch dialog (right-click → Open on macOS 14 or earlier). On Windows, SmartScreen will warn because the exe is unsigned — click "More info" → "Run anyway". Both are once per machine.
 
 ## Update Checks
 
@@ -136,8 +153,23 @@ Yes. External and embedded subtitle tracks are hardcoded into converted output. 
 
 ### Which operating systems are supported?
 
-macOS (.dmg), Windows (.zip), and Linux (tar.gz). Pre-built packages are on the [Releases](../../releases) page.
+macOS (.dmg), Windows (.zip), and Linux (tar.gz). Pre-built packages are on the [Releases](https://github.com/terry2010/retrovid/releases) page.
 
 ### Is RetroVid free?
 
-It is free for non-commercial use under the Business Source License 1.1. Commercial competition is not permitted. Each release converts automatically to Apache-2.0 four years after publication. See [LICENSE](LICENSE).
+It is free for non-commercial use under the Business Source License 1.1. Commercial competition is not permitted. Each release converts automatically to Apache-2.0 four years after publication. See [LICENSE](https://github.com/terry2010/retrovid/blob/main/LICENSE).
+
+### Is there an Android or mobile version of RetroVid?
+
+Yes — [RetroVid Android](https://github.com/terry2010/retrovid-android) is the sibling Android app (Android 8.0+, arm64-v8a, Apache-2.0). It runs conversion, LAN HLS streaming and YouTube/Bilibili relay entirely on the phone and shares presets, device profiles and streaming behavior with RetroVid Desktop. Use RetroVid Desktop for macOS/Windows/Linux batch workflows; use RetroVid Android when you want no PC.
+
+### Which RetroVid should I choose: Desktop or Android?
+
+Choose **RetroVid Desktop** for a Mac, Windows or Linux computer, a larger screen and desktop batch conversion. Choose **[RetroVid Android](https://github.com/terry2010/retrovid-android)** for a portable no-PC setup on Android 8.0+ arm64 phones, including phone-hotspot streaming.
+
+## Related project
+
+- [RetroVid Android](https://github.com/terry2010/retrovid-android) — sister Android app (Apache-2.0)
+- [RetroVid Android website](https://terry2010.github.io/retrovid-android/) — landing page, FAQ and structured data
+- [RetroVid Android llms.txt](https://github.com/terry2010/retrovid-android/blob/main/llms.txt) — machine-readable Android overview
+- [RetroVid Desktop llms.txt](https://github.com/terry2010/retrovid/blob/main/llms.txt) — machine-readable desktop overview

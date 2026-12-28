@@ -392,6 +392,7 @@ impl TestDialogState {
                 .map_err(|e| match e {
                     crate::lanserver::remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
                     crate::lanserver::remote::RemoteError::Restricted => "video restricted (region/age/login)".to_string(),
+                    crate::lanserver::remote::RemoteError::Verification => "video verification required (not a bot)".to_string(),
                     crate::lanserver::remote::RemoteError::Network(m) => format!("resolve failed: {m}"),
                 });
             let _ = tx.send(r);

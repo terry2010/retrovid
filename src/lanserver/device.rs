@@ -58,6 +58,8 @@ pub struct DeviceProfile {
     /// x264 私有参数——PSP 的 ref/bpyramid 保险在这里
     pub x264_params: &'static str,
     pub audio_bitrate: &'static str,
+    /// x264 speed preset（Android 1.0.0.25 对齐：N3DS 用 veryfast+CRF19 保清晰度）
+    pub preset: &'static str,
     pub crf: u8,
     /// VideoToolbox 硬编码率——vt 无 CRF 概念，按分辨率余量给足
     /// （x264 crf23 同分辨率实测码率的 2x 余量——硬编效率低但带宽换 CPU 值）
@@ -89,7 +91,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             max_w: 480, max_h: 272,
             vprofile: "baseline", level: "2.1",
             x264_params: "ref=3:bframes=0",
-            audio_bitrate: "96k", crf: 23,
+            audio_bitrate: "96k", preset: "superfast", crf: 23,
             vt_bitrate: "500k",
             use_vt: false,
             // 480x272(510MB)@30=15300——psp.toml fps=30 实证同形态
@@ -104,7 +106,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             max_w: 800, max_h: 240,
             vprofile: "main", level: "3.2",
             x264_params: "ref=3",
-            audio_bitrate: "128k", crf: 23,
+            audio_bitrate: "128k", preset: "veryfast", crf: 19,
             vt_bitrate: "1200k",
             use_vt: false,
             // 800x240(750MB)@24=18000——3ds-sbs.toml fps=24 实证同形态；
@@ -116,7 +118,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             max_w: 960, max_h: 544,
             vprofile: "high", level: "3.1",
             x264_params: "",
-            audio_bitrate: "128k", crf: 22,
+            audio_bitrate: "128k", preset: "superfast", crf: 22,
             vt_bitrate: "1500k",
             use_vt: false,
             // 960x544(2040MB)@30=61200——psvita.toml fps=30 实证同形态
@@ -127,7 +129,7 @@ pub fn profile(dev: DeviceKind) -> DeviceProfile {
             max_w: 1280, max_h: 720,
             vprofile: "high", level: "4.0",
             x264_params: "",
-            audio_bitrate: "128k", crf: 21,
+            audio_bitrate: "128k", preset: "superfast", crf: 21,
             vt_bitrate: "3000k",
             use_vt: false,
             // 桌面浏览器软解余量充足——不设防
@@ -228,6 +230,20 @@ mod tests {
         assert!(!remux_ok(DeviceKind::Vita, "h264", 640, 480, "", 24.0));
         // 422/444 系同样拒——消费级解码器只保证 420 8-bit
         assert!(!remux_ok(DeviceKind::N3ds, "h264", 800, 240, "yuv422p", 24.0));
+    }
+
+    #[test]
+    fn n3ds_stream_profile_matches_android_quality_fix() {
+        let n = profile(DeviceKind::N3ds);
+        assert_eq!(n.preset, "veryfast");
+        assert_eq!(n.crf, 19);
+        assert_eq!(n.max_w, 800);
+        assert_eq!(n.max_h, 240);
+        assert_eq!(n.fps_cap_stereo, 24);
+        assert_eq!(n.fps_cap_flat, 30);
+        for dev in [DeviceKind::Psp, DeviceKind::Vita, DeviceKind::Pc] {
+            assert_eq!(profile(dev).preset, "superfast", "{dev:?} 保持原档");
+        }
     }
 
     #[test]

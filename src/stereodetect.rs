@@ -184,6 +184,84 @@ fn scan_bars(at: &dyn Fn(i32, i32) -> f32, r0: Rect, p: &DetectParams) -> Rect {
     r
 }
 
+/// 上下黑边实际检测（v1.0.15 PC 串流比例修复）：独立于立体检测的
+/// 40% 上限与 2% 亮像素阈值——允许 50% 总黑边和黑边内小台标/水印。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LetterboxBars {
+    pub top_frac: f64,
+    pub bottom_frac: f64,
+}
+
+pub fn detect_letterbox_bars(gray: &[u8], w: usize, h: usize) -> Option<LetterboxBars> {
+    if w < 16 || h < 8 || gray.len() != w * h {
+        return None;
+    }
+    let step_x = (w / 640).max(1);
+    let row_is_bar = |y: usize| -> bool {
+        let mut lit = 0usize;
+        let mut total = 0usize;
+        let mut x = 0usize;
+        while x < w {
+            total += 1;
+            if gray[y * w + x] > 16 {
+                lit += 1;
+            }
+            x += step_x;
+        }
+        total > 0 && (lit as f64) < 0.25 * total as f64
+    };
+    let mut top = 0usize;
+    while top < h && row_is_bar(top) {
+        top += 1;
+    }
+    let mut bottom = 0usize;
+    while bottom < h - top && row_is_bar(h - 1 - bottom) {
+        bottom += 1;
+    }
+    let total = (top + bottom) as f64 / h as f64;
+    if !(0.05..=0.60).contains(&total) {
+        return None;
+    }
+    Some(LetterboxBars {
+        top_frac: top as f64 / h as f64,
+        bottom_frac: bottom as f64 / h as f64,
+    })
+}
+
+/// 多帧采样票决——至少两帧（单帧采样时一帧）黑边比例一致 ±3% 才采信。
+pub fn combine_letterbox_bars(samples: &[Option<LetterboxBars>]) -> Option<LetterboxBars> {
+    let valid: Vec<LetterboxBars> = samples.iter().flatten().copied().collect();
+    if valid.is_empty() {
+        return None;
+    }
+    let min_agree = if samples.len() <= 1 { 1 } else { 2 };
+    let mut best: Vec<LetterboxBars> = Vec::new();
+    for c in &valid {
+        let group: Vec<LetterboxBars> = valid
+            .iter()
+            .copied()
+            .filter(|b| {
+                (b.top_frac - c.top_frac).abs() <= 0.03
+                    && (b.bottom_frac - c.bottom_frac).abs() <= 0.03
+            })
+            .collect();
+        if group.len() > best.len() {
+            best = group;
+        }
+    }
+    if best.len() < min_agree {
+        return None;
+    }
+    let mut tops: Vec<f64> = best.iter().map(|b| b.top_frac).collect();
+    let mut bottoms: Vec<f64> = best.iter().map(|b| b.bottom_frac).collect();
+    tops.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    bottoms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    Some(LetterboxBars {
+        top_frac: tops[best.len() / 2],
+        bottom_frac: bottoms[best.len() / 2],
+    })
+}
+
 /// box-average 降采样网格——两半采样恒等,混叠相干
 fn build_grid(at: &dyn Fn(i32, i32) -> f32, r: Rect, gw: i32, gh: i32) -> Grid {
     let mut g = Grid { v: vec![0.0; (gw * gh) as usize], w: gw, h: gh };

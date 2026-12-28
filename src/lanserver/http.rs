@@ -1182,6 +1182,7 @@ async fn online_search(
             let msg = match e {
                 remote::RemoteError::Unavailable => "search unavailable".to_string(),
                 remote::RemoteError::Restricted => "search restricted".to_string(),
+                remote::RemoteError::Verification => "search verification required".to_string(),
                 remote::RemoteError::Network(_) => "search failed — check network/update".to_string(),
             };
             Html(pages::online_results(st, dev, &q_trim, &[], Some(msg))).into_response()
@@ -1294,6 +1295,7 @@ async fn hls_playlist_remote(
                 let msg = match e {
                     remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
                     remote::RemoteError::Restricted => "video restricted (region/age/login required)".to_string(),
+                    remote::RemoteError::Verification => "video verification required (not a bot)".to_string(),
                     remote::RemoteError::Network(m) => format!("connection failed — check RetroVid update if persistent ({m})"),
                 };
                 return (StatusCode::BAD_GATEWAY, msg).into_response();

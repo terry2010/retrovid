@@ -139,6 +139,8 @@ pub enum RemoteError {
     Unavailable,
     /// 地区限制/年龄门/登录墙
     Restricted,
+    /// YouTube 要求人机验证/确认不是机器人（非地区/年龄限制，Android 1.0.0.25 对齐）
+    Verification,
     /// 网络失败/解析超时/解析器失效窗口期——含 yt-dlp 进程级失败兜底
     Network(String),
 }
@@ -148,6 +150,7 @@ impl std::fmt::Display for RemoteError {
         match self {
             Self::Unavailable => write!(f, "unavailable"),
             Self::Restricted => write!(f, "restricted"),
+            Self::Verification => write!(f, "verification"),
             Self::Network(m) => write!(f, "network: {m}"),
         }
     }
@@ -160,6 +163,11 @@ fn classify_stderr(stderr: &str) -> RemoteError {
         || s.contains("does not exist") || s.contains("has been removed") || s.contains("premieres")
     {
         return RemoteError::Unavailable;
+    }
+    // 人机验证（"Sign in to confirm you're not a bot"）不是地区/年龄限制——
+    // Android 1.0.0.25 同类误报修复：必须先于通用 sign in/login 判定
+    if s.contains("not a bot") || s.contains("confirm you're not a bot") || s.contains("confirm you’re not a bot") {
+        return RemoteError::Verification;
     }
     if s.contains("sign in") || s.contains("age") || s.contains("login") || s.contains("region")
         || s.contains("not available in your country") || s.contains("member")
@@ -312,23 +320,39 @@ fn parse_resolved(v: &serde_json::Value, page_url: &str) -> Result<RemoteVideo, 
     if vids.is_empty() {
         return Err(RemoteError::Unavailable);
     }
-    // 视频选型：≤480p 最高档优先（贴近设备上限=转码最轻），无则最小超档；
-    // 同档 avc 优先（兼容性）、hevc/av01 靠后——ffmpeg 重编码无所谓但解码
-    // 省心。合并轨（含音）与纯视频同池——选中纯视频才补音频轨
-    let avc_score = |c: &str| if c.starts_with("avc") { 0 } else { 1 };
-    let height_score = |h: i64| if h <= 480 && h > 0 { 0 } else { 1 };
-    vids.sort_by(|a, b| {
-        height_score(a.height).cmp(&height_score(b.height))
-            .then_with(|| {
-                if height_score(a.height) == 0 {
-                    b.height.cmp(&a.height) // ≤480 池内越高越好
-                } else {
-                    a.height.cmp(&b.height) // 超档池内越低越好
-                }
+    // 视频选型：
+    // - Bilibili（Android 1.0.0.24 对齐）：取最高分辨率 AVC（无则取最高分辨率任意编码），
+    //   yt-dlp 直出 1080P AVC；旧逻辑≤480P 上限会把 B 站压成 480P（比旧 App 720P 更糊）
+    // - YouTube：保持 ≤480p 最高档优先（贴近设备上限=转码最轻），无则最小超档；
+    //   同档 avc 优先（兼容性）、hevc/av01 靠后——ffmpeg 重编码无所谓但解码省心。
+    // 合并轨（含音）与纯视频同池——选中纯视频才补音频轨
+    let pick_max = |pool: &[Fmt]| -> Option<Fmt> {
+        pool.iter()
+            .max_by(|a, b| {
+                a.height.cmp(&b.height)
+                    .then_with(|| a.tbr.partial_cmp(&b.tbr).unwrap_or(std::cmp::Ordering::Equal))
             })
-            .then_with(|| avc_score(&a.vcodec).cmp(&avc_score(&b.vcodec)))
-    });
-    let chosen = vids[0].clone();
+            .cloned()
+    };
+    let chosen = if site == Site::Bilibili {
+        let avc: Vec<Fmt> = vids.iter().filter(|v| v.vcodec.starts_with("avc")).cloned().collect();
+        pick_max(&avc).or_else(|| pick_max(&vids)).ok_or(RemoteError::Unavailable)?
+    } else {
+        let avc_score = |c: &str| if c.starts_with("avc") { 0 } else { 1 };
+        let height_score = |h: i64| if h <= 480 && h > 0 { 0 } else { 1 };
+        vids.sort_by(|a, b| {
+            height_score(a.height).cmp(&height_score(b.height))
+                .then_with(|| {
+                    if height_score(a.height) == 0 {
+                        b.height.cmp(&a.height) // ≤480 池内越高越好
+                    } else {
+                        a.height.cmp(&b.height) // 超档池内越低越好
+                    }
+                })
+                .then_with(|| avc_score(&a.vcodec).cmp(&avc_score(&b.vcodec)))
+        });
+        vids[0].clone()
+    };
     let has_audio = chosen.acodec != "none";
     let audio_url = if has_audio {
         None
@@ -707,6 +731,38 @@ mod tests {
     }
 
     #[test]
+    fn parse_resolved_bilibili_prefers_highest_avc() {
+        let v = serde_json::json!({
+            "id": "BV1test", "title": "t", "duration": 100.0, "uploader": "u",
+            "formats": [
+                {"url":"u1080_avc","height":1080,"width":1920,"vcodec":"avc1.640032","acodec":"none","fps":30.0,"abr":0.0,"tbr":2859.0},
+                {"url":"u1080_hev","height":1080,"width":1920,"vcodec":"hev1.1.6","acodec":"none","fps":30.0,"abr":0.0,"tbr":1893.0},
+                {"url":"u720_avc","height":720,"width":1280,"vcodec":"avc1.640028","acodec":"none","fps":30.0,"abr":0.0,"tbr":1884.0},
+                {"url":"u480_avc","height":480,"width":852,"vcodec":"avc1.64001F","acodec":"none","fps":30.0,"abr":0.0,"tbr":899.0},
+                {"url":"a_best","height":0,"vcodec":"none","acodec":"mp4a.40.2","fps":0.0,"abr":194.8,"tbr":194.8}
+            ]
+        });
+        let rv = parse_resolved(&v, "https://www.bilibili.com/video/BV1test").unwrap();
+        assert_eq!(rv.video_url, "u1080_avc", "B 站必须优先最高分辨率 AVC（1080P）");
+        assert_eq!(rv.audio_url.as_deref(), Some("a_best"));
+        assert_eq!(rv.fps, 30.0);
+        assert_eq!(rv.height, 1080);
+    }
+
+    #[test]
+    fn parse_resolved_bilibili_avc_fallback_any() {
+        let v = serde_json::json!({
+            "id": "BV1test", "title": "t", "duration": 10.0,
+            "formats": [
+                {"url":"u1080_hev","height":1080,"vcodec":"hev1.1.6","acodec":"none","fps":30.0,"abr":0.0,"tbr":1000.0},
+                {"url":"u720_vp9","height":720,"vcodec":"vp9","acodec":"none","fps":30.0,"abr":0.0,"tbr":800.0}
+            ]
+        });
+        let rv = parse_resolved(&v, "https://www.bilibili.com/video/BV1test").unwrap();
+        assert_eq!(rv.video_url, "u1080_hev", "无 AVC 时取最高分辨率任意编码");
+    }
+
+    #[test]
     fn parse_resolved_muxed_single_input() {
         let v = serde_json::json!({
             "id": "x", "title": "t", "duration": 10.0,
@@ -984,6 +1040,7 @@ Injected: evil","Good":"ok"}});
         assert_eq!(classify_stderr("ERROR: private video"), RemoteError::Unavailable);
         assert_eq!(classify_stderr("premieres in 3 hours"), RemoteError::Unavailable);
         assert_eq!(classify_stderr("Sign in to confirm your age"), RemoteError::Restricted);
+        assert_eq!(classify_stderr("Sign in to confirm you're not a bot"), RemoteError::Verification);
         assert_eq!(classify_stderr("not available in your country"), RemoteError::Restricted);
         assert_eq!(classify_stderr("member only"), RemoteError::Restricted);
         assert!(matches!(classify_stderr("some random failure"), RemoteError::Network(_)));
@@ -998,6 +1055,7 @@ Injected: evil","Good":"ok"}});
     fn remote_error_display() {
         assert_eq!(format!("{}", RemoteError::Unavailable), "unavailable");
         assert_eq!(format!("{}", RemoteError::Restricted), "restricted");
+        assert_eq!(format!("{}", RemoteError::Verification), "verification");
         assert_eq!(format!("{}", RemoteError::Network("x".into())), "network: x");
     }
 

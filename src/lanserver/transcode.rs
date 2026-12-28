@@ -117,7 +117,7 @@ fn wake_admission_open(tm_pending: &std::sync::atomic::AtomicUsize, map: &Sessio
 
 #[allow(clippy::too_many_arguments)] // 命令构建参数族内聚——ensure 同先例
 /// CA 证书束探测——martin-riedl 静态 ffmpeg 内嵌 openssl 的编译期默认
-
+#[cfg(test)]
 fn xcode_args(
     prof: &device::DeviceProfile,
     input: &SessionInput,
@@ -128,6 +128,38 @@ fn xcode_args(
     interlaced: bool,
     src_fps: f64,
     out_mono: bool,
+) -> Vec<std::ffi::OsString> {
+    xcode_args_cropped(prof, input, dir, resume, limit_secs, layout, interlaced, src_fps, out_mono, None)
+}
+
+fn letterbox_crop_prefix(
+    layout: crate::input3d::Input3DFormat,
+    bars: Option<crate::stereodetect::LetterboxBars>,
+) -> String {
+    use crate::input3d::Input3DFormat as I;
+    if !matches!(layout, I::Sbs | I::SbsReversed) {
+        return String::new();
+    }
+    let Some(b) = bars else { return String::new() };
+    let active = (1.0 - b.top_frac - b.bottom_frac).clamp(0.01, 1.0);
+    format!(
+        "crop=iw:trunc(ih*{active:.5}/2)*2:0:trunc(ih*{:.5}/2)*2,",
+        b.top_frac.clamp(0.0, 0.99)
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn xcode_args_cropped(
+    prof: &device::DeviceProfile,
+    input: &SessionInput,
+    dir: &Path,
+    resume: Option<(u32, f64)>,
+    limit_secs: Option<f64>,
+    layout: crate::input3d::Input3DFormat,
+    interlaced: bool,
+    src_fps: f64,
+    out_mono: bool,
+    letterbox: Option<crate::stereodetect::LetterboxBars>,
 ) -> Vec<std::ffi::OsString> {
     // 缩放——立体与平面几何本质不同（v0.9.14 画质根修）：
     // 平面片——装盒等比（超档才缩，小的不放大）；
@@ -161,9 +193,10 @@ fn xcode_args(
     // 眼序无关紧要——单眼场景内容同构图,左右眼视差差异不可感知。
     // 红利实证:Vita/PSP 无3D屏preset(requires_sbs=false→Auto解析Mono2D),
     // 立体片串流从错误挤压输出自动变正确单眼平面
+    let crop_prefix = letterbox_crop_prefix(layout, letterbox);
     let vf = if out_mono {
         match layout {
-            I::Sbs | I::SbsReversed => format!("crop=iw/2:ih:0:0,{mono_fit}"),
+            I::Sbs | I::SbsReversed => format!("{crop_prefix}crop=iw/2:ih:0:0,{mono_fit}"),
             I::SbsHalf | I::SbsHalfReversed => format!("crop=iw/2:ih:0:0,scale=iw*2:ih:force_divisible_by=2,{mono_fit}"),
             I::Ou | I::OuReversed => format!("crop=iw:ih/2:0:0,{mono_fit}"),
             I::OuHalf | I::OuHalfReversed => format!("crop=iw:ih/2:0:0,scale=iw:ih*2:force_divisible_by=2,{mono_fit}"),
@@ -175,7 +208,8 @@ fn xcode_args(
             I::OuReversed => format!("stereo3d=abr:sbsl,{force}"),
             I::OuHalf => format!("stereo3d=abl:sbsl,scale=iw:ih*2:force_divisible_by=2,{force}"),
             I::OuHalfReversed => format!("stereo3d=abr:sbsl,scale=iw:ih*2:force_divisible_by=2,{force}"),
-            I::Sbs | I::SbsReversed | I::SbsHalf | I::SbsHalfReversed => force,
+            I::Sbs | I::SbsReversed => format!("{crop_prefix}{force}"),
+            I::SbsHalf | I::SbsHalfReversed => force,
             _ => mono_fit.clone(),
         }
     };
@@ -264,7 +298,7 @@ fn xcode_args(
     } else {
         for a in [
             "-c:v", "libx264",
-            "-preset", "superfast",
+            "-preset", prof.preset,
             "-profile:v", prof.vprofile,
         ] {
             args.push(a.into());
@@ -418,7 +452,7 @@ fn archive_index(dir: &Path) {
 fn respawn_locked(sg: &mut Session, start_seq: u32, start_secs: f64, limit_secs: Option<f64>) {
     archive_index(&sg.dir);
     let prof = device::profile(sg.dev);
-    let args = xcode_args(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs, sg.layout, sg.interlaced, sg.src_fps, sg.out_mono);
+    let args = xcode_args_cropped(&prof, &sg.input.clone(), &sg.dir.clone(), Some((start_seq, start_secs)), limit_secs, sg.layout, sg.interlaced, sg.src_fps, sg.out_mono, sg.letterbox);
     slog(&format!(
         "respawn: seq={start_seq} t={start_secs:.1} limit={:?} gen->{} dir={}",
         limit_secs, sg.generation + 1, sg.dir.display()
@@ -547,6 +581,89 @@ impl SessionInput {
     }
 }
 
+/// 采样灰度帧并实测上下黑边（v1.0.15 PC 串流比例修复）——
+/// 与 Android 1.0.0.14 同口径：30%/55%/80% 三帧、容忍小 logo、≥2 帧一致票决。
+fn sample_letterbox_bars(
+    input: &SessionInput,
+    ffmpeg: &Path,
+    input_secs: Option<f64>,
+) -> Option<crate::stereodetect::LetterboxBars> {
+    use crate::stereodetect::{combine_letterbox_bars, detect_letterbox_bars};
+    let (video, headers) = match input {
+        SessionInput::Local(p) => (p.to_string_lossy().to_string(), None),
+        SessionInput::Remote { video, headers, .. } => (
+            video.clone(),
+            if headers.is_empty() { None } else { Some(headers.as_str()) },
+        ),
+    };
+    let dur = input_secs.unwrap_or(0.0);
+    let fracs: &[f64] = if dur >= 4.0 {
+        &[0.30, 0.55, 0.80]
+    } else if dur > 0.5 {
+        &[0.50]
+    } else {
+        &[0.0]
+    };
+    let timeout = Duration::from_secs(15);
+    let mut samples: Vec<Option<crate::stereodetect::LetterboxBars>> = Vec::new();
+    for &f in fracs {
+        let t = dur * f;
+        let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
+        if let Some(h) = headers {
+            args.push("-headers".into());
+            args.push(h.to_string());
+            for kv in ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"] {
+                args.push(kv.into());
+            }
+        }
+        if t > 0.05 {
+            args.push("-ss".into());
+            args.push(format!("{t:.3}"));
+        }
+        args.extend([
+            "-i".into(),
+            video.clone(),
+            "-frames:v".into(),
+            "1".into(),
+            "-vf".into(),
+            "scale=320:-2,format=gray".into(),
+            "-f".into(),
+            "rawvideo".into(),
+            "-pix_fmt".into(),
+            "gray".into(),
+            "-".into(),
+        ]);
+        let cert = if input.is_remote() {
+            crate::ffmpeg::ssl_cert_file_env()
+        } else {
+            None
+        };
+        let envv: Vec<(&str, &std::ffi::OsStr)> = cert
+            .as_ref()
+            .map(|(k, v)| (*k, v.as_os_str()))
+            .into_iter()
+            .collect();
+        let Ok((out, _, ok)) =
+            crate::ffmpeg::run_capture_timeout_env(&ffmpeg.to_path_buf(), &args, timeout, &envv)
+        else {
+            continue;
+        };
+        if !ok || out.is_empty() || !out.len().is_multiple_of(320) {
+            continue;
+        }
+        let fh = out.len() / 320;
+        if !(8..=1024).contains(&fh) {
+            continue;
+        }
+        samples.push(detect_letterbox_bars(&out, 320, fh));
+    }
+    if samples.is_empty() {
+        None
+    } else {
+        combine_letterbox_bars(&samples)
+    }
+}
+
 pub struct Session {
     pub dir: PathBuf,
     pub started: Instant,
@@ -573,6 +690,9 @@ pub struct Session {
     /// 输出单眼化（v1.2 output3d 贯通——Mono2D 输出偏好落流）：
     /// 立体输入取左眼裁剪+解挤压按平面输出；失配判据第二维度
     pub out_mono: bool,
+    /// 实测上下黑边裁剪（v1.0.15）——仅全幅 SBS 实际检测到黑边才 Some，
+    /// seek/回填 respawn 必须沿用同一裁剪切线
+    pub letterbox: Option<crate::stereodetect::LetterboxBars>,
     /// 播放位置推断——播放器最近请求的分片序号+时刻。
     /// 位置保留重建（布局/输出失配不再从零重转）的输入证据
     pub last_req: Option<(u32, Instant)>,
@@ -904,6 +1024,7 @@ impl TranscodeManager {
                 dev,
                 remux,
                 out_mono,
+                letterbox: None,
                 last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral,
@@ -955,6 +1076,7 @@ impl TranscodeManager {
                 dev,
                 remux,
                 out_mono,
+                letterbox: None,
                 last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral,
@@ -968,6 +1090,17 @@ impl TranscodeManager {
             tracing::info!("HLS 转码他方进行中——共享产物: {}", dir.display());
             return Ok(sess);
         }
+        // 实测上下黑边——仅全幅 SBS 需要；缓存命中/remux 不跑检测。
+        // 采样发生在 spawn 前（每次新建会话一次），结果随 Session 供 respawn 复用。
+        let letterbox = if !remux
+            && matches!(
+                layout,
+                crate::input3d::Input3DFormat::Sbs | crate::input3d::Input3DFormat::SbsReversed
+            ) {
+            sample_letterbox_bars(input, ffmpeg, input_secs)
+        } else {
+            None
+        };
         // 半成品（前次中断/杀掉的残骸）——断点续转（v0.9.7 根治 doom loop）：
         // 已产分片是资产不是垃圾——旧 playlist 归档为 part，ffmpeg -ss 续点
         // +start_number 续号重开，serve 时按代际拼接。用户测试几分钟就关的
@@ -1042,7 +1175,7 @@ impl TranscodeManager {
             }
             return self.spawn_remux(item, dev, input.local_path().expect("remux is local-only"), ffmpeg, input_secs, &dir);
         }
-        let args = xcode_args(&prof, input, &dir, resume_at, None, layout, interlaced, src_fps, out_mono);
+        let args = xcode_args_cropped(&prof, input, &dir, resume_at, None, layout, interlaced, src_fps, out_mono, letterbox);
 
 
         // 预订 guard 持到本函数结束——覆盖 map 插入点，配额交接无缝
@@ -1106,6 +1239,7 @@ impl TranscodeManager {
             dev,
             remux: false,
                 out_mono,
+                letterbox,
                 // 位置携带（v1.2 审计）——快速连翻 A→B→C 时中间世代
                 // 未及收分片请求即弃,位置知识随会话消亡=退化零重转;
                 // 捕获值播种进新会话,重建链任意深度位置不丢
@@ -1322,6 +1456,7 @@ impl TranscodeManager {
             dev,
             remux: true,
                 out_mono: false,
+            letterbox: None,
                 last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
@@ -2038,7 +2173,9 @@ fn cache_key(input: &Path, dev: DeviceKind, layout: crate::input3d::Input3DForma
     // 播放器按整帧 DAR 定立体比例，须 1:2 使帧 DAR=屏比例 5:3；旧缓存全废
     // v9：out_mono 进 key+串流输出单眼化——v8 缓存无 mono 维度,
     // 同输入同布局的 stereo/mono 产物会互踩,必须全废重转
-    "v9".hash(&mut h);
+    // v10：全幅 SBS 实测黑边裁剪——旧缓存是整帧连黑边压扁产物，必须全废
+    // v11：N3DS 串流档 veryfast+CRF19（对齐 Android 1.0.0.25 清晰度修复），旧缓存全废
+    "v11".hash(&mut h);
     canonical.to_string_lossy().hash(&mut h);
     size.hash(&mut h);
     mtime.hash(&mut h);
@@ -2334,6 +2471,24 @@ mod tests {
         assert_eq!(rpos(&mk(I::Flat2D, 30.0)), None);
         // 未知帧率（0）=不动（漏报优于误杀）
         assert_eq!(rpos(&mk(I::Flat2D, 0.0)), None);
+    }
+
+    /// 设备档 preset/crf 真落到 ffmpeg 参数（Android 1.0.0.25 对齐：
+    /// N3DS veryfast+CRF19，其余 superfast 保持）
+    #[test]
+    fn xcode_args_uses_profile_preset_and_crf() {
+        let arg_after = |args: &[std::ffi::OsString], flag: &str| {
+            args.iter().position(|a| a == flag).map(|i| args[i + 1].to_string_lossy().to_string())
+        };
+        let n3 = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        let args = xcode_args(&n3, &SessionInput::Local(PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
+        assert_eq!(arg_after(&args, "-preset").as_deref(), Some("veryfast"));
+        assert_eq!(arg_after(&args, "-crf").as_deref(), Some("19"));
+        for dev in [crate::lanserver::device::DeviceKind::Psp, crate::lanserver::device::DeviceKind::Vita, crate::lanserver::device::DeviceKind::Pc] {
+            let p = crate::lanserver::device::profile(dev);
+            let args = xcode_args(&p, &SessionInput::Local(PathBuf::from("/x.mkv")), Path::new("/tmp"), None, None, crate::input3d::Input3DFormat::Flat2D, false, 0.0, false);
+            assert_eq!(arg_after(&args, "-preset").as_deref(), Some("superfast"), "{dev:?} 保持原 preset");
+        }
     }
 
     /// mono 输出封顶维度审计实证（v1.2）——封顶裁决注释明言"同几何输出
@@ -2744,6 +2899,7 @@ mod tests {
             dev: crate::lanserver::device::DeviceKind::N3ds,
             remux: false,
             out_mono: false,
+            letterbox: None,
             last_req: None,
             suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
@@ -2792,6 +2948,7 @@ mod tests {
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
                 ephemeral: false,
                 out_mono: false,
+            letterbox: None,
                 last_req: None,
             }))
         };
@@ -2871,6 +3028,7 @@ mod tests {
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
                 ephemeral: false,
                 out_mono: false,
+            letterbox: None,
                 last_req: None,
             }))
         };
@@ -2946,6 +3104,7 @@ mod tests {
                 suspended: std::sync::atomic::AtomicBool::new(suspended),
                 ephemeral: false,
                 out_mono: false,
+            letterbox: None,
                 last_req: None,
             }))
         };
@@ -3022,6 +3181,7 @@ mod tests {
             dev: crate::lanserver::device::DeviceKind::N3ds,
             remux: false,
             out_mono: false,
+            letterbox: None,
             last_req: None,
             suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
@@ -3517,6 +3677,7 @@ mod tests {
                 dev: DeviceKind::N3ds,
                 remux: false,
                 out_mono: false,
+            letterbox: None,
                 last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
@@ -3605,6 +3766,7 @@ mod tests {
                 dev: DeviceKind::N3ds,
                 remux,
                 out_mono: false,
+            letterbox: None,
                 last_req: None,
                 suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
@@ -3635,6 +3797,7 @@ mod tests {
             dev: DeviceKind::N3ds,
             remux: false,
             out_mono: false,
+            letterbox: None,
             last_req: None,
             suspended: std::sync::atomic::AtomicBool::new(false),
                 ephemeral: false,
@@ -3714,5 +3877,165 @@ mod tests {
         m.kill_all();
         assert!(hit3d, "stereo=Sbs 的分片必须含 frame_packing SEI——3DS 自动 3D 的物质基础");
         assert!(!hit2d, "stereo=None 的对照组不得含 SEI——否则扫描方法本身误报");
+    }
+    #[test]
+    fn letterbox_bars_detect_and_vote() {
+        use crate::stereodetect::{combine_letterbox_bars, detect_letterbox_bars};
+        let mut frame = vec![0u8; 320 * 180];
+        for y in 45..135 {
+            for x in 0..320 {
+                frame[y * 320 + x] = 120;
+            }
+        }
+        // 顶部黑边内水印/台标（10% 宽）不得破坏检测
+        for y in 10..20 {
+            for x in 280..310 {
+                frame[y * 320 + x] = 200;
+            }
+        }
+        let b = detect_letterbox_bars(&frame, 320, 180).expect("黑边应被检出");
+        assert!((b.top_frac - 0.25).abs() < 0.01, "top={}", b.top_frac);
+        assert!((b.bottom_frac - 0.25).abs() < 0.01, "bottom={}", b.bottom_frac);
+        assert!(detect_letterbox_bars(&vec![120u8; 320 * 180], 320, 180).is_none(), "满幅无黑边不得裁");
+        assert!(detect_letterbox_bars(&vec![0u8; 320 * 180], 320, 180).is_none(), "全黑不得裁光");
+        assert!(combine_letterbox_bars(&[Some(b), Some(b), None]).is_some(), "2/3 票一致应采信");
+        assert!(combine_letterbox_bars(&[Some(b), None, None]).is_none(), "仅 1/3 票不得裁");
+    }
+
+    #[test]
+    fn letterbox_crop_applied_only_to_full_sbs() {
+        let prof = crate::lanserver::device::profile(crate::lanserver::device::DeviceKind::N3ds);
+        let flat = |args: &[std::ffi::OsString]| args.iter().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");
+        let bars = crate::stereodetect::LetterboxBars { top_frac: 44.0 / 180.0, bottom_frac: 44.0 / 180.0 };
+        let input = SessionInput::Local(std::path::PathBuf::from("/x.mkv"));
+        let cropped = flat(&xcode_args_cropped(
+            &prof, &input, Path::new("/tmp"), None, None,
+            crate::input3d::Input3DFormat::Sbs, false, 0.0, false, Some(bars),
+        ));
+        assert!(cropped.contains("crop=iw:trunc(ih*"), "全幅 SBS 有实测黑边必须裁剪: {cropped}");
+        assert!(cropped.contains("scale=800:240:force_divisible_by=2,setsar=1/2"), "裁剪后仍须强拉+SAR: {cropped}");
+        let plain = flat(&xcode_args_cropped(
+            &prof, &input, Path::new("/tmp"), None, None,
+            crate::input3d::Input3DFormat::Sbs, false, 0.0, false, None,
+        ));
+        assert!(!plain.contains("crop="), "无黑边不得裁: {plain}");
+        let hsbs = flat(&xcode_args_cropped(
+            &prof, &input, Path::new("/tmp"), None, None,
+            crate::input3d::Input3DFormat::SbsHalf, false, 0.0, false, Some(bars),
+        ));
+        assert!(!hsbs.contains("crop="), "半宽 SBS 不得套全幅黑边裁: {hsbs}");
+        let mono = flat(&xcode_args_cropped(
+            &prof, &input, Path::new("/tmp"), None, None,
+            crate::input3d::Input3DFormat::Sbs, false, 0.0, true, Some(bars),
+        ));
+        assert!(mono.contains("crop=iw:trunc(ih*") && mono.contains("crop=iw/2:ih:0:0"), "mono 也须先裁黑边再取左眼: {mono}");
+    }
+
+    #[test]
+    fn sample_letterbox_bars_from_real_letterboxed_video() {
+        let Some((ff, _probe)) = test_bins() else { return };
+        let dir = std::env::temp_dir().join(format!("retrovid-lb-sample-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("bars.mp4");
+        // 1280x720 画布，中间 1280x360 有内容（上下各 180px 黑边），顶部黑边内画白色台标
+        let st = std::process::Command::new(&ff)
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=1280x360:rate=24:duration=3",
+                "-vf", "pad=1280:720:0:180:black,drawbox=x=1000:y=40:w=120:h=40:color=white:t=fill",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            ])
+            .arg(&video)
+            .output()
+            .unwrap();
+        assert!(st.status.success(), "生成测试片失败: {}", String::from_utf8_lossy(&st.stderr));
+        let bars = sample_letterbox_bars(&SessionInput::Local(video.clone()), &ff, Some(3.0))
+            .expect("真实黑边视频应检出上下黑边");
+        assert!((bars.top_frac - 0.25).abs() < 0.02, "top={}", bars.top_frac);
+        assert!((bars.bottom_frac - 0.25).abs() < 0.02, "bottom={}", bars.bottom_frac);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 端到端回归锁：全幅 SBS 输入带上下黑边（中间 1280x360 有效画面、
+    /// 顶部黑边内有台标）经 ensure→ffmpeg 真实输出 800x240 分片，首帧
+    /// 顶部应已铺满有效画面（非黑边），且会话保留 letterbox 供 respawn 复用。
+    #[test]
+    fn ensure_letterboxed_full_sbs_outputs_cropped_frame() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static CNT: AtomicU32 = AtomicU32::new(0);
+        let Some((ff, _fp)) = test_bins() else { return };
+        let uniq = std::env::temp_dir().join(format!(
+            "retrovid-lb-e2e-{}-{}",
+            std::process::id(),
+            CNT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&uniq);
+        std::fs::create_dir_all(&uniq).unwrap();
+        let input = uniq.join("bars-sbs.mkv");
+        let st = std::process::Command::new(&ff)
+            .args([
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=red:size=1280x360:rate=24:duration=4",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                "-vf", "pad=1280:720:0:180:black,drawbox=x=1000:y=40:w=120:h=40:color=white:t=fill",
+                "-map", "0:v", "-map", "1:a",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest",
+            ])
+            .arg(&input)
+            .output()
+            .expect("gen bars sbs");
+        assert!(st.status.success(), "合成黑边 SBS 失败: {}", String::from_utf8_lossy(&st.stderr));
+
+        let tm = TranscodeManager::new();
+        let dev = DeviceKind::N3ds;
+        let sess = tm.ensure(
+            777,
+            dev,
+            &input,
+            &ff,
+            crate::input3d::Input3DFormat::Sbs,
+            Some(4.0),
+            false,
+            0.0,
+            false,
+        ).expect("ensure bars sbs");
+        let dir = sess.lock().unwrap().dir.clone();
+        assert!(sess.lock().unwrap().letterbox.is_some(), "采样应实测到上下黑边");
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let sg = sess.lock().unwrap();
+            if sg.done {
+                break;
+            }
+            if sg.failed || std::time::Instant::now() >= deadline {
+                let tail = sg.stderr_tail.lock().unwrap().clone();
+                panic!("黑边 SBS 转码失败/超时 done={} failed={} tail={tail}", sg.done, sg.failed);
+            }
+            drop(sg);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let seg = dir.join("seg00000.ts");
+        assert!(seg.exists(), "首分片应存在: {}", dir.display());
+        let out = std::process::Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&seg)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            .output()
+            .expect("decode seg");
+        assert!(out.status.success(), "解码分片失败: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.stdout.len(), 800 * 240, "3DS 分片帧必须 800x240");
+        let frame = &out.stdout;
+        let lit_in_rows = |rows: std::ops::Range<usize>| -> usize {
+            rows.flat_map(|y| frame[y * 800..(y + 1) * 800].iter())
+                .filter(|&&v| v > 16)
+                .count()
+        };
+        assert!(lit_in_rows(0..10) > 800 * 10 * 8 / 10, "顶部黑边必须被裁掉并铺满画面");
+        assert!(lit_in_rows(230..240) > 800 * 10 * 8 / 10, "底部黑边必须被裁掉并铺满画面");
+        tm.kill_all();
+        purge_cache_for(&input);
+        let _ = std::fs::remove_dir_all(&uniq);
     }
 }

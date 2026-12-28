@@ -778,6 +778,7 @@ impl AppState {
                 .map_err(|e| match e {
                     crate::lanserver::remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
                     crate::lanserver::remote::RemoteError::Restricted => "video restricted (region/age/login)".to_string(),
+                    crate::lanserver::remote::RemoteError::Verification => "video verification required (not a bot)".to_string(),
                     crate::lanserver::remote::RemoteError::Network(m) => format!("resolve failed: {m}"),
                 });
             crate::lanserver::transcode::slog(&format!("[online] resolve result: {}", if r.is_ok() { "ok" } else { "err" }));
@@ -1697,6 +1698,7 @@ fn process_task(
                     .map_err(|e| match e {
                         crate::lanserver::remote::RemoteError::Unavailable => "video unavailable (removed/private)".to_string(),
                         crate::lanserver::remote::RemoteError::Restricted => "video restricted (region/age/login)".to_string(),
+                        crate::lanserver::remote::RemoteError::Verification => "video verification required (not a bot)".to_string(),
                         crate::lanserver::remote::RemoteError::Network(m) => format!("resolve failed: {m}"),
                     })?;
                 // 窗口化下载——上游头/代理三态与串流桥同规；进度映射 0~30%

@@ -3,7 +3,7 @@
 [English](https://github.com/terry2010/retrovid/blob/main/README.md) · [简体中文](https://github.com/terry2010/retrovid/blob/main/README.zh-CN.md) · **日本語**
 
 [![最新リリース](https://img.shields.io/github/v/release/terry2010/retrovid)](https://github.com/terry2010/retrovid/releases)
-[![ライセンス: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
+[![ライセンス: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
 [![プラットフォーム](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#ダウンロード)
 [![Android 版](https://img.shields.io/badge/Android-RetroVid%20Android-3ddc84)](https://github.com/terry2010/retrovid-android)
 
@@ -17,7 +17,7 @@
 
 RetroVid デスクトップ版は ffmpeg を内蔵——他に何もインストール不要。macOS・Windows・Linux で動作し、Rust + egui で書かれています。
 
-**概要：** RetroVid デスクトップ版（macOS/Windows/Linux、Rust + egui）は、ローカル・オンライン動画を LAN 経由で New 3DS/2DS・PS Vita・PSP のブラウザーへ配信し、3DS/PSP/Vita 向け動画変換、FFmpeg 同梱、ライセンスは BSL-1.1（各リリースの 4 年後 Apache-2.0 へ移行）です。兄弟モバイルアプリは [RetroVid Android](https://github.com/terry2010/retrovid-android)（Android 8.0+、arm64-v8a、Apache-2.0）です。
+**概要：** RetroVid デスクトップ版（macOS/Windows/Linux、Rust + egui）は、ローカル・オンライン動画を LAN 経由で New 3DS/2DS・PS Vita・PSP のブラウザーへ配信し、3DS/PSP/Vita 向け動画変換、FFmpeg 同梱、ライセンスは Apache-2.0 です。兄弟モバイルアプリは [RetroVid Android](https://github.com/terry2010/retrovid-android)（Android 8.0+、arm64-v8a、Apache-2.0）です。
 
 ## RetroVid デスクトップ版と RetroVid Android
 
@@ -27,7 +27,7 @@ RetroVid デスクトップ版は ffmpeg を内蔵——他に何もインスト
 | 向いている用途 | 大画面でのバッチ変換・デスクトップ作業 | PC なし・持ち運び・テザリング |
 | 変換エンジン | PC 同梱の静的 FFmpeg | 端末内蔵 FFmpeg 9.1（arm64） |
 | 共通仕様 | RetroVid ファミリーの挙動ベースライン | 同じプリセット、3D 検出、HLS 配信、字幕、オンライン中継モデル |
-| ライセンス | BSL-1.1（各リリースの 4 年後 Apache-2.0） | Apache-2.0 |
+| ライセンス | Apache-2.0 | Apache-2.0 |
 | ダウンロード | [デスクトップ版リリース](https://github.com/terry2010/retrovid/releases/latest) | [Android APK リリース](https://github.com/terry2010/retrovid-android/releases/latest) |
 | ソース | [terry2010/retrovid](https://github.com/terry2010/retrovid) | [terry2010/retrovid-android](https://github.com/terry2010/retrovid-android) |
 
@@ -157,7 +157,7 @@ macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。ビルド済みパッ�
 
 ### RetroVid は無料ですか？
 
-Business Source License 1.1 のもと、非商用利用は無料です。商用競争は許可されません。各リリースは公開から 4 年後に自動的に Apache-2.0 に変換されます。[LICENSE](https://github.com/terry2010/retrovid/blob/main/LICENSE) を参照。
+Apache License 2.0 のオープンソースソフトウェアとして無料で利用できます。[LICENSE](https://github.com/terry2010/retrovid/blob/main/LICENSE) を参照。
 
 ### Android 版はありますか？
 

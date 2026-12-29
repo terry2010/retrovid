@@ -3,7 +3,7 @@
 **English** · [简体中文](https://github.com/terry2010/retrovid/blob/main/README.zh-CN.md) · [日本語](https://github.com/terry2010/retrovid/blob/main/README.ja.md)
 
 [![Latest release](https://img.shields.io/github/v/release/terry2010/retrovid)](https://github.com/terry2010/retrovid/releases)
-[![License: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#download)
 [![Android companion](https://img.shields.io/badge/Android-RetroVid%20Android-3ddc84)](https://github.com/terry2010/retrovid-android)
 
@@ -17,7 +17,7 @@
 
 RetroVid Desktop bundles its own ffmpeg — nothing else needs to be installed. It runs on macOS, Windows, and Linux, and is written in Rust with the egui GUI toolkit.
 
-**At a glance:** RetroVid Desktop (macOS/Windows/Linux, Rust + egui) streams local or online video to New 3DS/2DS, PS Vita and PSP browsers over LAN, converts videos to 3DS/PSP/Vita formats, bundles FFmpeg, and is BSL-1.1 (Apache-2.0 four years after each release). The sibling mobile app is [RetroVid Android](https://github.com/terry2010/retrovid-android) (Android 8.0+, arm64-v8a, Apache-2.0).
+**At a glance:** RetroVid Desktop (macOS/Windows/Linux, Rust + egui) streams local or online video to New 3DS/2DS, PS Vita and PSP browsers over LAN, converts videos to 3DS/PSP/Vita formats, bundles FFmpeg, and is licensed under Apache-2.0. The sibling mobile app is [RetroVid Android](https://github.com/terry2010/retrovid-android) (Android 8.0+, arm64-v8a, Apache-2.0).
 
 ## RetroVid Desktop vs RetroVid Android
 
@@ -27,7 +27,7 @@ RetroVid Desktop bundles its own ffmpeg — nothing else needs to be installed. 
 | Best for | Large-screen batch conversion and desktop workflow | No-PC, portable, phone-hotspot workflow |
 | Conversion engine | Bundled static FFmpeg on PC | Bundled FFmpeg 9.1 on-device (arm64) |
 | Shared behavior | Behavior baseline for the RetroVid family | Same presets, 3D detection, HLS streaming, subtitles and online-relay model |
-| License | BSL-1.1 (converts to Apache-2.0 four years after each release) | Apache-2.0 |
+| License | Apache-2.0 | Apache-2.0 |
 | Download | [Desktop releases](https://github.com/terry2010/retrovid/releases/latest) | [Android APK releases](https://github.com/terry2010/retrovid-android/releases/latest) |
 | Source | [terry2010/retrovid](https://github.com/terry2010/retrovid) | [terry2010/retrovid-android](https://github.com/terry2010/retrovid-android) |
 
@@ -157,7 +157,7 @@ macOS (.dmg), Windows (.zip), and Linux (tar.gz). Pre-built packages are on the 
 
 ### Is RetroVid free?
 
-It is free for non-commercial use under the Business Source License 1.1. Commercial competition is not permitted. Each release converts automatically to Apache-2.0 four years after publication. See [LICENSE](https://github.com/terry2010/retrovid/blob/main/LICENSE).
+It is free and open source under the Apache License 2.0. See [LICENSE](https://github.com/terry2010/retrovid/blob/main/LICENSE).
 
 ### Is there an Android or mobile version of RetroVid?
 

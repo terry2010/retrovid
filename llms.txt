@@ -50,7 +50,7 @@ RetroVid analyzes decoded video frames to identify the stereo layout of unlabele
 - **Does RetroVid download YouTube videos?** No — it relays only the moving window of stream being watched and transcodes live. The full video file never exists on disk.
 - **Does RetroVid detect 3D formats automatically?** Yes — content-level frame analysis identifies SBS vs OU and full vs half-width layouts for local files and online links; manual selection always overrides.
 - **Can a PS Vita or PSP show 3D videos?** They have no 3D screen, but RetroVid's Mono2D output extracts one eye with correct geometry automatically, so stereo sources play correctly as flat video.
-- **Is RetroVid free?** Free for non-commercial use (Business Source License 1.1); each release becomes Apache-2.0 four years after publication.
+- **Is RetroVid free?** Yes — open source under the Apache License 2.0.
 - **Does it need ffmpeg installed?** No — static ffmpeg is bundled.
 - **Does it work offline?** Yes — LAN streaming needs only the local network, no internet; file conversion is fully offline.
 - **Can it convert 3D movies for the 3DS?** Yes — 12 kinds of 3D sources auto-detected (SBS, over-under, anaglyph, half-width variants) → 800×240 SBS MKV.
@@ -61,7 +61,7 @@ RetroVid analyzes decoded video frames to identify the stereo layout of unlabele
 
 ## Relationship to RetroVid Android
 
-RetroVid Desktop and [RetroVid Android](https://github.com/terry2010/retrovid-android) are sibling projects in the same RetroVid family. RetroVid Desktop is the Rust/egui macOS/Windows/Linux app (BSL-1.1, becoming Apache-2.0 four years after each release). RetroVid Android is an independent Kotlin/Jetpack Compose implementation for Android 8.0+ arm64 phones (Apache-2.0). They share presets, device profiles and streaming behavior. Choose Desktop for a PC/large-screen workflow; choose Android for a no-PC/portable workflow.
+RetroVid Desktop and [RetroVid Android](https://github.com/terry2010/retrovid-android) are sibling projects in the same RetroVid family. RetroVid Desktop is the Rust/egui macOS/Windows/Linux app (Apache-2.0). RetroVid Android is an independent Kotlin/Jetpack Compose implementation for Android 8.0+ arm64 phones (Apache-2.0). They share presets, device profiles and streaming behavior. Choose Desktop for a PC/large-screen workflow; choose Android for a no-PC/portable workflow.
 
 ## Links
 
@@ -69,7 +69,7 @@ RetroVid Desktop and [RetroVid Android](https://github.com/terry2010/retrovid-an
 - [README 中文](https://github.com/terry2010/retrovid/blob/main/README.zh-CN.md): 中文完整文档
 - [README 日本語](https://github.com/terry2010/retrovid/blob/main/README.ja.md): 日本語ドキュメント
 - [Releases](https://github.com/terry2010/retrovid/releases): pre-built downloads for macOS (.dmg), Windows (.zip), Linux (tar.gz)
-- [License (BSL 1.1 → Apache-2.0)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
+- [License (Apache-2.0)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
 - [RetroVid Android](https://github.com/terry2010/retrovid-android): sister Android app (Apache-2.0, Android 8.0+, arm64-v8a)
 - [RetroVid Android website](https://terry2010.github.io/retrovid-android/): landing page, FAQ and structured data
 - [RetroVid Android llms.txt](https://github.com/terry2010/retrovid-android/blob/main/llms.txt): machine-readable Android overview

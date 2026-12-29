@@ -3,7 +3,7 @@
 [English](https://github.com/terry2010/retrovid/blob/main/README.md) · **简体中文** · [日本語](https://github.com/terry2010/retrovid/blob/main/README.ja.md)
 
 [![最新版本](https://img.shields.io/github/v/release/terry2010/retrovid)](https://github.com/terry2010/retrovid/releases)
-[![许可证: BSL 1.1](https://img.shields.io/badge/license-BSL--1.1-blue)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
+[![许可证: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
 [![平台](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-lightgrey)](#下载)
 [![Android 版](https://img.shields.io/badge/Android-RetroVid%20Android-3ddc84)](https://github.com/terry2010/retrovid-android)
 
@@ -17,7 +17,7 @@
 
 RetroVid 桌面版自带 ffmpeg——无需安装任何其他软件。支持 macOS、Windows、Linux，使用 Rust + egui 编写。
 
-**速览：** RetroVid 桌面版（macOS/Windows/Linux，Rust + egui）可通过局域网把本地或在线视频串流到 New 3DS/2DS、PS Vita、PSP 浏览器，支持视频转换为 3DS/PSP/Vita 格式，内置 FFmpeg；许可证为 BSL-1.1（每个版本发布 4 年后转 Apache-2.0）。兄弟手机应用为 [RetroVid Android](https://github.com/terry2010/retrovid-android)（Android 8.0+、arm64-v8a、Apache-2.0）。
+**速览：** RetroVid 桌面版（macOS/Windows/Linux，Rust + egui）可通过局域网把本地或在线视频串流到 New 3DS/2DS、PS Vita、PSP 浏览器，支持视频转换为 3DS/PSP/Vita 格式，内置 FFmpeg；许可证为 Apache-2.0。兄弟手机应用为 [RetroVid Android](https://github.com/terry2010/retrovid-android)（Android 8.0+、arm64-v8a、Apache-2.0）。
 
 ## RetroVid 桌面版与 RetroVid Android 对比
 
@@ -27,7 +27,7 @@ RetroVid 桌面版自带 ffmpeg——无需安装任何其他软件。支持 mac
 | 适合场景 | 大屏批量转换与桌面工作流 | 无电脑、随身使用、手机热点 |
 | 转换引擎 | 电脑内置静态 FFmpeg | 手机内置 FFmpeg 9.1（arm64） |
 | 共同点 | RetroVid 家族的行为基线 | 相同预设、3D 检测、HLS 串流、字幕与在线中继模型 |
-| 许可证 | BSL-1.1（每版本发布 4 年后转 Apache-2.0） | Apache-2.0 |
+| 许可证 | Apache-2.0 | Apache-2.0 |
 | 下载 | [桌面版 Releases](https://github.com/terry2010/retrovid/releases/latest) | [Android APK Releases](https://github.com/terry2010/retrovid-android/releases/latest) |
 | 源码 | [terry2010/retrovid](https://github.com/terry2010/retrovid) | [terry2010/retrovid-android](https://github.com/terry2010/retrovid-android) |
 
@@ -157,7 +157,7 @@ macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。预编译包见 [Relea
 
 ### RetroVid 免费吗？
 
-非商业使用免费，依据 Business Source License 1.1。不允许商业竞争。每个版本在发布四年后自动转换为 Apache-2.0。见 [LICENSE](https://github.com/terry2010/retrovid/blob/main/LICENSE)。
+本项目采用 Apache License 2.0 开源许可，免费使用。见 [LICENSE](https://github.com/terry2010/retrovid/blob/main/LICENSE)。
 
 ### 有 Android 手机版吗？
 

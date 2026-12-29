@@ -41,6 +41,77 @@ fn serve_payload(payload: Vec<u8>) -> u16 {
     port
 }
 
+/// 可续传迷你 HTTP 服务器：第一次回 200 但只写 cut 字节即断开（模拟中断），
+/// 后续按请求 Range 回 206 剩余字节。记录每次请求的 Range 头供断言。
+fn serve_resumable(payload: Vec<u8>, cut: usize) -> (u16, Arc<std::sync::Mutex<Vec<Option<String>>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ranges = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+    let ranges2 = ranges.clone();
+    std::thread::spawn(move || {
+        let first = Arc::new(AtomicBool::new(true));
+        while let Ok((mut stream, _)) = listener.accept() {
+            let payload = payload.clone();
+            let ranges = ranges2.clone();
+            let first = first.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let range = req
+                    .lines()
+                    .find_map(|l| l.strip_prefix("range:").map(|v| v.trim().to_string()));
+                ranges.lock().unwrap().push(range.clone());
+                if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    let head = format!(
+                        "HTTP/1.1 200 OK
+content-length: {}
+connection: close
+
+",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&payload[..cut.min(payload.len())]);
+                    let _ = stream.flush();
+                    // drop closes connection early -> client sees interrupted body
+                    return;
+                }
+                if let Some(start) = range
+                    .as_deref()
+                    .and_then(|r| r.strip_prefix("bytes="))
+                    .and_then(|r| r.strip_suffix('-'))
+                    .and_then(|r| r.parse::<usize>().ok())
+                {
+                    let body = &payload[start.min(payload.len())..];
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content
+content-length: {}
+content-range: bytes {}-{}/{}
+connection: close
+
+",
+                        body.len(),
+                        start,
+                        payload.len().saturating_sub(1),
+                        payload.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 400 Bad Request
+content-length: 0
+connection: close
+
+");
+                }
+            });
+        }
+    });
+    (port, ranges)
+}
+
 fn info_for(port: u16, latest: &str, asset: &str, hash: &str) -> UpdateInfo {
     UpdateInfo {
         latest: latest.into(),
@@ -178,6 +249,44 @@ fn hash_mismatch_rejects_and_cleans_staging() {
     // staging 自清——半成品 bytes 不得残留（88MB 级垃圾红线）
     let staging = retrovid::selfupdate::staging_dir(ver);
     assert!(!staging.exists(), "拒装后 staging 应自清: {}", staging.display());
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn interrupted_download_resumes_with_range() {
+    let payload = vec![7u8; 400_000];
+    let hash = sha256_hex(&payload);
+    let cut = 150_000usize;
+    let (port, ranges) = serve_resumable(payload, cut);
+    let _ = test_root();
+    let ver = "9.9.9-resume";
+    let info = info_for(port, ver, "RetroVid-9.9.9-macos.dmg", &hash);
+    let partial_file = test_root()
+        .join("caches/retrovid-update-partial")
+        .join(ver)
+        .join("RetroVid-9.9.9-macos.dmg.part");
+
+    let (rx, h) = spawn_run(info.clone(), fake_target("resume1"), Arc::new(AtomicBool::new(false)));
+    let events = drain_events(&rx, std::time::Duration::from_secs(60));
+    h.join().unwrap();
+    assert!(matches!(events.last(), Some(SelfUpdateEvent::Failed(SelfUpdateError::Download(_)))),
+        "first attempt should fail mid-download: {:?}", events.last());
+    let have = std::fs::metadata(&partial_file).expect("partial .part must be kept").len();
+    assert!(have > 0 && have <= cut as u64, "partial size={have}");
+    assert!(!retrovid::selfupdate::staging_dir(ver).exists(), "staging must be cleaned on failure");
+
+    let (rx2, h2) = spawn_run(info, fake_target("resume2"), Arc::new(AtomicBool::new(false)));
+    let events2 = drain_events(&rx2, std::time::Duration::from_secs(60));
+    h2.join().unwrap();
+    assert!(matches!(events2.last(), Some(SelfUpdateEvent::Failed(SelfUpdateError::MountFailed(_)))),
+        "second attempt should finish download+hash then fail only at mount: {:?}", events2.last());
+    let reqs = ranges.lock().unwrap().clone();
+    assert!(reqs.len() >= 2, "expected two requests: {reqs:?}");
+    assert_eq!(reqs[0], None, "first attempt has no Range header");
+    assert_eq!(reqs[1].as_deref(), Some(format!("bytes={have}-").as_str()), "second attempt must resume from partial length");
+    assert!(events2.iter().any(|e| matches!(e, SelfUpdateEvent::Progress { downloaded, .. } if *downloaded > cut as u64)),
+        "resumed progress must pass original cut: {events2:?}");
+    let _ = std::fs::remove_dir_all(test_root().join("caches/retrovid-update-partial").join(ver));
 }
 
 #[cfg(not(target_os = "windows"))]

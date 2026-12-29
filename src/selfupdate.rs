@@ -490,22 +490,25 @@ fn run_inner(
         return Err(SelfUpdateError::Translocated);
     }
 
-    // —— staging：Caches/retrovid-update/<latest>/——每次开工全清重来，
-    // 半成品无续传价值（hash 核验不过关的残bytes是垃圾不是资产）
+    // —— staging：Caches/retrovid-update/<latest>/——每次开工全清重来。
+    // 未完成下载放在独立 partial 缓存目录（.part）以便中断后 HTTP Range 续传；
+    // 只有验证通过的完整文件才搬进 staging，失败/取消时 staging 仍由 guard 自清。
     let staging = staging_dir(&info.latest);
     prepare_staging_dir(&staging)?;
     let dmg_path = staging.join(&asset_name);
     let mut guard = StagingGuard { dir: staging.clone(), mount: None, armed: true };
-
-    // 任何 Err 路径 guard Drop 自动清 staging——半成品 bytes 是垃圾不是资产
-    download_streaming(&url, &dmg_path, cancel, tx)?;
+    let partial_path = partial_asset_path(&info.latest, &asset_name)?;
+    download_streaming(&url, &partial_path, cancel, tx)?;
     let _ = tx.send(SelfUpdateEvent::Preparing);
 
-    // —— sha256 核验：一字节不符即拒装 ——
-    let actual = sha256_file(&dmg_path).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    // —— sha256 核验：一字节不符即拒装；坏残片删除避免反复失败 ——
+    let actual = sha256_file(&partial_path).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
     if !actual.eq_ignore_ascii_case(&expected_hash) {
+        let _ = std::fs::remove_dir_all(partial_dir(&info.latest));
         return Err(SelfUpdateError::HashMismatch);
     }
+    move_or_copy(&partial_path, &dmg_path).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    let _ = std::fs::remove_dir_all(partial_dir(&info.latest));
 
     // —— 挂载 + 内容检查 ——
     let mountpoint = staging.join("mnt");
@@ -598,15 +601,18 @@ fn run_inner(
     prepare_staging_dir(&staging)?;
     let zip_path = staging.join(&asset_name);
     let guard = StagingGuard { dir: staging.clone(), mount: None, armed: true };
-
-    download_streaming(&url, &zip_path, cancel, tx)?;
+    let partial_path = partial_asset_path(&info.latest, &asset_name)?;
+    download_streaming(&url, &partial_path, cancel, tx)?;
     let _ = tx.send(SelfUpdateEvent::Preparing);
 
-    // —— sha256 核验：一字节不符即拒装 ——
-    let actual = sha256_file(&zip_path).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    // —— sha256 核验：一字节不符即拒装；坏残片删除避免反复失败 ——
+    let actual = sha256_file(&partial_path).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
     if !actual.eq_ignore_ascii_case(&expected_hash) {
+        let _ = std::fs::remove_dir_all(partial_dir(&info.latest));
         return Err(SelfUpdateError::HashMismatch);
     }
+    move_or_copy(&partial_path, &zip_path).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    let _ = std::fs::remove_dir_all(partial_dir(&info.latest));
 
     // —— 解压+payload 契约验证（全在退出前——失败还能在 UI 报错）——
     let payload = staging.join("payload");
@@ -801,7 +807,8 @@ fn verify_payload(payload: &Path) -> Result<(), SelfUpdateError> {
     }
 }
 
-/// 下载失败/取消时 staging 自清——半成品 dmg 无续传价值，88MB 级垃圾不能留。
+/// 下载失败/取消时 staging 自清——未完成字节在独立 partial 目录保留供 HTTP Range
+/// 续传；staging 里只允许出现完整且经验证的文件。
 /// 挂载感知：attach 后的 Err 路径必须先 detach 再删目录（否则挂载点泄漏）
 struct StagingGuard {
     dir: PathBuf,
@@ -833,7 +840,45 @@ impl Drop for StagingGuard {
     }
 }
 
-/// 流式下载+进度上报+取消响应——ureq rustls，跟随 github→CDN 重定向
+/// 续传缓存目录——与 staging 分离，流中断/取消时保留 `.part`。
+fn partial_dir(latest: &str) -> PathBuf {
+    caches_root().join("retrovid-update-partial").join(latest)
+}
+
+fn partial_asset_path(latest: &str, asset_name: &str) -> Result<PathBuf, SelfUpdateError> {
+    let dir = partial_dir(latest);
+    std::fs::create_dir_all(&dir).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    Ok(dir.join(asset_name))
+}
+
+fn move_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
+    if dst.exists() {
+        let _ = std::fs::remove_file(dst);
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            std::fs::copy(src, dst)?;
+            let _ = std::fs::remove_file(src);
+            Ok(())
+        }
+    }
+}
+
+fn parse_content_range(value: &str) -> Option<(u64, u64)> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, _end) = range.split_once('-')?;
+    let start = start.trim().parse::<u64>().ok()?;
+    let total = total.trim();
+    let total = if total == "*" { 0 } else { total.parse::<u64>().ok()? };
+    Some((start, total))
+}
+
+/// 流式下载+进度上报+取消响应——ureq rustls，跟随 github→CDN 重定向。
+/// 支持 HTTP Range 断点续传：已有 `<dest>.part` 时发送 `Range: bytes=N-`，
+/// 收到 206 校验 Content-Range 起点后追加；200 则重置从头写；416 视为可能已完整
+/// 交由调用方 sha256 核验。网络/写入中断或取消保留非空 `.part`。
 fn download_streaming(
     url: &str,
     dest: &Path,
@@ -845,39 +890,103 @@ fn download_streaming(
             .timeout_global(Some(DOWNLOAD_TIMEOUT))
             .build(),
     );
-    let mut resp = agent.get(url)
-        .header("user-agent", &format!("retrovid/{}", env!("CARGO_PKG_VERSION")))
-        .call()
-        .map_err(|e| SelfUpdateError::Download(e.to_string()))?;
-    if resp.status() != 200 {
-        return Err(SelfUpdateError::Download(format!("HTTP {}", resp.status())));
+    let mut part_os = dest.as_os_str().to_os_string();
+    part_os.push(".part");
+    let part = PathBuf::from(part_os);
+    let existing = match std::fs::metadata(&part) {
+        Ok(m) if m.is_file() => m.len(),
+        _ => 0,
+    };
+    if existing > MAX_UPDATE_BYTES {
+        let _ = std::fs::remove_file(&part);
+        return Err(SelfUpdateError::Download(format!(
+            "partial update asset exceeds {MAX_UPDATE_BYTES} byte limit"
+        )));
     }
-    let total = resp.headers().get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
+    let mut req = agent
+        .get(url)
+        .header("user-agent", &format!("retrovid/{}", env!("CARGO_PKG_VERSION")));
+    if existing > 0 {
+        req = req.header("range", format!("bytes={existing}-"));
+    }
+    let mut resp = req.call().map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    let status = resp.status().as_u16();
+    let (append, mut downloaded, total) = if status == 416 && existing > 0 {
+        // 服务端认为范围不可满足：残片可能已完整，交由调用方 sha256 核验。
+        move_or_copy(&part, dest).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+        let _ = tx.send(SelfUpdateEvent::Progress { downloaded: existing, total: existing });
+        return Ok(());
+    } else if status == 206 && existing > 0 {
+        let cr = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let (start, cr_total) = parse_content_range(cr)
+            .ok_or_else(|| SelfUpdateError::Download("invalid Content-Range".into()))?;
+        if start != existing {
+            let _ = std::fs::remove_file(&part);
+            return Err(SelfUpdateError::Download("range mismatch".into()));
+        }
+        let clen = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let total = if cr_total > 0 {
+            cr_total
+        } else if clen > 0 {
+            existing.saturating_add(clen)
+        } else {
+            0
+        };
+        (true, existing, total)
+    } else if status == 200 {
+        let total = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        (false, 0, total)
+    } else {
+        return Err(SelfUpdateError::Download(format!("HTTP {status}")));
+    };
     if total > MAX_UPDATE_BYTES {
+        let _ = std::fs::remove_file(&part);
         return Err(SelfUpdateError::Download(format!(
             "update asset exceeds {MAX_UPDATE_BYTES} byte limit"
         )));
     }
-    let mut file = std::fs::File::create(dest).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
+    let mut file = if append {
+        std::fs::OpenOptions::new().create(true).append(true).open(&part)
+    } else {
+        std::fs::File::create(&part)
+    }
+    .map_err(|e| SelfUpdateError::Download(e.to_string()))?;
     let mut reader = resp.body_mut().as_reader();
     let mut buf = [0u8; CHUNK];
-    let mut downloaded: u64 = 0;
     let mut last_report: u64 = u64::MAX; // 首 chunk 必报——0/total 态立刻可见
     loop {
         if cancel.load(Ordering::Relaxed) {
+            drop(file);
+            if downloaded == 0 {
+                let _ = std::fs::remove_file(&part);
+            }
             return Err(SelfUpdateError::Cancelled);
         }
         let n = reader.read(&mut buf).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
         if n == 0 {
             break;
         }
-        let next = checked_limited_sum(downloaded, n as u64, MAX_UPDATE_BYTES)
-            .ok_or_else(|| SelfUpdateError::Download(format!(
+        let Some(next) = checked_limited_sum(downloaded, n as u64, MAX_UPDATE_BYTES) else {
+            drop(file);
+            let _ = std::fs::remove_file(&part);
+            return Err(SelfUpdateError::Download(format!(
                 "update asset exceeds {MAX_UPDATE_BYTES} byte limit"
-            )))?;
+            )));
+        };
         file.write_all(&buf[..n]).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
         downloaded = next;
         if last_report == u64::MAX || downloaded - last_report >= PROGRESS_STRIDE {
@@ -887,6 +996,8 @@ fn download_streaming(
     }
     // 尾报——total 缺失/短读时 UI 仍能收敛到终态
     let _ = tx.send(SelfUpdateEvent::Progress { downloaded, total });
+    drop(file);
+    move_or_copy(&part, dest).map_err(|e| SelfUpdateError::Download(e.to_string()))?;
     Ok(())
 }
 
@@ -2068,6 +2179,14 @@ mod tests {
         assert!(is_within_temp(&ghost, &base), "幽灵路径按原值仍判树内");
         std::fs::remove_dir_all(&base).ok();
         std::fs::remove_file(&outside).ok();
+    }
+
+    #[test]
+    fn content_range_parse_and_limits() {
+        assert_eq!(parse_content_range("bytes 100-199/200"), Some((100, 200)));
+        assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, 0)));
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+        assert_eq!(parse_content_range("bytes 0-1/x"), None);
     }
 
     #[test]

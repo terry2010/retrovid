@@ -412,16 +412,20 @@ impl AppState {
                         let proxy = crate::lanserver::proxysense::for_site(req.site, &req.proxy_prefs);
                         crate::lanserver::remote::resolve(&ytdlp, &req.url, proxy.as_deref()).ok()
                     })();
-                    let detected = rv.as_ref().and_then(|rv| {
-                        if !req.need_detect {
-                            return None;
-                        }
-                        let dur = rv.entry.duration_secs as f64;
-                        if dur < 4.0 {
-                            return None; // 太短采样无意义
-                        }
-                        converter.detect_content_stereo(&rv.video_url, dur, Some(&rv.headers))
-                    });
+                    let detected = if req.need_detect {
+                        let raw = rv.as_ref().and_then(|rv| {
+                            let dur = rv.entry.duration_secs as f64;
+                            if dur < 4.0 {
+                                return None; // 太短采样无意义
+                            }
+                            converter.detect_content_stereo(&rv.video_url, dur, Some(&rv.headers))
+                        });
+                        // Detection always reaches a terminal UI state: pixel verdict when
+                        // available, otherwise conservative 2D fallback (matches Android).
+                        Some(raw.unwrap_or(crate::input3d::Input3DFormat::Flat2D))
+                    } else {
+                        None
+                    };
                     let rv_out = rv;
                     crate::lanserver::transcode::slog(&format!(
                         "[detect3d] id={} result={:?}", req.id,
@@ -1147,7 +1151,11 @@ impl AppState {
                 if matches!(job.input3d, crate::input3d::Input3DFormat::Auto)
                     && job.detected3d.is_none()
                     && let (Some(b), Some(pr)) = (self.bins.as_ref(), fallback_probe.as_ref()) {
-                        job.detected3d = Converter::new(b.clone()).detect_input3d(&job.input, pr);
+                        job.detected3d = Some(
+                            Converter::new(b.clone())
+                                .detect_input3d(&job.input, pr)
+                                .unwrap_or(crate::input3d::Input3DFormat::Flat2D),
+                        );
                     }
                 fallback_probe.as_ref()
             }
@@ -1277,7 +1285,7 @@ impl AppState {
                     if let Some(job) = self.queue.get_mut(ev.id) {
                         job.duration_us = duration_us;
                         if matches!(job.input3d, crate::input3d::Input3DFormat::Auto) {
-                            job.detected3d = detected;
+                            job.detected3d = Some(detected.unwrap_or(crate::input3d::Input3DFormat::Flat2D));
                         }
                     }
                     self.probes.insert(ev.id, pr);

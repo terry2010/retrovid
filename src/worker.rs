@@ -199,7 +199,7 @@ impl Converter {
                 break; // 早停——全票同向,成本纪律的承重墙
             }
         }
-        vote.result()
+        vote.detected_format()
     }
 
     /// 准备字幕：抽取内嵌轨 / 生成布局 ASS。返回 (prep, 解析后的文本事件数)

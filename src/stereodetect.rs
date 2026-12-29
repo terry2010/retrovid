@@ -940,6 +940,7 @@ impl StereoVote {
             return None;
         }
         // Mono胜者=None(与未检测同义,下游按平片)
+        // 具体最终格式由 detected_format() 给出（Mono 多数 → Flat2D）。
         if win == 0 {
             return None;
         }
@@ -963,6 +964,22 @@ impl StereoVote {
             FrameVerdict::OuHalf => Some(Input3DFormat::OuHalf),
             _ => None,
         }
+    }
+
+    /// Enough frames voted and MONO is the strict winner (negative stereo evidence).
+    pub fn mono(&self) -> bool {
+        if !self.sufficient() {
+            return false;
+        }
+        self.counts[0] >= Self::VOTE_MIN
+            && self.counts[0] > self.counts[1]
+            && self.counts[0] > self.counts[2]
+    }
+
+    /// Concrete input format for UI state: stereo format when proven, Flat2D when
+    /// enough frames voted Mono, None when inconclusive/insufficient.
+    pub fn detected_format(&self) -> Option<Input3DFormat> {
+        self.result().or_else(|| if self.mono() { Some(Input3DFormat::Flat2D) } else { None })
     }
 }
 
@@ -1211,6 +1228,7 @@ mod tests {
             });
         }
         assert_eq!(v2.result(), None, "Mono胜者=None(下游按平片)");
+        assert_eq!(v2.detected_format(), Some(Input3DFormat::Flat2D), "Mono 多数应最终落定为 Flat2D");
     }
 
     /// ★审计实证测试——投票分片bug: 真全幅SBS片压缩噪声致active_aspect

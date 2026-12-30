@@ -6,7 +6,6 @@ description = "One-click video converter for Nintendo 3DS (3D SBS), PSP and PS V
 repository = "https://github.com/terry2010/retrovid"
 readme = "README.md"
 license = "Apache-2.0"
-license-file = "LICENSE"
 keywords = ["video-converter", "3ds", "psp", "ps-vita", "ffmpeg"]
 categories = ["multimedia::video", "multimedia::encoding", "gui"]
 

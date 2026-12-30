@@ -74,6 +74,37 @@ impl Lang {
     }
 }
 
+/// 宿主系统语言主码（如 zh / en / ja / fr / ko），与 UI 语言设置无关。
+/// 仅用于更新检查统计上报；UI 仅支持三语，不能拿 UI 语言冒充宿主语言。
+pub fn parse_host_lang(raw: &str) -> Option<String> {
+    let norm = raw.trim().to_lowercase().replace('_', "-");
+    let primary = norm.split(['-', '.', '@']).next().unwrap_or("");
+    if (2..=3).contains(&primary.len())
+        && primary.chars().all(|c| c.is_ascii_alphabetic())
+        && primary != "c"
+        && primary != "posix"
+    {
+        Some(primary.to_string())
+    } else {
+        None
+    }
+}
+
+/// 宿主系统语言（OS 级优先，env 兜底）；无法识别时回退 en。
+pub fn host_lang() -> String {
+    let candidates = sys_locale::get_locale().into_iter().chain(
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .filter_map(|v| std::env::var(v).ok()),
+    );
+    for v in candidates {
+        if let Some(code) = parse_host_lang(&v) {
+            return code;
+        }
+    }
+    "en".to_string()
+}
+
 /// 主查表函数
 pub fn tr(lang: Lang, key: &'static str) -> &'static str {
     match lang {
@@ -781,6 +812,28 @@ mod tests {
         // 环境依赖——只验证不 panic 且返回合法值
         let l = Lang::detect_system();
         assert!(Lang::ALL.contains(&l));
+    }
+
+    #[test]
+    fn parse_host_lang_normalizes_os_locale() {
+        assert_eq!(parse_host_lang("zh_CN.UTF-8").as_deref(), Some("zh"));
+        assert_eq!(parse_host_lang("zh-Hans-CN").as_deref(), Some("zh"));
+        assert_eq!(parse_host_lang("ja_JP").as_deref(), Some("ja"));
+        assert_eq!(parse_host_lang("en_US.UTF-8").as_deref(), Some("en"));
+        assert_eq!(parse_host_lang("fr-FR").as_deref(), Some("fr"));
+        assert_eq!(parse_host_lang("ko_KR").as_deref(), Some("ko"));
+        assert_eq!(parse_host_lang("fil-PH").as_deref(), Some("fil"));
+        assert_eq!(parse_host_lang("C"), None);
+        assert_eq!(parse_host_lang("POSIX"), None);
+        assert_eq!(parse_host_lang("C.UTF-8"), None);
+        assert_eq!(parse_host_lang(""), None);
+        assert_eq!(parse_host_lang("123"), None);
+    }
+
+    #[test]
+    fn host_lang_is_primary_language_code() {
+        let l = host_lang();
+        assert!((2..=3).contains(&l.len()) && l.chars().all(|c| c.is_ascii_alphabetic()), "unexpected host lang: {l}");
     }
 }
 

@@ -84,7 +84,7 @@ Or download packages directly from [Releases](https://github.com/terry2010/retro
 
 ## Update Checks
 
-RetroVid checks for updates once per day at startup (manual check available in Settings → Updates). The check sends only: app version, OS, CPU architecture, UI language, and a random install id generated on first launch (no hardware or personal information). The server records the request's IP address. Downloads themselves always come directly from GitHub Releases — the update API only answers "what is the latest version". If the check fails for any reason (offline, server down), RetroVid treats it as "no news" and never nags you about it.
+RetroVid checks for updates once per day at startup (manual check available in Settings → Updates). The check sends only: app version, OS, CPU architecture, system language, and a random install id generated on first launch (no hardware or personal information). The server records the request's IP address. Downloads themselves always come directly from GitHub Releases — the update API only answers "what is the latest version". If the check fails for any reason (offline, server down), RetroVid treats it as "no news" and never nags you about it.
 
 ## Build
 

@@ -1333,7 +1333,9 @@ impl AppState {
         }
         let iid = self.settings.install_id.clone().unwrap_or_default();
         let version = env!("CARGO_PKG_VERSION").to_string();
-        let lang = self.lang().code().to_string();
+        // 统计上报的是宿主系统语言，不是应用内 UI 语言（手动切换 UI 语言
+        // 不应污染语言分布）；UI 语言只用于响应公告渲染，由服务端全量下发。
+        let lang = crate::i18n::host_lang();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let info = crate::updatecheck::check_once(&version, &lang, &iid, &today);

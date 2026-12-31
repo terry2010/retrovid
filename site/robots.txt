@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://terry2010.github.io/retrovid/sitemap.xml
+
+# LLM / AI crawlers are welcome; see https://terry2010.github.io/retrovid/llms.txt

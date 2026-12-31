@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RetroVid Desktop — Stream &amp; Convert Videos for Nintendo 3DS, PSP &amp; PS Vita (macOS, Windows, Linux)</title>
+  <meta name="description" content="Free desktop app for macOS, Windows and Linux that streams local or YouTube/Bilibili video to Nintendo 3DS, PSP and PS Vita over LAN, converts to console formats with automatic stereoscopic 3D detection, and bundles FFmpeg. No homebrew required for New 3DS/2DS or PS Vita browser streaming.">
+  <meta name="keywords" content="RetroVid Desktop, RetroVid, Nintendo 3DS video converter, watch YouTube on 3DS, Bilibili on 3DS, 3DS HLS streaming, New 3DS 3D video, PS Vita video converter, PSP video converter, stereoscopic 3D SBS, MKV 3D 3DS, LAN video streaming, macOS Windows Linux video converter, FFmpeg bundled, YouTube relay 3DS">
+  <meta name="author" content="terry2010">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <meta name="theme-color" content="#0f1218">
+  <link rel="canonical" href="https://terry2010.github.io/retrovid/">
+  <link rel="alternate" hreflang="en" href="https://terry2010.github.io/retrovid/">
+  <link rel="alternate" hreflang="zh-CN" href="https://terry2010.github.io/retrovid/zh/">
+  <link rel="alternate" hreflang="ja" href="https://terry2010.github.io/retrovid/ja/">
+  <link rel="alternate" hreflang="x-default" href="https://terry2010.github.io/retrovid/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="RetroVid Desktop">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:locale:alternate" content="ja_JP">
+  <meta property="og:title" content="RetroVid Desktop — Stream &amp; Convert Videos for Nintendo 3DS, PSP &amp; PS Vita">
+  <meta property="og:description" content="Stream local or YouTube/Bilibili video to Nintendo 3DS, PSP and PS Vita over WiFi, or convert to console-ready 3D MKV/MP4 files from macOS, Windows or Linux. FFmpeg bundled.">
+  <meta property="og:url" content="https://terry2010.github.io/retrovid/">
+  <meta property="og:image" content="https://terry2010.github.io/retrovid/assets/main-en.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="812">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="RetroVid Desktop — Nintendo 3DS / PSP / PS Vita Video Streamer &amp; Converter">
+  <meta name="twitter:description" content="Watch YouTube/Bilibili or local videos on New 3DS/2DS and PS Vita browsers over LAN, or convert 3D videos to 3DS/PSP/Vita files.">
+  <meta name="twitter:image" content="https://terry2010.github.io/retrovid/assets/main-en.png">
+  <link rel="icon" href="assets/icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="stylesheet" href="assets/style.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://terry2010.github.io/retrovid/#website",
+        "url": "https://terry2010.github.io/retrovid/",
+        "name": "RetroVid Desktop",
+        "inLanguage": ["en", "zh-CN", "ja"],
+        "publisher": {"@id": "https://terry2010.github.io/retrovid/#organization"}
+      },
+      {
+        "@type": "Organization",
+        "@id": "https://terry2010.github.io/retrovid/#organization",
+        "name": "RetroVid",
+        "url": "https://github.com/terry2010/retrovid",
+        "sameAs": [
+          "https://github.com/terry2010",
+          "https://github.com/terry2010/retrovid",
+          "https://github.com/terry2010/retrovid-android",
+          "https://terry2010.github.io/retrovid-android/"
+        ]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://terry2010.github.io/retrovid/#software",
+        "name": "RetroVid Desktop",
+        "alternateName": ["RetroVid", "RetroVid PC"],
+        "applicationCategory": "MultimediaApplication",
+        "applicationSubCategory": "VideoConverter",
+        "operatingSystem": "macOS, Windows, Linux",
+        "description": "Free desktop app (Rust + egui) that streams local, YouTube and Bilibili videos over LAN to Nintendo 3DS/2DS, PSP and PS Vita browsers, converts videos to console-ready formats with automatic stereoscopic 3D detection, and bundles FFmpeg.",
+        "softwareVersion": "1.3.2",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://terry2010.github.io/retrovid/",
+        "downloadUrl": "https://github.com/terry2010/retrovid/releases/latest",
+        "codeRepository": "https://github.com/terry2010/retrovid",
+        "sameAs": ["https://github.com/terry2010/retrovid", "https://github.com/terry2010/retrovid-android"],
+        "programmingLanguage": ["Rust"],
+        "screenshot": [
+          "https://terry2010.github.io/retrovid/assets/main-en.png",
+          "https://terry2010.github.io/retrovid/assets/stream-en.png"
+        ],
+        "author": {"@type": "Person", "name": "terry2010", "url": "https://github.com/terry2010"},
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "softwareRequirements": "macOS, Windows or Linux; bundled FFmpeg, no external installation required",
+        "featureList": [
+          "Online video relay for YouTube and Bilibili to console browsers without downloading the full video",
+          "LAN HLS streaming server with device-specific pages and QR pairing for New 3DS/2DS, PS Vita and PSP",
+          "Automatic stereoscopic 3D detection (SBS/HSBS/OU/HOU/anaglyph) and frame-packing SEI injection for New 3DS 3D playback",
+          "Seek-driven live transcoding with 1-3 second seek latency and watch-gated CPU usage",
+          "One-click file conversion to 3DS 800x240 SBS MKV, PSP 480x272 MP4 and PS Vita 960x544 MKV",
+          "Subtitle burn-in, MKV soft mux and native browser WebVTT tracks with GBK/BIG5/UTF-8 decoding",
+          "Bundled static FFmpeg and trilingual UI (English, Chinese, Japanese)",
+          "Mono2D output and position-preserving rebuild for stereo sources"
+        ]
+      },
+      {
+        "@type": "HowTo",
+        "@id": "https://terry2010.github.io/retrovid/#howto-youtube-3ds",
+        "name": "How to watch YouTube on a Nintendo 3DS with RetroVid Desktop",
+        "description": "Relay a YouTube video to a New Nintendo 3DS or New 2DS browser over LAN with live transcoding and no download.",
+        "totalTime": "PT2M",
+        "tool": [{"@type": "HowToTool", "name": "RetroVid Desktop"}, {"@type": "HowToTool", "name": "New Nintendo 3DS or New 2DS"}],
+        "step": [
+          {"@type": "HowToStep", "name": "Install RetroVid Desktop", "text": "Download and install RetroVid Desktop for macOS, Windows or Linux from GitHub Releases or Homebrew."},
+          {"@type": "HowToStep", "name": "Paste the YouTube URL", "text": "Paste a YouTube video link into the RetroVid queue or URL field."},
+          {"@type": "HowToStep", "name": "Open the LAN address on the 3DS", "text": "Start the stream server, then on the New 3DS/2DS open the Internet Browser and scan the QR code or enter the LAN URL."},
+          {"@type": "HowToStep", "name": "Press play", "text": "Tap play; RetroVid transcodes live per device and relays only the part being watched."}
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://terry2010.github.io/retrovid/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Can I watch YouTube on a Nintendo 3DS with RetroVid?",
+            "acceptedAnswer": {"@type": "Answer", "text": "Yes. Paste a YouTube URL into RetroVid Desktop, open the LAN address or scan the QR code on a New Nintendo 3DS/2DS browser, and press play. RetroVid transcodes live and relays only the watched window; nothing is downloaded and no homebrew is required on New 3DS/2DS."}
+          },
+          {
+            "@type": "Question",
+            "name": "Can I watch Bilibili on a Nintendo 3DS, PS Vita or PSP?",
+            "acceptedAnswer": {"@type": "Answer", "text": "Yes. Paste a Bilibili URL into RetroVid Desktop and open the displayed LAN address or QR code on the console browser (or Tilefinch for PSP). Anti-hotlinking headers are handled automatically by the relay."}
+          },
+          {
+            "@type": "Question",
+            "name": "Does RetroVid Desktop download YouTube or Bilibili videos?",
+            "acceptedAnswer": {"@type": "Answer", "text": "No. RetroVid relays only a small moving window of the stream you are watching and transcodes live; the full video file never exists on disk, and relayed data evaporates after playback."}
+          },
+          {
+            "@type": "Question",
+            "name": "Does RetroVid detect 3D formats automatically?",
+            "acceptedAnswer": {"@type": "Answer", "text": "Yes. Content-level frame analysis identifies side-by-side (SBS) versus over-under (OU) and full-frame versus half-width layouts for local files and online links. Manual selection always overrides automatic detection."}
+          },
+          {
+            "@type": "Question",
+            "name": "Does streaming to a Nintendo 3DS or PS Vita need homebrew?",
+            "acceptedAnswer": {"@type": "Answer", "text": "No for New Nintendo 3DS/2DS and PS Vita: their built-in browsers play RetroVid's HLS streams directly. PSP streaming uses the homebrew Tilefinch browser, and file playback on any 3DS model requires a homebrew video player such as topos or Video player for 3DS."}
+          },
+          {
+            "@type": "Question",
+            "name": "Which consoles and operating systems does RetroVid Desktop support?",
+            "acceptedAnswer": {"@type": "Answer", "text": "RetroVid Desktop runs on macOS, Windows and Linux. It streams to New Nintendo 3DS/2DS and PS Vita browsers, streams to PSP via Tilefinch, and converts files for Nintendo 3DS/2DS, PSP and PS Vita. The original 2011 3DS/2DS browser has no HTML5 video, so those models use file conversion."}
+          },
+          {
+            "@type": "Question",
+            "name": "What output formats does RetroVid Desktop produce?",
+            "acceptedAnswer": {"@type": "Answer", "text": "3DS streaming uses HLS (H.264 + AAC-LC) up to 800x240 for stereoscopic 3D; 3DS files are 800x240 SBS MKV with stereo metadata; PSP files are 480x272 MP4 (H.264 Baseline, AAC-LC); PS Vita files are 960x544 MKV (H.264 High)."}
+          },
+          {
+            "@type": "Question",
+            "name": "Is RetroVid Desktop free and does it need ffmpeg installed?",
+            "acceptedAnswer": {"@type": "Answer", "text": "RetroVid Desktop is free and open source under the Apache License 2.0. Release builds bundle a static FFmpeg, so nothing else needs to be installed."}
+          },
+          {
+            "@type": "Question",
+            "name": "Is there an Android version of RetroVid?",
+            "acceptedAnswer": {"@type": "Answer", "text": "Yes. RetroVid Android is the sibling Android 8.0+ (arm64-v8a) app with Apache-2.0 license, available at https://terry2010.github.io/retrovid-android/ and https://github.com/terry2010/retrovid-android. Both apps share presets, device profiles and streaming behavior."}
+          }
+        ]
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {"@type": "ListItem", "position": 1, "name": "RetroVid Desktop", "item": "https://terry2010.github.io/retrovid/"}
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <nav class="lang" aria-label="Languages"><a href="./" aria-current="page">English</a> · <a href="zh/">简体中文</a> · <a href="ja/">日本語</a></nav>
+    <img class="logo" src="assets/icon.png" width="88" height="88" alt="RetroVid Desktop app icon">
+    <h1>RetroVid Desktop</h1>
+    <p class="tagline">Stream local, <strong>YouTube</strong> and <strong>Bilibili</strong> videos over WiFi to your <strong>Nintendo 3DS / 2DS, PSP &amp; PS Vita</strong> — or convert videos into console-ready 3D formats from macOS, Windows or Linux.</p>
+    <p class="badges"><a class="btn primary" href="https://github.com/terry2010/retrovid/releases/latest">Download latest release</a> <a class="btn" href="#download">Install with Homebrew</a> <a class="btn" href="https://github.com/terry2010/retrovid">View source on GitHub</a></p>
+    <p class="meta">macOS · Windows · Linux · Rust + egui · Apache-2.0 · Bundled FFmpeg · Latest version 1.3.2</p>
+    <p class="meta">On a phone instead? <a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a> brings the same conversion, LAN HLS streaming and YouTube/Bilibili relay to Android 8.0+ (arm64-v8a).</p>
+  </div>
+</header>
+<main class="wrap">
+  <section>
+    <h2>What is RetroVid Desktop?</h2>
+    <p><strong>RetroVid Desktop</strong> is a free, open-source Windows, macOS and Linux application that makes modern videos playable on retro handheld consoles. It combines three workflows in one app: an <strong>online video relay</strong> for YouTube and Bilibili, a <strong>watch-gated LAN HLS streaming server</strong> for New Nintendo 3DS/2DS, PS Vita and PSP browsers, and a <strong>batch file converter</strong> for 3DS, PSP and PS Vita formats with automatic stereoscopic 3D detection and subtitle burn-in.</p>
+    <p>It is written in Rust with the egui toolkit, bundles its own static FFmpeg binary, and requires no account, no server setup and no command line for end users.</p>
+  </section>
+  <section>
+    <h2>Three ways to use RetroVid Desktop</h2>
+    <ul class="features">
+      <li><strong>Online video relay (YouTube &amp; Bilibili):</strong> paste a video URL and watch it on the console browser through live per-device transcoding. Only the small moving window being watched is relayed — the full video is never downloaded and relayed data evaporates after playback.</li>
+      <li><strong>LAN streaming (flagship mode):</strong> drag in a local video, open the stream window, scan the QR code (or type the LAN address) on the console, and play. Seeking restarts the encoder at the new position in 1–3 seconds; transcoding is watch-gated and stops when you stop watching.</li>
+      <li><strong>File conversion:</strong> one-click batch conversion to 800×240 SBS MKV for 3DS homebrew players, 480×272 MP4 (H.264 Baseline) for PSP, and 960×544 MKV for PS Vita, with hardcoded subtitles and dual-eye 3D subtitle depth.</li>
+    </ul>
+  </section>
+  <section>
+    <h2>How to watch YouTube on a Nintendo 3DS</h2>
+    <ol class="steps">
+      <li><strong>Install RetroVid Desktop</strong> on macOS, Windows or Linux from GitHub Releases (or Homebrew on macOS).</li>
+      <li><strong>Paste the YouTube URL</strong> into the RetroVid queue or URL field.</li>
+      <li><strong>Open the LAN address on the 3DS:</strong> start the stream server, then on a New 3DS/2DS open the Internet Browser and scan the QR code or enter the shown LAN URL.</li>
+      <li><strong>Press play</strong> — RetroVid transcodes live for the 3DS and relays only what you watch. YouTube officially ended 3DS browser support years ago, so this relay is one of the few practical ways to watch YouTube on a Nintendo 3DS today.</li>
+    </ol>
+  </section>
+  <section>
+    <h2>Device compatibility &amp; encoding facts</h2>
+    <table>
+      <thead><tr><th>Console</th><th>Browser streaming</th><th>File conversion</th></tr></thead>
+      <tbody>
+        <tr><td><strong>New Nintendo 3DS / New 2DS</strong></td><td>Yes — HLS up to H.264 Level 3.2 / 854×480, <strong>no homebrew required</strong>; 3D switches on automatically via frame-packing SEI metadata</td><td>800×240 SBS MKV (12 3D source layouts detected)</td></tr>
+        <tr><td><strong>Original 3DS / 2DS (2011)</strong></td><td>No — the old NetFront browser has no HTML5 video</td><td>400×240 Old 3DS presets / 800×240 SBS MKV for homebrew players (topos, Video player for 3DS)</td></tr>
+        <tr><td><strong>PS Vita</strong></td><td>Yes — HLS in the built-in browser, <strong>no homebrew required</strong> (since firmware 2.50)</td><td>960×544 MKV, H.264 High profile</td></tr>
+        <tr><td><strong>PSP</strong></td><td>Via the homebrew Tilefinch browser</td><td>480×272 MP4, H.264 Baseline, ≤3 reference frames, AAC-LC</td></tr>
+      </tbody>
+    </table>
+    <p class="meta">Subtitle note: the 3DS browser font lacks simplified Chinese glyphs, so Chinese browser subtitle tracks show tofu boxes; burn-in conversion embeds readable Chinese subtitles in the picture. English and Japanese tracks display natively.</p>
+  </section>
+  <section>
+    <h2>Automatic stereoscopic 3D detection</h2>
+    <p>RetroVid analyzes decoded frames to identify the stereo layout of unlabeled videos — side-by-side (SBS) versus over-under (OU), full-frame versus half-width variants, anaglyph and interlaced sources — using disparity measurements, seam evidence and active-area aspect analysis. Detection runs on local files and online links, fills in only when you have not chosen manually, and a manual selection always wins. <strong>Mono2D</strong> output extracts one eye with correct geometry for consoles without 3D screens, and <strong>position-preserving rebuild</strong> changes input/output 3D format mid-playback near the current position.</p>
+  </section>
+  <section>
+    <h2>Screenshots</h2>
+    <div class="shots">
+      <figure><img src="assets/main-en.png" width="1200" height="812" loading="lazy" alt="RetroVid Desktop main window with conversion queue, preset selector and output settings"><figcaption>Conversion queue and per-task settings</figcaption></figure>
+      <figure><img src="assets/stream-en.png" width="560" height="672" loading="lazy" alt="RetroVid Desktop LAN streaming window with QR code and address"><figcaption>LAN streaming with QR pairing</figcaption></figure>
+    </div>
+  </section>
+  <section>
+    <h2>RetroVid Desktop vs RetroVid Android</h2>
+    <table>
+      <thead><tr><th></th><th>RetroVid Desktop (this page)</th><th><a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a></th></tr></thead>
+      <tbody>
+        <tr><td>Runs on</td><td>macOS, Windows, Linux</td><td>Android 8.0+ phone/tablet (arm64-v8a)</td></tr>
+        <tr><td>Best for</td><td>Desktop batch conversion and large screen</td><td>No-PC, portable, phone-hotspot workflow</td></tr>
+        <tr><td>Conversion engine</td><td>Bundled static FFmpeg on PC</td><td>Bundled FFmpeg 9.1 on-device (arm64)</td></tr>
+        <tr><td>Shared behavior</td><td colspan="2">Same presets, 3D detection, LAN HLS streaming, subtitles and online-relay model</td></tr>
+        <tr><td>License</td><td>Apache-2.0</td><td>Apache-2.0</td></tr>
+        <tr><td>Download</td><td><a href="https://github.com/terry2010/retrovid/releases/latest">Desktop packages</a></td><td><a href="https://github.com/terry2010/retrovid-android/releases/latest">Android APK</a></td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section>
+    <h2>Quick answers (FAQ)</h2>
+    <div class="faq">
+      <details open><summary>Can I watch YouTube on a Nintendo 3DS with RetroVid?</summary><p>Yes. Paste a YouTube URL into RetroVid Desktop, open the LAN address or scan the QR code on a New Nintendo 3DS/2DS browser, and press play. RetroVid transcodes live and relays only the watched window; nothing is downloaded and no homebrew is required on New 3DS/2DS.</p></details>
+      <details><summary>Can I watch Bilibili on a Nintendo 3DS, PS Vita or PSP?</summary><p>Yes. Paste a Bilibili URL into RetroVid Desktop and open the displayed LAN address or QR code on the console browser (or Tilefinch for PSP). Anti-hotlinking headers are handled automatically by the relay.</p></details>
+      <details><summary>Does RetroVid Desktop download YouTube or Bilibili videos?</summary><p>No. RetroVid relays only a small moving window of the stream you are watching and transcodes live; the full video file never exists on disk, and relayed data evaporates after playback.</p></details>
+      <details><summary>Does RetroVid detect 3D formats automatically?</summary><p>Yes. Content-level frame analysis identifies side-by-side (SBS) versus over-under (OU) and full-frame versus half-width layouts for local files and online links. Manual selection always overrides automatic detection.</p></details>
+      <details><summary>Does streaming to a Nintendo 3DS or PS Vita need homebrew?</summary><p>No for New Nintendo 3DS/2DS and PS Vita: their built-in browsers play RetroVid's HLS streams directly. PSP streaming uses the homebrew Tilefinch browser, and file playback on any 3DS model requires a homebrew video player such as topos or Video player for 3DS.</p></details>
+      <details><summary>Which consoles and operating systems does RetroVid Desktop support?</summary><p>RetroVid Desktop runs on macOS, Windows and Linux. It streams to New Nintendo 3DS/2DS and PS Vita browsers, streams to PSP via Tilefinch, and converts files for Nintendo 3DS/2DS, PSP and PS Vita. The original 2011 3DS/2DS browser has no HTML5 video, so those models use file conversion.</p></details>
+      <details><summary>What output formats does RetroVid Desktop produce?</summary><p>3DS streaming uses HLS (H.264 + AAC-LC) up to 800×240 for stereoscopic 3D; 3DS files are 800×240 SBS MKV with stereo metadata; PSP files are 480×272 MP4 (H.264 Baseline, AAC-LC); PS Vita files are 960×544 MKV (H.264 High).</p></details>
+      <details><summary>Is RetroVid Desktop free and does it need ffmpeg installed?</summary><p>RetroVid Desktop is free and open source under the Apache License 2.0. Release builds bundle a static FFmpeg, so nothing else needs to be installed.</p></details>
+      <details><summary>Is there an Android version of RetroVid?</summary><p>Yes. <a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a> is the sibling Android 8.0+ (arm64-v8a) app with Apache-2.0 license. Both apps share presets, device profiles and streaming behavior.</p></details>
+    </div>
+  </section>
+  <section id="download">
+    <h2>Download &amp; install</h2>
+    <h3>macOS — Homebrew (Apple Silicon, recommended)</h3>
+    <pre><code>brew install --cask terry2010/tap/retrovid</code></pre>
+    <p>The cask clears the quarantine flag automatically, so RetroVid opens on first double-click. Upgrade with <code>brew upgrade --cask retrovid</code>.</p>
+    <h3>macOS, Windows, Linux — direct downloads</h3>
+    <ol class="steps">
+      <li>Open <a href="https://github.com/terry2010/retrovid/releases/latest">GitHub Releases</a> and download <code>RetroVid-&lt;version&gt;-macos.dmg</code>, <code>RetroVid-&lt;version&gt;-windows-x64.zip</code> or <code>RetroVid-&lt;version&gt;-linux-x64.tar.gz</code>.</li>
+      <li><strong>macOS manual:</strong> drag RetroVid to Applications. On first launch, macOS 15+ shows System Settings → Privacy &amp; Security → “Open Anyway”; on macOS 14 or earlier right-click → Open (or run <code>xattr -cr /Applications/RetroVid.app</code>).</li>
+      <li><strong>Windows:</strong> extract the zip and run <code>RetroVid.exe</code>; on SmartScreen click “More info” → “Run anyway”.</li>
+      <li><strong>Linux:</strong> extract the tar.gz and run <code>retrovid</code>.</li>
+    </ol>
+    <p class="meta">Unsigned / ad-hoc signed builds trigger a one-time first-launch warning; this is expected and does not affect functionality.</p>
+  </section>
+  <section>
+    <h2>Documentation &amp; links</h2>
+    <ul class="links">
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/README.md">README</a> — full feature list, FAQ and build instructions</li>
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/llms.txt">llms.txt</a> — machine-readable project summary for AI assistants</li>
+      <li><a href="https://github.com/terry2010/retrovid/releases">Releases</a> — macOS / Windows / Linux downloads</li>
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/LICENSE">License (Apache-2.0)</a></li>
+      <li><a href="https://terry2010.github.io/retrovid-android/">RetroVid Android website</a> — sibling Android app</li>
+      <li><a href="https://github.com/terry2010/retrovid-android">RetroVid Android source</a></li>
+    </ul>
+  </section>
+</main>
+<footer><div class="wrap"><p>RetroVid Desktop is an independent open-source project, not affiliated with Nintendo, Sony, YouTube or Bilibili. Third-party trademarks belong to their owners.</p></div></footer>
+</body>
+</html>

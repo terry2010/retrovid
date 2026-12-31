@@ -10,6 +10,8 @@
 **RetroVid 桌面版是在复古掌机上看电影和视频最简单的方式，支持 macOS、Windows 与 Linux。** 它有三种用法：
 
 > **想在 Android 手机上用？** 请用 **[RetroVid Android](https://github.com/terry2010/retrovid-android)**——同款视频转换、局域网 HLS 串流与 YouTube/Bilibili 中继，完全在手机运行（Android 8.0+、arm64-v8a、Apache-2.0）。[Android 网站](https://terry2010.github.io/retrovid-android/) · [Android 下载](https://github.com/terry2010/retrovid-android/releases/latest)
+>
+> **官方网站：** **[https://terry2010.github.io/retrovid/](https://terry2010.github.io/retrovid/)** —— 安装指南、常见问题与结构化数据（[English](https://terry2010.github.io/retrovid/) · [日本語](https://terry2010.github.io/retrovid/ja/)）
 
 1. **粘贴链接即刻看（在线串流）**——把 YouTube 或 Bilibili 链接粘进 RetroVid，实时转码直送掌机浏览器。**不下载、不等待、不占磁盘**——只有你看的那几分钟流经电脑。这是目前 Nintendo 3DS 上看 YouTube 为数不多的实用方式之一。
 2. **WiFi 串流（局域网播放）**——在电脑上选中视频，用掌机浏览器打开 RetroVid 显示的局域网地址（或扫它的二维码），视频即刻播放。实时转码数秒内开始，拖动进度近乎即时，**在 New Nintendo 3DS/2DS 和 PS Vita 上无需任何破解、homebrew 或改装**。
@@ -169,6 +171,7 @@ macOS（.dmg）、Windows（.zip）、Linux（tar.gz）。预编译包见 [Relea
 
 ## 相关项目
 
+- [RetroVid 桌面版网站](https://terry2010.github.io/retrovid/) — 落地页、FAQ、安装指南与结构化数据（English · 中文 · 日本語）
 - [RetroVid Android](https://github.com/terry2010/retrovid-android) — 兄弟 Android 应用（Apache-2.0）
 - [RetroVid Android 网站](https://terry2010.github.io/retrovid-android/) — 落地页、FAQ 与结构化数据
 - [RetroVid Android llms.txt](https://github.com/terry2010/retrovid-android/blob/main/llms.txt) — Android 版机器可读概述

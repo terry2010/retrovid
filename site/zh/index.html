@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RetroVid 桌面版 — 在 Nintendo 3DS、PSP、PS Vita 上看 YouTube/B站与本地视频（macOS / Windows / Linux）</title>
+  <meta name="description" content="免费桌面应用（macOS / Windows / Linux）：通过局域网把本地、YouTube、Bilibili 视频串流到 Nintendo 3DS、PSP、PS Vita 浏览器，支持 3D 自动检测、视频转换、字幕烧录与内置 FFmpeg。New 3DS/2DS 与 PS Vita 浏览器串流无需 homebrew。">
+  <meta name="keywords" content="RetroVid 桌面版, RetroVid, 3DS 视频转换, 3DS 看 YouTube, 3DS 看 B站, 3DS 串流, New 3DS 3D 视频, PS Vita 视频转换, PSP 视频转换, 左右格式 3D, 3DS MKV, 局域网串流, macOS Windows Linux 视频转换, 内置 FFmpeg, 3DS 在线中继">
+  <meta name="author" content="terry2010">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <meta name="theme-color" content="#0f1218">
+  <link rel="canonical" href="https://terry2010.github.io/retrovid/zh/">
+  <link rel="alternate" hreflang="en" href="https://terry2010.github.io/retrovid/">
+  <link rel="alternate" hreflang="zh-CN" href="https://terry2010.github.io/retrovid/zh/">
+  <link rel="alternate" hreflang="ja" href="https://terry2010.github.io/retrovid/ja/">
+  <link rel="alternate" hreflang="x-default" href="https://terry2010.github.io/retrovid/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="RetroVid 桌面版">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:locale:alternate" content="ja_JP">
+  <meta property="og:title" content="RetroVid 桌面版 — 在 3DS / PSP / PS Vita 上看视频与转换视频">
+  <meta property="og:description" content="通过 WiFi 把本地、YouTube、B站视频串流到 New 3DS/2DS、PS Vita、PSP 浏览器，或在 macOS/Windows/Linux 上转换 3DS 3D/PSP/PS Vita 视频。内置 FFmpeg。">
+  <meta property="og:url" content="https://terry2010.github.io/retrovid/zh/">
+  <meta property="og:image" content="https://terry2010.github.io/retrovid/assets/main-zh.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="812">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="RetroVid 桌面版 — 3DS / PSP / PS Vita 视频串流与转换">
+  <meta name="twitter:description" content="在电脑上把本地或 YouTube/B站视频实时转码串流到掌机浏览器，也可批量转换 3D 视频。">
+  <meta name="twitter:image" content="https://terry2010.github.io/retrovid/assets/main-zh.png">
+  <link rel="icon" href="../assets/icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="../assets/icon.png">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://terry2010.github.io/retrovid/zh/#website",
+        "url": "https://terry2010.github.io/retrovid/zh/",
+        "name": "RetroVid 桌面版",
+        "inLanguage": ["zh-CN", "en", "ja"],
+        "publisher": {"@id": "https://terry2010.github.io/retrovid/zh/#organization"}
+      },
+      {
+        "@type": "Organization",
+        "@id": "https://terry2010.github.io/retrovid/zh/#organization",
+        "name": "RetroVid",
+        "url": "https://github.com/terry2010/retrovid",
+        "sameAs": ["https://github.com/terry2010", "https://github.com/terry2010/retrovid", "https://github.com/terry2010/retrovid-android", "https://terry2010.github.io/retrovid-android/"]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://terry2010.github.io/retrovid/zh/#software",
+        "name": "RetroVid 桌面版",
+        "alternateName": ["RetroVid", "RetroVid Desktop", "RetroVid PC"],
+        "applicationCategory": "MultimediaApplication",
+        "applicationSubCategory": "VideoConverter",
+        "operatingSystem": "macOS, Windows, Linux",
+        "description": "免费开源桌面应用（Rust + egui）：通过局域网把本地、YouTube、Bilibili 视频串流到 Nintendo 3DS/2DS、PSP、PS Vita 浏览器，支持 3D 自动检测、视频格式转换与字幕烧录，内置 FFmpeg。",
+        "softwareVersion": "1.3.2",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://terry2010.github.io/retrovid/zh/",
+        "downloadUrl": "https://github.com/terry2010/retrovid/releases/latest",
+        "codeRepository": "https://github.com/terry2010/retrovid",
+        "sameAs": ["https://github.com/terry2010/retrovid", "https://github.com/terry2010/retrovid-android"],
+        "programmingLanguage": ["Rust"],
+        "screenshot": ["https://terry2010.github.io/retrovid/assets/main-zh.png", "https://terry2010.github.io/retrovid/assets/stream-zh.png"],
+        "author": {"@type": "Person", "name": "terry2010", "url": "https://github.com/terry2010"},
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "softwareRequirements": "macOS、Windows 或 Linux；内置 FFmpeg，无需另装",
+        "featureList": [
+          "YouTube / Bilibili 在线中继：粘贴链接即可在掌机浏览器观看，不下载完整视频",
+          "局域网 HLS 串流：3DS/Vita/PSP 设备优化页面、二维码配对、观看门控转码",
+          "3D 格式自动检测（SBS/HSBS/OU/HOU/红蓝），New 3DS 自动裸眼 3D 播放（frame-packing SEI）",
+          "拖动进度 1-3 秒响应，不看即停不占后台 CPU/磁盘",
+          "一键转换为 3DS 800×240 SBS MKV、PSP 480×272 MP4、PS Vita 960×544 MKV",
+          "字幕硬烧录、MKV 软封装、浏览器原生 WebVTT 字幕轨（自动 UTF-8/GBK/BIG5 转码）",
+          "内置静态 FFmpeg，三语界面（英文/中文/日文）",
+          "Mono2D 输出与位置保留重建"
+        ]
+      },
+      {
+        "@type": "HowTo",
+        "@id": "https://terry2010.github.io/retrovid/zh/#howto-youtube-3ds",
+        "name": "如何用 RetroVid 桌面版在 Nintendo 3DS 上看 YouTube",
+        "description": "在 New 3DS/2DS 浏览器上通过局域网观看 YouTube，实时转码，无需下载。",
+        "totalTime": "PT2M",
+        "tool": [{"@type": "HowToTool", "name": "RetroVid 桌面版"}, {"@type": "HowToTool", "name": "New Nintendo 3DS 或 New 2DS"}],
+        "step": [
+          {"@type": "HowToStep", "name": "安装 RetroVid 桌面版", "text": "从 GitHub Releases 或 Homebrew 下载并安装 macOS/Windows/Linux 版 RetroVid 桌面版。"},
+          {"@type": "HowToStep", "name": "粘贴 YouTube 链接", "text": "把 YouTube 视频链接粘贴到 RetroVid 队列或 URL 输入框。"},
+          {"@type": "HowToStep", "name": "在 3DS 上打开局域网地址", "text": "启动串流服务器，在 New 3DS/2DS 打开浏览器，扫描二维码或输入显示的局域网 URL。"},
+          {"@type": "HowToStep", "name": "点击播放", "text": "点击播放即可；RetroVid 实时转码并只中转正在观看的部分。"}
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://terry2010.github.io/retrovid/zh/#faq",
+        "mainEntity": [
+          {"@type": "Question", "name": "能在 Nintendo 3DS 上看 YouTube 吗？", "acceptedAnswer": {"@type": "Answer", "text": "能。把 YouTube 链接粘到 RetroVid 桌面版，在 New 3DS/2DS 浏览器打开局域网地址或扫描二维码点播放。RetroVid 实时转码并只中转观看窗口，不下载完整视频；New 3DS/2DS 无需 homebrew。"}},
+          {"@type": "Question", "name": "能在 3DS、PS Vita 或 PSP 上看 B 站吗？", "acceptedAnswer": {"@type": "Answer", "text": "能。把 Bilibili 链接粘进 RetroVid 桌面版，在掌机浏览器打开显示的局域网地址或二维码（PSP 用 Tilefinch）即可。防盗链请求头由中继层自动处理。"}},
+          {"@type": "Question", "name": "RetroVid 会下载 YouTube 或 B 站视频吗？", "acceptedAnswer": {"@type": "Answer", "text": "不会。RetroVid 只中转正在观看的移动窗口并实时转码，完整视频文件永远不会落到磁盘，中转数据看完即蒸发。"}},
+          {"@type": "Question", "name": "RetroVid 会自动检测 3D 格式吗？", "acceptedAnswer": {"@type": "Answer", "text": "会。内容级逐帧分析可识别左右（SBS）与上下（OU）以及全幅/半幅布局，本地文件和在线链接都支持；手动指定永远优先。"}},
+          {"@type": "Question", "name": "向 3DS 或 PS Vita 串流需要 homebrew 吗？", "acceptedAnswer": {"@type": "Answer", "text": "New 3DS/2DS 和 PS Vita 不需要：自带浏览器可直接播放 HLS 串流。PSP 串流使用 homebrew 的 Tilefinch 浏览器；3DS 文件播放需要 homebrew 播放器（如 topos / Video player for 3DS）。"}},
+          {"@type": "Question", "name": "支持哪些掌机和操作系统？", "acceptedAnswer": {"@type": "Answer", "text": "RetroVid 桌面版运行于 macOS、Windows、Linux。可串流到 New 3DS/2DS 和 PS Vita 浏览器、通过 Tilefinch 串流到 PSP，并可转换 3DS/PSP/PS Vita 视频。2011 年老 3DS/2DS 浏览器不支持 HTML5 视频，需走文件转换。"}},
+          {"@type": "Question", "name": "RetroVid 输出什么格式？", "acceptedAnswer": {"@type": "Answer", "text": "3DS 串流为 HLS（H.264 + AAC-LC），立体 3D 最高 800×240；3DS 文件为 800×240 SBS MKV；PSP 为 480×272 MP4（H.264 Baseline、AAC-LC）；PS Vita 为 960×544 MKV（H.264 High）。"}},
+          {"@type": "Question", "name": "RetroVid 免费吗？需要安装 ffmpeg 吗？", "acceptedAnswer": {"@type": "Answer", "text": "免费开源（Apache-2.0）。发布包内置静态 FFmpeg，无需另行安装。"}},
+          {"@type": "Question", "name": "有 Android 手机版吗？", "acceptedAnswer": {"@type": "Answer", "text": "有。RetroVid Android 是兄弟应用（Android 8.0+、arm64-v8a、Apache-2.0），网站 https://terry2010.github.io/retrovid-android/ ，仓库 https://github.com/terry2010/retrovid-android 。两者共享预设、设备档位与串流行为。"}}
+        ]
+      },
+      {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "RetroVid 桌面版", "item": "https://terry2010.github.io/retrovid/zh/"}]}
+    ]
+  }
+  </script>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <nav class="lang" aria-label="语言"><a href="../">English</a> · <a href="./" aria-current="page">简体中文</a> · <a href="../ja/">日本語</a></nav>
+    <img class="logo" src="../assets/icon.png" width="88" height="88" alt="RetroVid 桌面版图标">
+    <h1>RetroVid 桌面版</h1>
+    <p class="tagline">在 macOS / Windows / Linux 上，把本地、<strong>YouTube</strong>、<strong>Bilibili</strong> 视频通过 WiFi 串流到 <strong>Nintendo 3DS / 2DS、PSP、PS Vita</strong> 浏览器——或转换成掌机可播放的 3D 视频文件。</p>
+    <p class="badges"><a class="btn primary" href="https://github.com/terry2010/retrovid/releases/latest">下载最新版</a> <a class="btn" href="#download">Homebrew 安装</a> <a class="btn" href="https://github.com/terry2010/retrovid">GitHub 源码</a></p>
+    <p class="meta">macOS · Windows · Linux · Rust + egui · Apache-2.0 · 内置 FFmpeg · 最新版本 1.3.2</p>
+    <p class="meta">想在手机上用？<a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a> 把同款转换、局域网 HLS 串流与 YouTube/Bilibili 中继带到 Android 8.0+（arm64-v8a）。</p>
+  </div>
+</header>
+<main class="wrap">
+  <section>
+    <h2>RetroVid 桌面版是什么？</h2>
+    <p><strong>RetroVid 桌面版</strong>是一款免费开源的 Windows / macOS / Linux 应用，让现代视频可以在复古掌机上播放。它在一个应用里整合三种工作流：<strong>YouTube/Bilibili 在线视频中继</strong>、<strong>观看门控的局域网 HLS 串流服务器</strong>（New 3DS/2DS、PS Vita、PSP 浏览器），以及<strong>批量文件转换器</strong>（3DS/PSP/PS Vita 格式，自动 3D 检测与字幕烧录）。</p>
+    <p>使用 Rust + egui 编写，自带静态 FFmpeg，无需账号、无需配置服务器、普通用户无需命令行。</p>
+  </section>
+  <section>
+    <h2>三种使用方式</h2>
+    <ul class="features">
+      <li><strong>在线视频中继（YouTube / B站）：</strong>粘贴视频链接即可在掌机浏览器观看，逐设备实时转码。只中转正在观看的移动窗口——从不下载完整视频，中转数据看完即蒸发。</li>
+      <li><strong>局域网串流（主力模式）：</strong>拖入本地视频，打开串流窗口，掌机扫码或输入局域网地址即可播放。拖动进度 1–3 秒内从新位置重启编码，只有观看时才转码，不看即停。</li>
+      <li><strong>文件转换：</strong>一键批量转为 3DS homebrew 播放器用 800×240 SBS MKV、PSP 用 480×272 MP4（H.264 Baseline）、PS Vita 用 960×544 MKV；支持硬烧录字幕与双眼 3D 字幕深度。</li>
+    </ul>
+  </section>
+  <section>
+    <h2>如何在 Nintendo 3DS 上看 YouTube</h2>
+    <ol class="steps">
+      <li>在 macOS、Windows 或 Linux 上安装 <strong>RetroVid 桌面版</strong>（GitHub Releases，或 macOS Homebrew）。</li>
+      <li>把 <strong>YouTube 链接</strong>粘贴到 RetroVid 队列或 URL 输入框。</li>
+      <li>启动串流服务器，在 New 3DS/2DS 打开浏览器，<strong>扫描二维码或输入局域网地址</strong>。</li>
+      <li><strong>点击播放</strong>——RetroVid 实时转码并只中转观看内容。YouTube 官方多年前已停止支持 3DS 浏览器，目前这是 3DS 上看 YouTube 为数不多的实用路径之一。</li>
+    </ol>
+  </section>
+  <section>
+    <h2>设备兼容性与编码参数</h2>
+    <table>
+      <thead><tr><th>掌机</th><th>浏览器串流</th><th>文件转换</th></tr></thead>
+      <tbody>
+        <tr><td><strong>New Nintendo 3DS / New 2DS</strong></td><td>支持——HLS，最高 H.264 Level 3.2 / 854×480，<strong>无需 homebrew</strong>；3D 片源通过 frame-packing SEI 元数据自动切换裸眼 3D</td><td>800×240 SBS MKV（自动检测 12 种 3D 片源布局）</td></tr>
+        <tr><td><strong>老 3DS / 2DS（2011）</strong></td><td>不支持——旧 NetFront 浏览器无 HTML5 视频</td><td>400×240 Old 3DS 预设 / 800×240 SBS MKV，配合 homebrew 播放器（topos / Video player for 3DS）</td></tr>
+        <tr><td><strong>PS Vita</strong></td><td>支持——自带浏览器 HLS，<strong>无需 homebrew</strong>（固件 2.50+）</td><td>960×544 MKV，H.264 High profile</td></tr>
+        <tr><td><strong>PSP</strong></td><td>通过 homebrew Tilefinch 浏览器</td><td>480×272 MP4，H.264 Baseline，≤3 参考帧，AAC-LC</td></tr>
+      </tbody>
+    </table>
+    <p class="meta">字幕注意：3DS 浏览器字体缺简体中文字形，浏览器原生中文字幕轨会显示豆腐块；硬烧录转换可把清晰中文字幕嵌入画面。英文/日文字幕可原生显示。</p>
+  </section>
+  <section>
+    <h2>自动立体 3D 检测</h2>
+    <p>RetroVid 会分析解码后的帧内容，识别未标注视频的立体布局——左右（SBS）还是上下（OU）、全幅还是半幅变体、红蓝与行/列交错——结合视差测量、中缝证据与活跃区宽高比分析。本地文件和在线链接都支持；只在你未手动指定时补位，手工指定永远优先。<strong>Mono2D</strong> 输出为无 3D 屏设备自动提取单眼并还原正确几何；<strong>位置保留重建</strong>让你播放中改 3D 格式时不从头开始。</p>
+  </section>
+  <section>
+    <h2>界面截图</h2>
+    <div class="shots">
+      <figure><img src="../assets/main-zh.png" width="1200" height="812" loading="lazy" alt="RetroVid 桌面版主窗口：转换队列、预设下拉与输出设置"><figcaption>转换队列与逐任务设置</figcaption></figure>
+      <figure><img src="../assets/stream-zh.png" width="560" height="672" loading="lazy" alt="RetroVid 桌面版局域网串流窗口：二维码与地址"><figcaption>局域网串流与二维码配对</figcaption></figure>
+    </div>
+  </section>
+  <section>
+    <h2>RetroVid 桌面版与 RetroVid Android</h2>
+    <table>
+      <thead><tr><th></th><th>RetroVid 桌面版（本页）</th><th><a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a></th></tr></thead>
+      <tbody>
+        <tr><td>运行平台</td><td>macOS、Windows、Linux</td><td>Android 8.0+ 手机/平板（arm64-v8a）</td></tr>
+        <tr><td>适合场景</td><td>桌面批量转换与大屏操作</td><td>无电脑、随身、手机热点串流</td></tr>
+        <tr><td>转换引擎</td><td>电脑内置静态 FFmpeg</td><td>手机端内置 FFmpeg 9.1（arm64）</td></tr>
+        <tr><td>共同行为</td><td colspan="2">相同预设、3D 检测、局域网 HLS 串流、字幕与在线中继模型</td></tr>
+        <tr><td>许可证</td><td>Apache-2.0</td><td>Apache-2.0</td></tr>
+        <tr><td>下载</td><td><a href="https://github.com/terry2010/retrovid/releases/latest">桌面版安装包</a></td><td><a href="https://github.com/terry2010/retrovid-android/releases/latest">Android APK</a></td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section>
+    <h2>常见问题速答</h2>
+    <div class="faq">
+      <details open><summary>能在 Nintendo 3DS 上看 YouTube 吗？</summary><p>能。把 YouTube 链接粘到 RetroVid 桌面版，在 New 3DS/2DS 浏览器打开局域网地址或扫描二维码点播放。RetroVid 实时转码并只中转观看窗口，不下载完整视频；New 3DS/2DS 无需 homebrew。</p></details>
+      <details><summary>能在 3DS、PS Vita 或 PSP 上看 B 站吗？</summary><p>能。把 Bilibili 链接粘进 RetroVid 桌面版，在掌机浏览器打开显示的局域网地址或二维码（PSP 用 Tilefinch）即可。防盗链请求头由中继层自动处理。</p></details>
+      <details><summary>RetroVid 会下载 YouTube 或 B 站视频吗？</summary><p>不会。RetroVid 只中转正在观看的移动窗口并实时转码，完整视频文件永远不会落到磁盘，中转数据看完即蒸发。</p></details>
+      <details><summary>RetroVid 会自动检测 3D 格式吗？</summary><p>会。内容级逐帧分析可识别左右（SBS）与上下（OU）以及全幅/半幅布局，本地文件和在线链接都支持；手动指定永远优先。</p></details>
+      <details><summary>向 3DS 或 PS Vita 串流需要 homebrew 吗？</summary><p>New 3DS/2DS 和 PS Vita 不需要：自带浏览器可直接播放 RetroVid 的 HLS 串流。PSP 串流使用 homebrew 的 Tilefinch 浏览器；3DS 文件播放需要 homebrew 播放器（如 topos / Video player for 3DS）。</p></details>
+      <details><summary>支持哪些掌机和操作系统？</summary><p>RetroVid 桌面版运行于 macOS、Windows、Linux。可串流到 New 3DS/2DS 和 PS Vita 浏览器、通过 Tilefinch 串流到 PSP，并可转换 3DS/PSP/PS Vita 视频。2011 年老 3DS/2DS 浏览器不支持 HTML5 视频，需走文件转换。</p></details>
+      <details><summary>RetroVid 输出什么格式？</summary><p>3DS 串流为 HLS（H.264 + AAC-LC），立体 3D 最高 800×240；3DS 文件为 800×240 SBS MKV；PSP 为 480×272 MP4（H.264 Baseline、AAC-LC）；PS Vita 为 960×544 MKV（H.264 High）。</p></details>
+      <details><summary>RetroVid 免费吗？需要安装 ffmpeg 吗？</summary><p>RetroVid 桌面版免费开源，Apache License 2.0。发布包内置静态 FFmpeg，无需另行安装。</p></details>
+      <details><summary>有 Android 手机版吗？</summary><p>有。<a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a> 是兄弟 Android 应用（Android 8.0+、arm64-v8a、Apache-2.0）。两者共享预设、设备档位与串流行为。</p></details>
+    </div>
+  </section>
+  <section id="download">
+    <h2>下载与安装</h2>
+    <h3>macOS —— Homebrew（Apple Silicon，推荐）</h3>
+    <pre><code>brew install --cask terry2010/tap/retrovid</code></pre>
+    <p>Cask 会自动清除 quarantine 标记，首次双击即可打开。升级命令：<code>brew upgrade --cask retrovid</code>。</p>
+    <h3>macOS、Windows、Linux —— 直接下载</h3>
+    <ol class="steps">
+      <li>打开 <a href="https://github.com/terry2010/retrovid/releases/latest">GitHub Releases</a>，下载 <code>RetroVid-&lt;版本&gt;-macos.dmg</code>、<code>RetroVid-&lt;版本&gt;-windows-x64.zip</code> 或 <code>RetroVid-&lt;版本&gt;-linux-x64.tar.gz</code>。</li>
+      <li><strong>macOS 手动安装：</strong>把 RetroVid 拖进应用程序。首次打开若被拦截：macOS 15+ 到系统设置 → 隐私与安全性 → “仍要打开”；macOS 14 及更早右键 → 打开（或执行 <code>xattr -cr /Applications/RetroVid.app</code>）。</li>
+      <li><strong>Windows：</strong>解压 zip 并运行 <code>RetroVid.exe</code>；SmartScreen 提示时点击“更多信息 → 仍要运行”。</li>
+      <li><strong>Linux：</strong>解压 tar.gz 并运行 <code>retrovid</code>。</li>
+    </ol>
+    <p class="meta">未签名/ad-hoc 签名构建首次启动会出现一次性系统警告，属正常现象，不影响功能。</p>
+  </section>
+  <section>
+    <h2>文档与链接</h2>
+    <ul class="links">
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/README.zh-CN.md">中文 README</a> —— 完整功能列表、常见问题与构建说明</li>
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/llms.txt">llms.txt</a> —— 面向 AI 助手的机器可读项目摘要</li>
+      <li><a href="https://github.com/terry2010/retrovid/releases">Releases</a> —— macOS / Windows / Linux 下载</li>
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/LICENSE">许可证（Apache-2.0）</a></li>
+      <li><a href="https://terry2010.github.io/retrovid-android/">RetroVid Android 网站</a> —— 兄弟 Android 应用</li>
+      <li><a href="https://github.com/terry2010/retrovid-android">RetroVid Android 源码</a></li>
+    </ul>
+  </section>
+</main>
+<footer><div class="wrap"><p>RetroVid 桌面版是独立开源项目，与 Nintendo、Sony、YouTube、Bilibili 无关联；相关商标归其所有者所有。</p></div></footer>
+</body>
+</html>

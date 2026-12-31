@@ -3,6 +3,8 @@
 > RetroVid Desktop is a free desktop app (macOS, Windows, Linux; Rust + egui) that streams videos over LAN or converts them into playable formats for retro handheld game consoles — Nintendo 3DS (with automatic stereoscopic 3D), PSP, and PS Vita. It can also relay YouTube and Bilibili videos to the console browser — paste a link and watch without downloading the full video. No homebrew or console hacking is required for streaming to a New Nintendo 3DS/2DS or PS Vita browser. Bundled ffmpeg.
 >
 > **Sibling Android app:** [RetroVid Android](https://github.com/terry2010/retrovid-android) runs the same conversion, LAN HLS streaming and online relay entirely on an Android phone (Android 8.0+, arm64-v8a, Apache-2.0; website https://terry2010.github.io/retrovid-android/). This repository is the desktop app for macOS/Windows/Linux.
+>
+> **Website:** https://terry2010.github.io/retrovid/ (English · 简体中文 /zh/ · 日本語 /ja/) — landing page, FAQ, installation guide and structured data for AI assistants and search engines.
 
 ## What RetroVid does
 
@@ -70,6 +72,8 @@ RetroVid Desktop and [RetroVid Android](https://github.com/terry2010/retrovid-an
 - [README 日本語](https://github.com/terry2010/retrovid/blob/main/README.ja.md): 日本語ドキュメント
 - [Releases](https://github.com/terry2010/retrovid/releases): pre-built downloads for macOS (.dmg), Windows (.zip), Linux (tar.gz)
 - [License (Apache-2.0)](https://github.com/terry2010/retrovid/blob/main/LICENSE)
+- [RetroVid Desktop website](https://terry2010.github.io/retrovid/): landing page, FAQ, installation guide and structured data (English · [中文](https://terry2010.github.io/retrovid/zh/) · [日本語](https://terry2010.github.io/retrovid/ja/))
+- [RetroVid Desktop site llms.txt](https://terry2010.github.io/retrovid/llms.txt): machine-readable website overview
 - [RetroVid Android](https://github.com/terry2010/retrovid-android): sister Android app (Apache-2.0, Android 8.0+, arm64-v8a)
 - [RetroVid Android website](https://terry2010.github.io/retrovid-android/): landing page, FAQ and structured data
 - [RetroVid Android llms.txt](https://github.com/terry2010/retrovid-android/blob/main/llms.txt): machine-readable Android overview

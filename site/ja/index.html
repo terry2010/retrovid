@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RetroVid デスクトップ版 — Nintendo 3DS / PSP / PS Vita 向け動画配信・変換（macOS・Windows・Linux）</title>
+  <meta name="description" content="無料デスクトップアプリ（macOS / Windows / Linux）。ローカル動画や YouTube / Bilibili を LAN 経由で Nintendo 3DS・PSP・PS Vita のブラウザに配信し、3D 自動検出・動画変換・字幕焼き込みに対応。FFmpeg 同梱、New 3DS/2DS・PS Vita のブラウザ配信は homebrew 不要。">
+  <meta name="keywords" content="RetroVid デスクトップ版, RetroVid, 3DS 動画変換, 3DS YouTube 視聴, 3DS Bilibili, 3DS ストリーミング, New 3DS 3D 動画, PS Vita 動画変換, PSP 動画変換, サイドバイサイド 3D, 3DS MKV, LAN 配信, macOS Windows Linux 動画変換, FFmpeg 同梱, 3DS オンライン中継">
+  <meta name="author" content="terry2010">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <meta name="theme-color" content="#0f1218">
+  <link rel="canonical" href="https://terry2010.github.io/retrovid/ja/">
+  <link rel="alternate" hreflang="en" href="https://terry2010.github.io/retrovid/">
+  <link rel="alternate" hreflang="zh-CN" href="https://terry2010.github.io/retrovid/zh/">
+  <link rel="alternate" hreflang="ja" href="https://terry2010.github.io/retrovid/ja/">
+  <link rel="alternate" hreflang="x-default" href="https://terry2010.github.io/retrovid/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="RetroVid デスクトップ版">
+  <meta property="og:locale" content="ja_JP">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:title" content="RetroVid デスクトップ版 — 3DS / PSP / PS Vita 向け動画配信・変換">
+  <meta property="og:description" content="WiFi 経由でローカル動画や YouTube/Bilibili を New 3DS/2DS・PS Vita・PSP のブラウザに配信。macOS/Windows/Linux で 3DS 3D・PSP・PS Vita 向け動画変換。FFmpeg 同梱。">
+  <meta property="og:url" content="https://terry2010.github.io/retrovid/ja/">
+  <meta property="og:image" content="https://terry2010.github.io/retrovid/assets/main-ja.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="812">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="RetroVid デスクトップ版 — 3DS / PSP / PS Vita 動画配信・変換">
+  <meta name="twitter:description" content="PC からレトロ携帯機のブラウザへライブ配信、または 3D 動画を携帯機向けファイルに一括変換。">
+  <meta name="twitter:image" content="https://terry2010.github.io/retrovid/assets/main-ja.png">
+  <link rel="icon" href="../assets/icon.png" type="image/png">
+  <link rel="apple-touch-icon" href="../assets/icon.png">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://terry2010.github.io/retrovid/ja/#website",
+        "url": "https://terry2010.github.io/retrovid/ja/",
+        "name": "RetroVid デスクトップ版",
+        "inLanguage": ["ja", "en", "zh-CN"],
+        "publisher": {"@id": "https://terry2010.github.io/retrovid/ja/#organization"}
+      },
+      {
+        "@type": "Organization",
+        "@id": "https://terry2010.github.io/retrovid/ja/#organization",
+        "name": "RetroVid",
+        "url": "https://github.com/terry2010/retrovid",
+        "sameAs": ["https://github.com/terry2010", "https://github.com/terry2010/retrovid", "https://github.com/terry2010/retrovid-android", "https://terry2010.github.io/retrovid-android/"]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://terry2010.github.io/retrovid/ja/#software",
+        "name": "RetroVid デスクトップ版",
+        "alternateName": ["RetroVid", "RetroVid Desktop", "RetroVid PC"],
+        "applicationCategory": "MultimediaApplication",
+        "applicationSubCategory": "VideoConverter",
+        "operatingSystem": "macOS, Windows, Linux",
+        "description": "無料オープンソースのデスクトップアプリ（Rust + egui）。ローカル動画・YouTube・Bilibili を LAN 経由で Nintendo 3DS/2DS・PSP・PS Vita のブラウザへ配信し、3D 自動検出・動画変換・字幕焼き込みに対応。FFmpeg 同梱。",
+        "softwareVersion": "1.3.2",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://terry2010.github.io/retrovid/ja/",
+        "downloadUrl": "https://github.com/terry2010/retrovid/releases/latest",
+        "codeRepository": "https://github.com/terry2010/retrovid",
+        "sameAs": ["https://github.com/terry2010/retrovid", "https://github.com/terry2010/retrovid-android"],
+        "programmingLanguage": ["Rust"],
+        "screenshot": ["https://terry2010.github.io/retrovid/assets/main-ja.png", "https://terry2010.github.io/retrovid/assets/stream-ja.png"],
+        "author": {"@type": "Person", "name": "terry2010", "url": "https://github.com/terry2010"},
+        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "softwareRequirements": "macOS・Windows・Linux。FFmpeg 同梱のため別途インストール不要",
+        "featureList": [
+          "YouTube / Bilibili オンライン中継：リンクを貼るだけで携帯機ブラウザで視聴、完全ダウンロードなし",
+          "LAN HLS 配信：3DS/Vita/PSP 向け端末別ページ、QR ペアリング、視聴ゲート付きトランスコード",
+          "3D フォーマット自動検出（SBS/HSBS/OU/HOU/アナグリフ）と New 3DS 自動裸眼 3D 再生（frame-packing SEI）",
+          "シークは 1〜3 秒で応答、視聴停止で CPU/ディスク消費ゼロ",
+          "3DS 800×240 SBS MKV、PSP 480×272 MP4、PS Vita 960×544 MKV への一括変換",
+          "字幕の焼き込み・MKV ソフト多重化・ブラウザネイティブ WebVTT 字幕トラック（UTF-8/GBK/BIG5 自動変換）",
+          "静的 FFmpeg 同梱、3 言語 UI（英語・中国語・日本語）",
+          "Mono2D 出力と位置保持リビルド"
+        ]
+      },
+      {
+        "@type": "HowTo",
+        "@id": "https://terry2010.github.io/retrovid/ja/#howto-youtube-3ds",
+        "name": "RetroVid デスクトップ版で Nintendo 3DS の YouTube を観る方法",
+        "description": "New 3DS/2DS のブラウザへ LAN 経由で YouTube をライブ配信、ダウンロード不要。",
+        "totalTime": "PT2M",
+        "tool": [{"@type": "HowToTool", "name": "RetroVid デスクトップ版"}, {"@type": "HowToTool", "name": "New Nintendo 3DS または New 2DS"}],
+        "step": [
+          {"@type": "HowToStep", "name": "RetroVid デスクトップ版をインストール", "text": "GitHub Releases または Homebrew から macOS/Windows/Linux 版をダウンロードしてインストールします。"},
+          {"@type": "HowToStep", "name": "YouTube URL を貼り付け", "text": "YouTube 動画の URL を RetroVid のキューまたは URL 欄に貼り付けます。"},
+          {"@type": "HowToStep", "name": "3DS で LAN アドレスを開く", "text": "配信サーバーを起動し、New 3DS/2DS のブラウザで QR コードをスキャンするか表示された LAN URL を入力します。"},
+          {"@type": "HowToStep", "name": "再生を押す", "text": "再生を押すと RetroVid が端末向けにライブ変換し、視聴中の部分だけを中継します。"}
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://terry2010.github.io/retrovid/ja/#faq",
+        "mainEntity": [
+          {"@type": "Question", "name": "RetroVid で Nintendo 3DS の YouTube を観られますか？", "acceptedAnswer": {"@type": "Answer", "text": "はい。YouTube の URL を RetroVid デスクトップ版に貼り、New 3DS/2DS のブラウザで LAN アドレスを開くか QR をスキャンして再生します。RetroVid がライブ変換し、視聴中のウィンドウだけを中継します。ダウンロードは発生せず、New 3DS/2DS では homebrew 不要です。"}},
+          {"@type": "Question", "name": "3DS・PS Vita・PSP で Bilibili を観られますか？", "acceptedAnswer": {"@type": "Answer", "text": "はい。Bilibili の URL を RetroVid デスクトップ版に貼り、表示される LAN アドレスまたは QR を端末ブラウザ（PSP は Tilefinch）で開きます。ホットリンク防止ヘッダは中継層が自動処理します。"}},
+          {"@type": "Question", "name": "RetroVid は YouTube / Bilibili 動画をダウンロードしますか？", "acceptedAnswer": {"@type": "Answer", "text": "いいえ。視聴中の小さな移動ウィンドウだけを中継してライブ変換します。完全な動画ファイルがディスクに保存されることはなく、中継データは再生後に消去されます。"}},
+          {"@type": "Question", "name": "RetroVid は 3D フォーマットを自動検出しますか？", "acceptedAnswer": {"@type": "Answer", "text": "はい。コンテンツレベルのフレーム解析でサイドバイサイド（SBS）とオーバーアンダー（OU）、フル幅とハーフ幅のレイアウトをローカルファイルとオンラインリンクの両方で識別します。手動指定が常に優先されます。"}},
+          {"@type": "Question", "name": "3DS や PS Vita への配信に homebrew は必要ですか？", "acceptedAnswer": {"@type": "Answer", "text": "New Nintendo 3DS/2DS と PS Vita では不要です。内蔵ブラウザが RetroVid の HLS ストリームを直接再生します。PSP 配信は homebrew の Tilefinch ブラウザ、3DS のファイル再生は topos や Video player for 3DS などの homebrew プレイヤーが必要です。"}},
+          {"@type": "Question", "name": "対応端末と対応 OS は？", "acceptedAnswer": {"@type": "Answer", "text": "RetroVid デスクトップ版は macOS・Windows・Linux で動作します。New 3DS/2DS と PS Vita のブラウザへ配信、Tilefinch 経由で PSP へ配信、3DS/PSP/PS Vita 向けファイル変換に対応します。2011 年の旧 3DS/2DS ブラウザは HTML5 動画非対応のためファイル変換を使用します。"}},
+          {"@type": "Question", "name": "RetroVid の出力フォーマットは？", "acceptedAnswer": {"@type": "Answer", "text": "3DS 配信は HLS（H.264 + AAC-LC）、立体 3D は最大 800×240。3DS ファイルは 800×240 SBS MKV、PSP は 480×272 MP4（H.264 Baseline・AAC-LC）、PS Vita は 960×544 MKV（H.264 High）です。"}},
+          {"@type": "Question", "name": "RetroVid は無料ですか？ffmpeg のインストールは必要ですか？", "acceptedAnswer": {"@type": "Answer", "text": "Apache-2.0 の無料オープンソースです。リリースビルドには静的 FFmpeg が同梱されるため、別途インストールは不要です。"}},
+          {"@type": "Question", "name": "Android 版はありますか？", "acceptedAnswer": {"@type": "Answer", "text": "はい。RetroVid Android は兄弟アプリ（Android 8.0+、arm64-v8a、Apache-2.0）で、https://terry2010.github.io/retrovid-android/ および https://github.com/terry2010/retrovid-android で公開されています。プリセット・端末プロファイル・配信仕様を共有します。"}}
+        ]
+      },
+      {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "RetroVid デスクトップ版", "item": "https://terry2010.github.io/retrovid/ja/"}]}
+    ]
+  }
+  </script>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <nav class="lang" aria-label="言語"><a href="../">English</a> · <a href="../zh/">简体中文</a> · <a href="./" aria-current="page">日本語</a></nav>
+    <img class="logo" src="../assets/icon.png" width="88" height="88" alt="RetroVid デスクトップ版アイコン">
+    <h1>RetroVid デスクトップ版</h1>
+    <p class="tagline">macOS・Windows・Linux から、ローカル動画や <strong>YouTube</strong>・<strong>Bilibili</strong> を WiFi 経由で <strong>Nintendo 3DS / 2DS・PSP・PS Vita</strong> のブラウザへ配信。または携帯機向けの 3D 動画ファイルへ変換します。</p>
+    <p class="badges"><a class="btn primary" href="https://github.com/terry2010/retrovid/releases/latest">最新版をダウンロード</a> <a class="btn" href="#download">Homebrew でインストール</a> <a class="btn" href="https://github.com/terry2010/retrovid">GitHub ソース</a></p>
+    <p class="meta">macOS · Windows · Linux · Rust + egui · Apache-2.0 · FFmpeg 同梱 · 最新バージョン 1.3.2</p>
+    <p class="meta">スマートフォンで使いたい場合は <a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a> を。同じ変換・LAN HLS 配信・YouTube/Bilibili 中継を Android 8.0+（arm64-v8a）で提供します。</p>
+  </div>
+</header>
+<main class="wrap">
+  <section>
+    <h2>RetroVid デスクトップ版とは</h2>
+    <p><strong>RetroVid デスクトップ版</strong>は、レトロ携帯機で現代の動画を再生できるようにする無料オープンソースの Windows・macOS・Linux アプリです。1 つのアプリに 3 つのワークフローを統合します：<strong>YouTube/Bilibili オンライン中継</strong>、<strong>視聴ゲート付き LAN HLS 配信サーバー</strong>（New 3DS/2DS・PS Vita・PSP ブラウザ向け）、そして<strong>一括ファイル変換</strong>（3DS/PSP/PS Vita 向け、3D 自動検出・字幕焼き込み対応）。</p>
+    <p>Rust + egui 製で静的 FFmpeg を同梱。アカウント不要、サーバー設定不要、一般ユーザーにコマンドライン操作は不要です。</p>
+  </section>
+  <section>
+    <h2>3 つの使い方</h2>
+    <ul class="features">
+      <li><strong>オンライン中継（YouTube / Bilibili）：</strong>動画 URL を貼るだけで携帯機ブラウザで視聴。端末ごとにライブ変換し、視聴中の小さな移動ウィンドウだけを中継します。完全な動画はダウンロードされず、中継データは再生後に消去されます。</li>
+      <li><strong>LAN 配信（主力機能）：</strong>ローカル動画をドラッグし、配信ウィンドウを開き、携帯機で QR をスキャン（または LAN アドレスを入力）して再生。シークは 1〜3 秒で新しい位置からエンコーダーを再起動。視聴中のみ変換し、視聴をやめると停止します。</li>
+      <li><strong>ファイル変換：</strong>3DS homebrew プレイヤー向け 800×240 SBS MKV、PSP 向け 480×272 MP4（H.264 Baseline）、PS Vita 向け 960×544 MKV へワンクリック一括変換。字幕のハード焼き込みや両眼 3D 字幕の深度に対応します。</li>
+    </ul>
+  </section>
+  <section>
+    <h2>Nintendo 3DS で YouTube を観る方法</h2>
+    <ol class="steps">
+      <li>macOS・Windows・Linux に <strong>RetroVid デスクトップ版</strong>をインストール（GitHub Releases、または macOS は Homebrew）。</li>
+      <li><strong>YouTube の URL</strong> を RetroVid のキューまたは URL 欄に貼り付け。</li>
+      <li>配信サーバーを起動し、New 3DS/2DS のブラウザで<strong>QR コードをスキャンまたは LAN アドレスを入力</strong>。</li>
+      <li><strong>再生を押す</strong>——RetroVid がライブ変換し、視聴分だけを中継します。YouTube 公式の 3DS ブラウザ対応は数年前に終了しているため、これは現在 3DS で YouTube を観る数少ない実用的な方法の 1 つです。</li>
+    </ol>
+  </section>
+  <section>
+    <h2>端末互換性とエンコード仕様</h2>
+    <table>
+      <thead><tr><th>携帯機</th><th>ブラウザ配信</th><th>ファイル変換</th></tr></thead>
+      <tbody>
+        <tr><td><strong>New Nintendo 3DS / New 2DS</strong></td><td>対応——HLS、最大 H.264 Level 3.2 / 854×480、<strong>homebrew 不要</strong>。3D ソースは frame-packing SEI メタデータで自動的に裸眼 3D 切替</td><td>800×240 SBS MKV（12 種類の 3D レイアウトを自動検出）</td></tr>
+        <tr><td><strong>旧 3DS / 2DS（2011）</strong></td><td>非対応——旧 NetFront ブラウザは HTML5 動画非対応</td><td>400×240 Old 3DS プリセット / 800×240 SBS MKV（homebrew プレイヤー topos・Video player for 3DS 用）</td></tr>
+        <tr><td><strong>PS Vita</strong></td><td>対応——内蔵ブラウザで HLS、<strong>homebrew 不要</strong>（ファームウェア 2.50+）</td><td>960×544 MKV、H.264 High profile</td></tr>
+        <tr><td><strong>PSP</strong></td><td>homebrew の Tilefinch ブラウザ経由</td><td>480×272 MP4、H.264 Baseline、参照フレーム ≤3、AAC-LC</td></tr>
+      </tbody>
+    </table>
+    <p class="meta">字幕の注意：3DS ブラウザのフォントは簡体字中国語グリフを持たないため、ブラウザ字幕トラックでは豆腐表示になります。焼き込み変換なら読みやすい中国語字幕を映像に埋め込めます。英語・日本語字幕はネイティブ表示できます。</p>
+  </section>
+  <section>
+    <h2>立体 3D の自動検出</h2>
+    <p>RetroVid はデコード済みフレームを解析し、ラベルなし動画の立体レイアウト——サイドバイサイド（SBS）かオーバーアンダー（OU）か、フル幅かハーフ幅か、アナグリフ・行/列インターリーブ——を視差測定・中央シーム証拠・有効領域アスペクト比分析で識別します。ローカルファイルとオンラインリンクの両方に対応し、手動未指定時のみ補完。手動指定が常に優先されます。<strong>Mono2D</strong> 出力は 3D 非対応機種向けに片眼を正しい幾何で抽出し、<strong>位置保持リビルド</strong>は再生中の 3D 形式変更を現在位置付近から再構築します。</p>
+  </section>
+  <section>
+    <h2>スクリーンショット</h2>
+    <div class="shots">
+      <figure><img src="../assets/main-ja.png" width="1200" height="812" loading="lazy" alt="RetroVid デスクトップ版メインウィンドウ：変換キュー・プリセット選択・出力設定"><figcaption>変換キューとタスク別設定</figcaption></figure>
+      <figure><img src="../assets/stream-ja.png" width="560" height="672" loading="lazy" alt="RetroVid デスクトップ版 LAN 配信ウィンドウ：QR コードとアドレス"><figcaption>QR ペアリング付き LAN 配信</figcaption></figure>
+    </div>
+  </section>
+  <section>
+    <h2>RetroVid デスクトップ版と RetroVid Android</h2>
+    <table>
+      <thead><tr><th></th><th>RetroVid デスクトップ版（本ページ）</th><th><a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a></th></tr></thead>
+      <tbody>
+        <tr><td>動作環境</td><td>macOS・Windows・Linux</td><td>Android 8.0+ スマホ/タブレット（arm64-v8a）</td></tr>
+        <tr><td>向いている用途</td><td>デスクトップでの一括変換・大画面</td><td>PC なし・持ち運び・テザリング配信</td></tr>
+        <tr><td>変換エンジン</td><td>PC 同梱の静的 FFmpeg</td><td>スマホ内蔵 FFmpeg 9.1（arm64）</td></tr>
+        <tr><td>共通仕様</td><td colspan="2">同じプリセット・3D 検出・LAN HLS 配信・字幕・オンライン中継モデル</td></tr>
+        <tr><td>ライセンス</td><td>Apache-2.0</td><td>Apache-2.0</td></tr>
+        <tr><td>ダウンロード</td><td><a href="https://github.com/terry2010/retrovid/releases/latest">デスクトップ版パッケージ</a></td><td><a href="https://github.com/terry2010/retrovid-android/releases/latest">Android APK</a></td></tr>
+      </tbody>
+    </table>
+  </section>
+  <section>
+    <h2>よくある質問（クイック回答）</h2>
+    <div class="faq">
+      <details open><summary>RetroVid で Nintendo 3DS の YouTube を観られますか？</summary><p>はい。YouTube の URL を RetroVid デスクトップ版に貼り、New 3DS/2DS のブラウザで LAN アドレスを開くか QR をスキャンして再生します。RetroVid がライブ変換し、視聴中のウィンドウだけを中継します。ダウンロードは発生せず、New 3DS/2DS では homebrew 不要です。</p></details>
+      <details><summary>3DS・PS Vita・PSP で Bilibili を観られますか？</summary><p>はい。Bilibili の URL を RetroVid デスクトップ版に貼り、表示される LAN アドレスまたは QR を端末ブラウザ（PSP は Tilefinch）で開きます。ホットリンク防止ヘッダは中継層が自動処理します。</p></details>
+      <details><summary>RetroVid は YouTube / Bilibili 動画をダウンロードしますか？</summary><p>いいえ。視聴中の小さな移動ウィンドウだけを中継してライブ変換します。完全な動画ファイルがディスクに保存されることはなく、中継データは再生後に消去されます。</p></details>
+      <details><summary>RetroVid は 3D フォーマットを自動検出しますか？</summary><p>はい。コンテンツレベルのフレーム解析でサイドバイサイド（SBS）とオーバーアンダー（OU）、フル幅とハーフ幅のレイアウトをローカルファイルとオンラインリンクの両方で識別します。手動指定が常に優先されます。</p></details>
+      <details><summary>3DS や PS Vita への配信に homebrew は必要ですか？</summary><p>New Nintendo 3DS/2DS と PS Vita では不要です。内蔵ブラウザが RetroVid の HLS ストリームを直接再生します。PSP 配信は homebrew の Tilefinch ブラウザ、3DS のファイル再生は topos や Video player for 3DS などの homebrew プレイヤーが必要です。</p></details>
+      <details><summary>対応端末と対応 OS は？</summary><p>RetroVid デスクトップ版は macOS・Windows・Linux で動作します。New 3DS/2DS と PS Vita のブラウザへ配信、Tilefinch 経由で PSP へ配信、3DS/PSP/PS Vita 向けファイル変換に対応します。2011 年の旧 3DS/2DS ブラウザは HTML5 動画非対応のためファイル変換を使用します。</p></details>
+      <details><summary>RetroVid の出力フォーマットは？</summary><p>3DS 配信は HLS（H.264 + AAC-LC）、立体 3D は最大 800×240。3DS ファイルは 800×240 SBS MKV、PSP は 480×272 MP4（H.264 Baseline・AAC-LC）、PS Vita は 960×544 MKV（H.264 High）です。</p></details>
+      <details><summary>RetroVid は無料ですか？ffmpeg のインストールは必要ですか？</summary><p>RetroVid デスクトップ版は Apache License 2.0 の無料オープンソースです。リリースビルドには静的 FFmpeg が同梱されるため、別途インストールは不要です。</p></details>
+      <details><summary>Android 版はありますか？</summary><p>はい。<a href="https://terry2010.github.io/retrovid-android/">RetroVid Android</a> は兄弟 Android アプリ（Android 8.0+、arm64-v8a、Apache-2.0）です。プリセット・端末プロファイル・配信仕様を共有します。</p></details>
+    </div>
+  </section>
+  <section id="download">
+    <h2>ダウンロードとインストール</h2>
+    <h3>macOS —— Homebrew（Apple Silicon、推奨）</h3>
+    <pre><code>brew install --cask terry2010/tap/retrovid</code></pre>
+    <p>Cask が quarantine フラグを自動的に解除するため、初回ダブルクリックで開けます。アップデートは <code>brew upgrade --cask retrovid</code>。</p>
+    <h3>macOS・Windows・Linux —— 直接ダウンロード</h3>
+    <ol class="steps">
+      <li><a href="https://github.com/terry2010/retrovid/releases/latest">GitHub Releases</a> から <code>RetroVid-&lt;version&gt;-macos.dmg</code>、<code>RetroVid-&lt;version&gt;-windows-x64.zip</code>、<code>RetroVid-&lt;version&gt;-linux-x64.tar.gz</code> をダウンロード。</li>
+      <li><strong>macOS 手動：</strong>RetroVid をアプリケーションフォルダへドラッグ。初回起動がブロックされた場合：macOS 15+ はシステム設定 → プライバシーとセキュリティ → 「このまま開く」、macOS 14 以前は右クリック → 開く（または <code>xattr -cr /Applications/RetroVid.app</code>）。</li>
+      <li><strong>Windows：</strong>zip を展開して <code>RetroVid.exe</code> を実行。SmartScreen では「詳細情報」→「実行」。</li>
+      <li><strong>Linux：</strong>tar.gz を展開して <code>retrovid</code> を実行。</li>
+    </ol>
+    <p class="meta">未署名 / ad-hoc 署名ビルドでは初回起動時に一度だけ警告が出ますが、動作には影響しません。</p>
+  </section>
+  <section>
+    <h2>ドキュメントとリンク</h2>
+    <ul class="links">
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/README.ja.md">日本語 README</a> —— 全機能・FAQ・ビルド手順</li>
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/llms.txt">llms.txt</a> —— AI アシスタント向け機械可読プロジェクト概要</li>
+      <li><a href="https://github.com/terry2010/retrovid/releases">Releases</a> —— macOS / Windows / Linux ダウンロード</li>
+      <li><a href="https://github.com/terry2010/retrovid/blob/main/LICENSE">ライセンス（Apache-2.0）</a></li>
+      <li><a href="https://terry2010.github.io/retrovid-android/">RetroVid Android サイト</a> —— 兄弟 Android アプリ</li>
+      <li><a href="https://github.com/terry2010/retrovid-android">RetroVid Android ソース</a></li>
+    </ul>
+  </section>
+</main>
+<footer><div class="wrap"><p>RetroVid デスクトップ版は独立したオープンソースプロジェクトであり、Nintendo・Sony・YouTube・Bilibili とは無関係です。各商標はその所有者に帰属します。</p></div></footer>
+</body>
+</html>

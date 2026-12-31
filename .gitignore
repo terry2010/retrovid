@@ -21,5 +21,6 @@ Avatar*/
 *.png
 !.github/**/*.png
 !assets/*.png
+!site/assets/*.png
 .sentry-native/
 __pycache__/

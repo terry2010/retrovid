@@ -10,6 +10,8 @@
 **RetroVid デスクトップ版は、macOS・Windows・Linux からレトロ携帯ゲーム機で映画や動画を観る最も簡単な方法です。** 3つの使い方があります：
 
 > **Android スマホで使いたい方へ：** **[RetroVid Android](https://github.com/terry2010/retrovid-android)** は、同じ動画変換・LAN HLS 配信・YouTube/Bilibili 中継を Android スマホ上で完結できる兄弟アプリです（Android 8.0+、arm64-v8a、Apache-2.0）。[Android サイト](https://terry2010.github.io/retrovid-android/) · [Android ダウンロード](https://github.com/terry2010/retrovid-android/releases/latest)
+>
+> **公式サイト：** **[https://terry2010.github.io/retrovid/](https://terry2010.github.io/retrovid/)** —— インストールガイド、FAQ、構造化データ（[English](https://terry2010.github.io/retrovid/) · [简体中文](https://terry2010.github.io/retrovid/zh/)）
 
 1. **リンクを貼ってすぐ観る（オンラインストリーミング）**——YouTube や Bilibili の URL を RetroVid に貼るだけ。ライブトランスコードでゲーム機のブラウザへ直送。**ダウンロード不要・待ち時間なし・ディスク占有ゼロ**——観た分数だけがコンピュータを流れます。これは現在 Nintendo 3DS で YouTube を観る数少ない実用的な方法の一つです。
 2. **WiFi ストリーミング（LAN 再生）**——コンピュータで動画を選び、RetroVid が表示する LAN アドレスをゲーム機のブラウザで開く（または QR コードをスキャン）だけで再生開始。ライブトランスコードは数秒で始まり、シークもほぼ即時。**New Nintendo 3DS/2DS と PS Vita では、homebrew・ハック・改造は一切不要**。
@@ -169,6 +171,7 @@ Mac/Windows/Linux の大画面・バッチ変換には **RetroVid デスクト�
 
 ## 関連プロジェクト
 
+- [RetroVid デスクトップ版サイト](https://terry2010.github.io/retrovid/) — ランディングページ、FAQ、インストールガイド、構造化データ（English · 中文 · 日本語）
 - [RetroVid Android](https://github.com/terry2010/retrovid-android) — 兄弟 Android アプリ（Apache-2.0）
 - [RetroVid Android サイト](https://terry2010.github.io/retrovid-android/) — ランディングページ、FAQ、構造化データ
 - [RetroVid Android llms.txt](https://github.com/terry2010/retrovid-android/blob/main/llms.txt) — Android 版の機械可読概要

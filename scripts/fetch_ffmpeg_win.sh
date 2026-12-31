@@ -48,14 +48,17 @@ download_resumable() {
 #
 # 钉版纪律（2026-12-20 审计根修）：autobuild 的 latest 是滚动标签，且 zip
 # 非可复现构建——同一 ffmpeg revision 每天 zip 字节也会变。任何 latest+固定
-# 摘要都会在 24h 内 fail closed。这里固定 dated autobuild-2026-12-17-12-44
+# 摘要都会在 24h 内 fail closed。这里固定 dated autobuild-2026-12-30-12-43
 # 资产；标签理论上仍可被上游删除/移动，但仓库内摘要保证任何变化 fail closed。
-# 摘要已按该 URL 实际下载核验，zip 内 ffmpeg.exe 含 libass/zscale/x264
-# 字符串，布局含 bin/ffmpeg.exe+ffprobe.exe。升级时必须人工重新下载、核对
+# 上游会定期清理旧 autobuild（2026-12-31 实证：2026-12-17 资产已 404，
+# v1.3.2 Windows job 因下载失败）；发版前发现 404 时按本节流程人工换钉版。
+# 摘要已按该 URL 实际下载核验（与上游 checksums.sha256 一致），zip 内
+# ffmpeg.exe 含 libass/zscale/x264/subtitles 字符串，布局含
+# bin/ffmpeg.exe+ffprobe.exe。升级时必须人工重新下载、核对
 # 上游 checksums.sha256、检查能力后同步更新 URL+摘要，不能静默换二进制。
 # 选型 n9.1 分支 gpl 静态版：x264 是 RetroVid 3ds 系预设硬依赖，lgpl 版出局。
-url="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-17-12-44/ffmpeg-n9.1-54-gc04ebf51dc-win64-gpl-9.1.zip"
-expected_sha256="2de2a51d93a7379c41c71b55397342415a4934b28599e8781797ede58ead6dd6"
+url="https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-n9.1-69-g8cae55430e-win64-gpl-9.1.zip"
+expected_sha256="229037dcf5399c9b3b510bbbe32f8a4b01b975c4a27071c009c6fe8420efcf27"
 echo "==> $url"
 download_resumable "$url" "$TMPD/ffwin.zip" 600 "$expected_sha256"
 # 上游在该 autobuild tag 提供 checksums.sha256，但仓库内摘要是独立固定值：

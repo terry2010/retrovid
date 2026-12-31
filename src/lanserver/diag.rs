@@ -5,7 +5,6 @@
 //! 本地无法验证，搜索无人解决——让 3DS 自己回答：
 //! /diag 页跑仪器化实验，结果 XHR 回传服务器+屏幕显示（用户截图）
 
-use crate::procx::HideConsole;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -23,44 +22,43 @@ pub fn ensure_assets(ffmpeg: &Path) -> Option<DiagAssets> {
     if let Some(dir) = guard.as_ref() {
         return mk(dir);
     }
-    let dir = std::env::temp_dir()
-        .join(format!("retrovid-live-{}", std::process::id()))
-        .join("diag");
+    // 安全临时目录（2026-12-31 审计根修）——旧实现可预测 pid 路径无所有权
+    // 校验（CWE-377），且裸 .output() 对用户自定义挂死 ffmpeg 无限阻塞。
+    // 统一走 secure_temp_subdir + run_capture_timeout（与 detect_libass 同纪律）
+    let dir = crate::tempclean::secure_temp_subdir("retrovid-live").join("diag");
     let mp4 = dir.join("asset.mp4");
     let hls_pl = dir.join("hls").join("index.m3u8");
     if !mp4.exists() || !hls_pl.exists() {
         let _ = std::fs::create_dir_all(dir.join("hls"));
+        let timeout = std::time::Duration::from_secs(30);
         // 10s 400x240 faststart mp4——3DS 兼容包线正中
-        let ok1 = std::process::Command::new(ffmpeg)
-            .args([
-                "-hide_banner", "-loglevel", "error", "-y",
-                "-f", "lavfi", "-i", "testsrc2=size=400x240:duration=10:rate=24",
-                "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
-                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-movflags", "+faststart",
-                mp4.to_str()?,
-            ])
-            .hide_console()
-            .output()
-            .map(|o| o.status.success())
+        let mp4_args: Vec<String> = [
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=400x240:duration=10:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-movflags", "+faststart",
+            &mp4.to_string_lossy(),
+        ].iter().map(|s| s.to_string()).collect();
+        let ok1 = crate::ffmpeg::run_capture_timeout(&ffmpeg.to_path_buf(), &mp4_args, timeout)
+            .map(|(_, _, success)| success)
             .unwrap_or(false);
         // 同款源转完整 VOD HLS（带 ENDLIST——静态 playlist 语义）
-        let ok2 = std::process::Command::new(ffmpeg)
-            .args([
-                "-hide_banner", "-loglevel", "error", "-y",
-                "-f", "lavfi", "-i", "testsrc2=size=400x240:duration=10:rate=24",
-                "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
-                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-                "-force_key_frames", "expr:gte(t,n_forced*2)",
-                "-c:a", "aac",
-                "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
-                "-hls_playlist_type", "vod",
-                "-hls_segment_filename", dir.join("hls").join("seg%03d.ts").to_str()?,
-                hls_pl.to_str()?,
-            ])
-            .hide_console()
-            .output()
-            .map(|o| o.status.success())
+        let seg_pat = dir.join("hls").join("seg%03d.ts").to_string_lossy().to_string();
+        let hls_args: Vec<String> = [
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=400x240:duration=10:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-force_key_frames", "expr:gte(t,n_forced*2)",
+            "-c:a", "aac",
+            "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+            "-hls_playlist_type", "vod",
+            "-hls_segment_filename", &seg_pat,
+            &hls_pl.to_string_lossy(),
+        ].iter().map(|s| s.to_string()).collect();
+        let ok2 = crate::ffmpeg::run_capture_timeout(&ffmpeg.to_path_buf(), &hls_args, timeout)
+            .map(|(_, _, success)| success)
             .unwrap_or(false);
         if !ok1 || !ok2 {
             return None;

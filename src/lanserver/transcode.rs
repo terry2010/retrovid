@@ -2016,9 +2016,11 @@ pub fn relay_root() -> PathBuf {
         let _ = std::fs::create_dir_all(&d);
         return d;
     }
-    let d = std::env::temp_dir().join("retrovid-relay");
-    let _ = std::fs::create_dir_all(&d);
-    d
+    // 安全临时目录（2026-12-31 审计根修）——旧固定共享根 `retrovid-relay`
+    // 位于 linux 共享 /tmp 且无所有权校验（CWE-377：可预创建 symlink/目录
+    // 读写篡改分片），且多实例共用同一目录存在会话碰撞。per-pid 目录把
+    // 所有权/隔离两层同时闭合；死 pid 残留由 tempclean 启动清扫按协议回收
+    crate::tempclean::secure_temp_subdir("retrovid-relay")
 }
 
 /// 启动清扫——relay 根整根删除重建。跨重启持久性在此物理归零
@@ -2027,10 +2029,14 @@ pub fn relay_startup_sweep() {
         // 测试隔离根不清——各用例自管理（清扫会误杀并行他例）
         return;
     }
-    let root = std::env::temp_dir().join("retrovid-relay");
-    if root.exists() {
-        let _ = std::fs::remove_dir_all(&root);
+    // 旧版固定共享根：仅清理自有的真实目录（不跟随 symlink——CWE-377 纵深）
+    let legacy = std::env::temp_dir().join("retrovid-relay");
+    if crate::tempclean::dir_owned_by_self(&legacy) {
+        let _ = std::fs::remove_dir_all(&legacy);
     }
+    let own = relay_root();
+    let _ = std::fs::remove_dir_all(&own);
+    let _ = std::fs::create_dir_all(&own);
 }
 
 /// 缓存 key——输入身份+全部影响输出的参数的指纹。

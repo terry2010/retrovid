@@ -82,17 +82,25 @@ pub fn secure_temp_subdir(prefix: &str) -> std::path::PathBuf {
     dir
 }
 
+/// 目录必须是**真实目录**（symlink_metadata 不跟随符号链接）且属主是本用户。
+/// 2026-12-31 审计根修：旧实现用 metadata（跟随 symlink）——本地攻击者可把
+/// 可预测的 `<prefix>_<pid>` 预创建为指向受害者自有目录的 symlink，uid 校验
+/// 看到的是目标目录属主=自己而放行，攻击者得以指定受害者任意自有目录充当
+/// 工作目录（随后写入/清理固定名临时文件）。lstat 语义直接拒绝符号链接。
 #[cfg(unix)]
-fn dir_owned_by_self(p: &Path) -> bool {
+pub(crate) fn dir_owned_by_self(p: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(p).map(|m| m.uid() == unsafe { libc::geteuid() }).unwrap_or(false)
+    std::fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_dir() && m.uid() == unsafe { libc::geteuid() })
+        .unwrap_or(false)
 }
 
-/// Windows per-user %TEMP% 无共享 /tmp 面——存在即放行（验证语义对齐：
-/// 该退化不改变任何行为，纯文档性 cfg 分支）
+/// Windows per-user %TEMP% 无共享 /tmp 面——仅拒绝符号链接/非目录占位
 #[cfg(not(unix))]
-fn dir_owned_by_self(p: &Path) -> bool {
-    p.exists()
+pub(crate) fn dir_owned_by_self(p: &Path) -> bool {
+    std::fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_dir())
+        .unwrap_or(false)
 }
 
 /// 启动清扫——返回清除的目录数（容错：任何单点失败不影响整体）
@@ -204,6 +212,28 @@ mod tests {
         let _ = std::fs::remove_file(&occupied);
         let _ = std::fs::remove_dir_all(&d1);
         let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    /// symlink 占位必须拒绝（2026-12-31 审计根修）——可预测路径被预创建为
+    /// 指向受害者自有目录的 symlink 时，metadata 跟随语义会让 uid 校验误放行；
+    /// symlink_metadata 应判非真实目录→退化随机盐目录
+    #[cfg(unix)]
+    #[test]
+    fn secure_temp_subdir_rejects_symlink_placeholder() {
+        let prefix = "retrovid_symlink_test";
+        let base = std::env::temp_dir().join(format!("{prefix}_{}", std::process::id()));
+        let _ = std::fs::remove_file(&base);
+        let target = std::env::temp_dir().join(format!("retrovid_symlink_target_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, &base).unwrap();
+        assert!(!dir_owned_by_self(&base), "symlink 不可当自有真实目录");
+        let got = secure_temp_subdir(prefix);
+        assert_ne!(got, base, "被 symlink 占位必须退化非 base 路径");
+        assert!(!got.starts_with(&target), "绝不返回 symlink 目标目录: {}", got.display());
+        let _ = std::fs::remove_file(&base);
+        let _ = std::fs::remove_dir_all(&target);
+        let _ = std::fs::remove_dir_all(&got);
     }
 
     #[test]

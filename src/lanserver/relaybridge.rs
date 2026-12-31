@@ -25,6 +25,11 @@ const WINDOW: u64 = 1024 * 1024;
 const MAX_RELAY_BYTES: u64 = 512 * 1024 * 1024;
 /// 桥并发上限——每路流持有工作线程与上游连接，恶意/失控客户端不得无限开流
 const MAX_CONCURRENT_RELAY: usize = 16;
+/// 桥目标注册表上限（2026-12-31 审计根修）——每次远程解析/重载注册目标，
+/// 无上限则长期运行/批量入队下含签名 URL 的表项无限增长；满额驱逐最久未用
+const MAX_BRIDGE_TARGETS: usize = 512;
+/// 目标空闲过期——超过此时间未被 /relay/up 访问视为陈旧，容量满时优先驱逐
+const BRIDGE_TARGET_IDLE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// 上游目标——一次解析的产物。headers 为解析后的键值对
 /// （remote.rs 产出 ffmpeg 串格式，注册时拆回——单向管道不回流）
@@ -41,8 +46,13 @@ pub struct UpstreamTarget {
 /// key 必须是不可猜测的随机能力令牌：`/relay/up/{key}` 挂在 LAN 服务上，
 /// 递增数字可被本机/局域网其他客户端枚举，从而借 RetroVid 的代理与上游
 /// headers 取流。16 字节随机 hex 同时保持幂等注册。
+struct TargetEntry {
+    target: Arc<UpstreamTarget>,
+    last_used: std::time::Instant,
+}
+
 pub struct Bridge {
-    targets: Mutex<HashMap<String, Arc<UpstreamTarget>>>,
+    targets: Mutex<HashMap<String, TargetEntry>>,
     slots: Arc<tokio::sync::Semaphore>,
 }
 
@@ -61,9 +71,27 @@ impl Bridge {
     /// 的目标恒等同，不去重则注册表随 seek/重载无界膨胀）
     pub fn register(&self, t: UpstreamTarget) -> String {
         let mut map = self.targets.lock().unwrap();
-        for (k, existing) in map.iter() {
-            if existing.url == t.url && existing.proxy == t.proxy && existing.headers == t.headers {
+        let now = std::time::Instant::now();
+        for (k, existing) in map.iter_mut() {
+            if existing.target.url == t.url
+                && existing.target.proxy == t.proxy
+                && existing.target.headers == t.headers
+            {
+                existing.last_used = now;
                 return k.clone();
+            }
+        }
+        if map.len() >= MAX_BRIDGE_TARGETS {
+            map.retain(|_, e| now.duration_since(e.last_used) < BRIDGE_TARGET_IDLE);
+            while map.len() >= MAX_BRIDGE_TARGETS {
+                let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, e)| e.last_used)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                map.remove(&oldest_key);
             }
         }
         let target = Arc::new(t);
@@ -72,7 +100,7 @@ impl Bridge {
             getrandom::fill(&mut raw).expect("OS randomness unavailable for relay bridge key");
             let key: String = raw.iter().map(|b| format!("{b:02x}")).collect();
             if !map.contains_key(&key) {
-                map.insert(key.clone(), target);
+                map.insert(key.clone(), TargetEntry { target, last_used: now });
                 return key;
             }
         }
@@ -83,7 +111,10 @@ impl Bridge {
     }
 
     pub fn get(&self, key: &str) -> Option<Arc<UpstreamTarget>> {
-        self.targets.lock().unwrap().get(key).cloned()
+        let mut map = self.targets.lock().unwrap();
+        let entry = map.get_mut(key)?;
+        entry.last_used = std::time::Instant::now();
+        Some(entry.target.clone())
     }
 
     /// 获取一个桥并发槽位——满员即拒绝而非排队（拒绝无状态可重试）
@@ -179,6 +210,24 @@ fn parse_content_range_start(value: &str) -> Option<u64> {
     start.parse::<u64>().ok()
 }
 
+/// 上游 HTTP 超时参数（2026-12-31 审计根修）——ureq 默认无超时：无响应/
+/// 停滞上游会把桥/下载工作线程永久钉死（取消不响应、转换 worker 永久
+/// 卡死、relay 槽位永不释放）。单窗口 1MB 上限内给足时间但不许无限拖
+#[derive(Clone, Copy)]
+struct FetchTimeouts {
+    connect: std::time::Duration,
+    recv_response: std::time::Duration,
+    per_read: std::time::Duration,
+    total: std::time::Duration,
+}
+
+const FETCH_TIMEOUTS: FetchTimeouts = FetchTimeouts {
+    connect: std::time::Duration::from_secs(15),
+    recv_response: std::time::Duration::from_secs(20),
+    per_read: std::time::Duration::from_secs(15),
+    total: std::time::Duration::from_secs(60),
+};
+
 /// 有界读取——最多消费 max 字节；超出部分留给调用方判错/丢弃连接
 fn read_limited(reader: &mut impl Read, max: usize) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(max.min(64 * 1024));
@@ -207,12 +256,28 @@ pub(crate) fn fetch_window(
     start: u64,
     end: u64,
 ) -> Result<(u16, Vec<u8>, Option<u64>), String> {
+    fetch_window_with(target, start, end, FETCH_TIMEOUTS)
+}
+
+fn fetch_window_with(
+    target: &UpstreamTarget,
+    start: u64,
+    end: u64,
+    timeouts: FetchTimeouts,
+) -> Result<(u16, Vec<u8>, Option<u64>), String> {
     // 三态出口语义（与 yt-dlp 侧严格对齐——同出口是 ip= 绑定的命根）：
     // Some(url)=显式代理；Some("")=显式直连，必须 .proxy(None) 显式抹除——
     //   ureq Config::default() 自动读 env（实证源码 config.rs:1073），
     //   不抹则 B站恒直连纪律在 env 代理机器上无声失守；
     // None=自动——保留 env 回退（builder 默认值即 env 探测结果）
-    let config = || ureq::Agent::config_builder().http_status_as_error(false);
+    let config = || {
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_connect(Some(timeouts.connect))
+            .timeout_recv_response(Some(timeouts.recv_response))
+            .timeout_per_read(Some(timeouts.per_read))
+            .timeout_global(Some(timeouts.total))
+    };
     let agent: ureq::Agent = match target.proxy.as_deref() {
         Some("") => config().proxy(None).build().into(),
         Some(p) => {
@@ -663,6 +728,38 @@ mod tests {
         let _ = std::fs::remove_file(&dest);
     }
 
+    /// 上游停滞必须有界失败（2026-12-31 审计根修）——ureq 默认无超时，
+    /// accept 后永不回包的服务器曾让 fetch_window 永久阻塞
+    #[test]
+    fn fetch_window_times_out_on_stalled_upstream() {
+        use std::io::Read as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+        let target = UpstreamTarget {
+            url: format!("http://127.0.0.1:{port}/x"),
+            headers: Vec::new(),
+            proxy: Some(String::new()),
+        };
+        let short = FetchTimeouts {
+            connect: std::time::Duration::from_millis(200),
+            recv_response: std::time::Duration::from_millis(200),
+            per_read: std::time::Duration::from_millis(200),
+            total: std::time::Duration::from_millis(800),
+        };
+        let t0 = std::time::Instant::now();
+        let r = fetch_window_with(&target, 0, 1023, short);
+        assert!(r.is_err(), "停滞上游必须有界失败而非永久阻塞");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "超时窗内必须返回: {:?}", t0.elapsed());
+        let _ = h.join();
+    }
+
     #[test]
     fn bridge_register_unregister() {
         let b = Bridge::default();
@@ -670,6 +767,21 @@ mod tests {
         assert!(b.get(&k).is_some());
         b.unregister(&k);
         assert!(b.get(&k).is_none());
+    }
+
+    #[test]
+    fn bridge_registry_is_bounded_at_capacity() {
+        let b = Bridge::default();
+        let mut last = String::new();
+        for i in 0..(MAX_BRIDGE_TARGETS + 8) {
+            last = b.register(UpstreamTarget {
+                url: format!("https://upstream.example/{i}"),
+                headers: Vec::new(),
+                proxy: Some(String::new()),
+            });
+        }
+        assert_eq!(b.targets.lock().unwrap().len(), MAX_BRIDGE_TARGETS, "注册表必须封顶");
+        assert!(b.get(&last).is_some(), "最新目标必须仍在册");
     }
 
     #[test]

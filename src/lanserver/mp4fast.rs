@@ -39,12 +39,20 @@ pub fn is_faststart(path: &Path) -> bool {
             b"mdat" => return false, // 数据先行——索引在尾
             _ => {}
         }
-        // 跳过 box 体
+        // 跳过 box 体——检查算术（2026-12-31 审计根修）：64 位扩展长度
+        // u64::MAX 在 debug 下 header_offset += size 溢出 panic、cast i64
+        // 变负回跳；畸形文件必须保守判非 faststart
+        let Some(next_offset) = header_offset.checked_add(size) else {
+            return false;
+        };
         let skip = size - header_len;
+        if skip > i64::MAX as u64 {
+            return false;
+        }
         if f.seek(SeekFrom::Current(skip as i64)).is_err() {
             return false;
         }
-        header_offset += size;
+        header_offset = next_offset;
         if header_offset > 256 * 1024 * 1024 {
             return false; // 头部扫 256MB 还没见 moov/mdat——异常文件保守处理
         }
@@ -88,5 +96,14 @@ mod tests {
         assert!(!is_faststart(&junk));
         // 不存在
         assert!(!is_faststart(&dir.join("ghost.mp4")));
+        // 64 位扩展长度溢出载荷——不得 panic/回跳
+        let mut evil = Vec::new();
+        evil.extend_from_slice(&1u32.to_be_bytes());
+        evil.extend_from_slice(b"junk");
+        evil.extend_from_slice(&u64::MAX.to_be_bytes());
+        let evil_path = dir.join("evil.mp4");
+        std::fs::write(&evil_path, &evil).unwrap();
+        assert!(!is_faststart(&evil_path), "畸形 64 位 box 长度必须保守判 false");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

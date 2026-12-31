@@ -632,3 +632,40 @@ fn online_related_unknown_entry_404() {
     let (status, _) = http_get_text(port, "/online/related/99999999");
     assert_eq!(status, 404);
 }
+
+/// 在线操作并发闸（2026-12-31 审计根修）——满员时搜索必须 503 拒绝而非
+/// 无限派生 yt-dlp 子进程；释放后恢复正常
+#[test]
+fn online_search_rejects_when_gate_full_then_recovers() {
+    let Some((srv, port)) = start_server() else { return };
+    *srv.shared.online.ytdlp.lock().unwrap() = Some(fake_ytdlp());
+    let mut permits = Vec::new();
+    loop {
+        match srv.shared.online_slots.clone().try_acquire_owned() {
+            Ok(p) => permits.push(p),
+            Err(_) => break,
+        }
+    }
+    assert!(!permits.is_empty(), "至少一个准入槽");
+    let (status, _) = http_get_text(port, "/online/bilibili/search?q=hello");
+    assert_eq!(status, 503, "满员必须拒绝");
+    drop(permits);
+    let (status2, body) = http_get_text(port, "/online/bilibili/search?q=hello");
+    assert_eq!(status2, 200, "释放后恢复: {body}");
+}
+
+/// 入队信箱有界（2026-12-31 审计根修）——满箱 503 可重试，不再无界增长
+#[test]
+fn online_enqueue_rejects_when_inbox_full() {
+    let Some((srv, port)) = start_server() else { return };
+    let e = online_entry("https://www.bilibili.com/video/av333", "333");
+    let reg = srv.shared.online.register(e.clone(), false);
+    {
+        let mut inbox = srv.shared.remote_add_inbox.lock().unwrap();
+        for i in 0..256u64 {
+            inbox.push((retrovid::lanserver::online::ONLINE_ID_BASE + 9000 + i, e.clone()));
+        }
+    }
+    let (status, _) = http_get_text(port, &format!("/online/enqueue/{}", reg.id));
+    assert_eq!(status, 503, "满箱必须拒绝");
+}

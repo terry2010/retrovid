@@ -46,7 +46,14 @@ pub struct Shared {
     /// app 逐帧 drain 成真队列条目；秒级内的播放请求经库投影竞态收敛
     /// （60fps drain vs 播放页加载+video 标签链的数百毫秒物理延迟）
     pub remote_add_inbox: Mutex<Vec<(u64, remote::RemoteEntry)>>,
+    /// 在线操作准入闸（2026-12-31 审计根修）——LAN 无认证的搜索/相关/远程
+    /// 解析每请求派生 yt-dlp 子进程（30s 级阻塞）；无闸时并发请求可打爆
+    /// 阻塞线程池/进程数。与 relay bridge 并发上限同哲学：满员即拒
+    pub online_slots: Arc<tokio::sync::Semaphore>,
 }
+
+/// 在线操作并发上限——家庭 LAN 同时搜索/解析天然个位数，4 路宽裕且封顶
+pub(crate) const MAX_ONLINE_OPS: usize = 4;
 
 /// 服务条目——转换队列文件的投影（input 为内容源，output 存在时优先直发）
 #[derive(Clone, Debug, PartialEq)]
@@ -184,6 +191,7 @@ impl LanServer {
             bridge: relaybridge::Bridge::default(),
             resolve_cache: Mutex::new(std::collections::HashMap::new()),
             remote_add_inbox: Mutex::new(Vec::new()),
+            online_slots: Arc::new(tokio::sync::Semaphore::new(MAX_ONLINE_OPS)),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();
@@ -220,12 +228,17 @@ impl LanServer {
                 // 在积存量大时是秒级 IO，UI 线程同步扫=启动冻结（diff 审查抓获）
                 if let Some(sh) = sh2.upgrade() {
                     sh.transcoder.lru_evict();
+                    sh.transcoder.relay_sweep();
                 }
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(3));
                     let Some(sh) = sh2.upgrade() else { break };
                     sh.transcoder.reprioritize();
                     sh.transcoder.lru_evict();
+                    // relay TTL 蒸发（2026-12-31 审计根修：relay_sweep 自 v1.1.0
+                    // 定义后从未接线——长驻服务器 ephemeral 会话/目录永不蒸发，
+                    // 违反 URL Relay TTL 合规红线且泄漏磁盘+内存）
+                    sh.transcoder.relay_sweep();
                 }
             })
             .ok();
@@ -346,6 +359,16 @@ mod tests {
         assert!(src.matches("lru_evict()").count() >= 2, "启动扫描+循环驱动两处接线，实得不足");
     }
 
+    /// 机制接线回归锁（2026-12-31 审计）——relay_sweep 自 v1.1.0 定义后
+    /// 从未被生产代码调用：ephemeral 会话/目录永不蒸发（TTL 合规红线+泄漏）。
+    /// 与 lru_evict 同款"存在但未接线"事故，只能靠接线点源码断言防回潮
+    #[test]
+    fn relay_sweep_is_wired_into_maintenance_loop() {
+        let src = include_str!("mod.rs");
+        assert!(src.contains("sh.transcoder.relay_sweep()"), "维护循环必须驱动 relay_sweep");
+        assert!(src.matches("relay_sweep()").count() >= 2, "启动扫描+循环驱动两处接线，实得不足");
+    }
+
     /// fmt_ip——v6 必须方括号包裹（URL 嵌入合法性），v4 原样
     #[test]
     fn fmt_ip_v4_plain_v6_bracketed() {
@@ -369,6 +392,7 @@ mod tests {
             bridge: relaybridge::Bridge::default(),
             resolve_cache: Mutex::new(std::collections::HashMap::new()),
             remote_add_inbox: Mutex::new(Vec::new()),
+            online_slots: Arc::new(tokio::sync::Semaphore::new(MAX_ONLINE_OPS)),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();
@@ -419,6 +443,7 @@ mod tests {
             bridge: relaybridge::Bridge::default(),
             resolve_cache: Mutex::new(std::collections::HashMap::new()),
             remote_add_inbox: Mutex::new(Vec::new()),
+            online_slots: Arc::new(tokio::sync::Semaphore::new(MAX_ONLINE_OPS)),
         });
         // relay 蒸发启动清扫（合规构造——跨重启零持久）+yt-dlp 定位
         transcode::relay_startup_sweep();

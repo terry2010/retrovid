@@ -73,7 +73,14 @@ pub fn parse_timestamp(ts: &str) -> Option<u64> {
     let h: u64 = hms_parts[0].parse().ok()?;
     let m: u64 = hms_parts[1].parse().ok()?;
     let s: u64 = hms_parts[2].parse().ok()?;
-    Some(h * 3_600_000 + m * 60_000 + s * 1_000 + ms)
+    // 检查算术（2026-12-31 审计根修）——恶意/畸形 SRT 的超大小时字段
+    // 在 debug 构建 panic、release 环绕为畸形时间轴（与 parse_ass_time 同纪律）
+    Some(
+        h.checked_mul(3_600_000)?
+            .checked_add(m.checked_mul(60_000)?)?
+            .checked_add(s.checked_mul(1_000)?)?
+            .checked_add(ms)?,
+    )
 }
 
 /// 毫秒 → ASS 时间格式 "H:MM:SS.cc"（厘秒）
@@ -126,6 +133,13 @@ mod tests {
         assert_eq!(parse_timestamp("01:00:00,000"), Some(3_600_000));
         assert_eq!(parse_timestamp("00:00:02.500"), Some(2500));
         assert_eq!(parse_timestamp("invalid"), None);
+        // 溢出字段必须拒绝而非 panic/环绕
+        assert_eq!(parse_timestamp("18446744073709551615:00:00,000"), None);
+        assert_eq!(parse_timestamp("0:0:1,18446744073709551615"), None);
+        assert_eq!(parse_timestamp("0:184467440737095516:0,0"), None);
+        // 畸形 SRT 整体解析不得 panic——坏块跳过
+        let evil = "1\n18446744073709551615:00:00,000 --> 00:00:02,000\nboom\n";
+        assert_eq!(parse_srt(evil).unwrap_or_default().len(), 0);
     }
 
     #[test]

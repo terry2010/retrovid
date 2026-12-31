@@ -9,6 +9,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::procx::HideConsole;
+
 /// 外部命令输出上限——yt-dlp 理论上由我们调用，但自装/被替换的二进制
 /// 可能异常吐巨量输出，排空线程不得无界吃内存
 const MAX_CMD_STDOUT_BYTES: usize = 16 * 1024 * 1024;
@@ -274,6 +276,10 @@ fn ytdlp_cmd(ytdlp: &Path, proxy: Option<&str>) -> Command {
     c.arg("--no-config");
     // 颜色/进度全灭——stderr 解析与体积卫生
     c.arg("--no-color").arg("--quiet");
+    // Windows 控制台黑窗纪律（2026-12-31 审计根修）——yt-dlp 是控制台子系统
+    // 二进制，GUI 进程 spawn 不带 CREATE_NO_WINDOW 会为每次搜索/解析/字幕
+    // 弹可见黑窗（AGENTS Windows 真相 #6：一切 spawn 点必须 hide_console）
+    c.hide_console();
     c
 }
 
@@ -516,7 +522,14 @@ pub fn bilibili_related(aid_or_bvid: &str) -> Result<Vec<RemoteEntry>, RemoteErr
         format!("aid={}", urlencoded(aid_or_bvid))
     };
     let url = format!("https://api.bilibili.com/x/web-interface/archive/related?{param}");
-    let agent = ureq::Agent::new_with_defaults();
+    // 超时装甲（2026-12-31 审计根修）——ureq 默认无超时：无响应上游会永久
+    // 阻塞 spawn_blocking 线程/挂起相关推荐页。与 updatecheck 同款显式超时
+    let agent = ureq::Agent::new_with_config(
+        ureq::config::Config::builder()
+            .timeout_connect(Some(std::time::Duration::from_secs(10)))
+            .timeout_global(Some(std::time::Duration::from_secs(15)))
+            .build(),
+    );
     let mut resp = agent
         .get(&url)
         .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
@@ -1130,6 +1143,16 @@ Injected: evil","Good":"ok"}});
         assert_eq!(url_host("https://[::1]:80/x").as_deref(), Some("::1"));
         assert_eq!(url_host("no-scheme"), None);
         assert_eq!(url_host("https://YOUTUBE.COM/").as_deref(), Some("youtube.com"));
+    }
+
+    /// Windows 黑窗纪律接线锁（2026-12-31 审计根修）——ytdlp_cmd 是全部
+    /// 在线链（搜索/解析/字幕）的命令构造单点，必须挂 hide_console
+    #[test]
+    fn ytdlp_command_hides_console() {
+        let src = include_str!("remote.rs");
+        let body = src.split("fn ytdlp_cmd").nth(1).expect("ytdlp_cmd 定义");
+        let body = body.split("/// 解析播放直链").next().unwrap_or(body);
+        assert!(body.contains(".hide_console()"), "ytdlp_cmd 必须 hide_console（Windows 黑窗纪律）");
     }
 
     #[test]

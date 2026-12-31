@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use super::{ServeItem, SubtitleProjection};
 
 fn cache_dir() -> PathBuf {
-    let d = std::env::temp_dir().join(format!("retrovid-subvtt-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&d);
-    d
+    // 安全临时目录（2026-12-31 审计根修）——旧实现可预测 pid 目录无所有权
+    // 校验，linux 共享 /tmp 下本地攻击者可预创建/替换（CWE-377）；统一走
+    // secure_temp_subdir（所有权+symlink 拒绝+随机盐退化，tempclean pid 协议兼容）
+    crate::tempclean::secure_temp_subdir("retrovid-subvtt")
 }
 
 /// srt→vtt 纯文本转换——srt 与 vtt 时间码只差小数点符号（','→'.'）

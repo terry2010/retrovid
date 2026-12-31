@@ -502,15 +502,24 @@ async fn diag_page() -> Response {
     Html(super::diag::page()).into_response()
 }
 
+/// 诊断资产生成是阻塞子进程链（含超时）——出 tokio 工作线程避免卡全服务器
+async fn diag_assets_blocking(shared: &Arc<Shared>) -> Option<super::diag::DiagAssets> {
+    let ffmpeg = shared.ffmpeg.clone();
+    tokio::task::spawn_blocking(move || super::diag::ensure_assets(&ffmpeg))
+        .await
+        .ok()
+        .flatten()
+}
+
 async fn diag_mp4(State(shared): State<Arc<Shared>>, req: Request) -> Response {
-    let Some(a) = super::diag::ensure_assets(&shared.ffmpeg) else {
+    let Some(a) = diag_assets_blocking(&shared).await else {
         return (StatusCode::SERVICE_UNAVAILABLE, "asset gen failed").into_response();
     };
     serve_file_req(&a.mp4, req).await
 }
 
 async fn diag_hls_playlist(State(shared): State<Arc<Shared>>) -> Response {
-    let Some(a) = super::diag::ensure_assets(&shared.ffmpeg) else {
+    let Some(a) = diag_assets_blocking(&shared).await else {
         return (StatusCode::SERVICE_UNAVAILABLE, "asset gen failed").into_response();
     };
     serve_hls_file(&a.hls_dir.join("index.m3u8"), false).await
@@ -520,7 +529,7 @@ async fn diag_hls_seg(State(shared): State<Arc<Shared>>, Path(seg): Path<String>
     if !seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-') || seg.contains("..") {
         return (StatusCode::BAD_REQUEST, "bad segment").into_response();
     }
-    let Some(a) = super::diag::ensure_assets(&shared.ffmpeg) else {
+    let Some(a) = diag_assets_blocking(&shared).await else {
         return (StatusCode::SERVICE_UNAVAILABLE, "asset gen failed").into_response();
     };
     serve_hls_file(&a.hls_dir.join(&seg), false).await
@@ -1163,6 +1172,11 @@ async fn online_search(
     let Some(ytdlp) = shared.online.ytdlp_path() else {
         return Html(pages::online_results(st, dev, &q, &[], Some("yt-dlp missing — online search unavailable".into()))).into_response();
     };
+    // LAN 无认证搜索闸（2026-12-31 审计根修）——每请求派生 yt-dlp 子进程，
+    // 无上限并发可打爆阻塞线程池/进程数；满员即拒（无状态可重试）
+    let Ok(_online_slot) = shared.online_slots.clone().try_acquire_owned() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "online busy — try again").into_response();
+    };
     let proxy_prefs = shared.online.proxy_prefs.lock().unwrap().clone();
     let qc = q_trim.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -1218,9 +1232,20 @@ async fn online_enqueue(State(shared): State<Arc<Shared>>, Path(oid): Path<u64>)
     // 与注册表 id（低位在线空间）/桌面自增 id 全不相交
     static NEXT_ENQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(super::online::ONLINE_ID_BASE + (1u64 << 40));
     let id = NEXT_ENQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    shared.remote_add_inbox.lock().unwrap().push((id, entry.meta.clone()));
+    {
+        // 无认证入队信箱有界（2026-12-31 审计根修）——app 未泵帧/客户端刷
+        // enqueue 时 Vec 无界增长；满员 503 可重试
+        let mut inbox = shared.remote_add_inbox.lock().unwrap();
+        if inbox.len() >= MAX_REMOTE_ADD_INBOX {
+            return (StatusCode::SERVICE_UNAVAILABLE, "queue busy — try again").into_response();
+        }
+        inbox.push((id, entry.meta.clone()));
+    }
     axum::response::Redirect::to(&format!("/player/{id}")).into_response()
 }
+
+/// 机上入队信箱上限（无认证 LAN 写入面有界）
+const MAX_REMOTE_ADD_INBOX: usize = 256;
 
 
 /// 相关推荐页——B站 API 直连（无风控实证）；YouTube 404
@@ -1233,6 +1258,9 @@ async fn online_related_page(State(shared): State<Arc<Shared>>, Path(oid): Path<
         return (StatusCode::NOT_FOUND, "related unavailable for this site").into_response();
     }
     let vid = entry.meta.vid.clone();
+    let Ok(_online_slot) = shared.online_slots.clone().try_acquire_owned() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "online busy — try again").into_response();
+    };
     let result = tokio::task::spawn_blocking(move || remote::bilibili_related(&vid)).await;
     match result {
         Ok(Ok(entries)) => {
@@ -1271,12 +1299,18 @@ async fn hls_playlist_remote(
     // 而 ensure_relay 必须每次抵达：其内部布局失配弃旧重建是用户
     // 在详情面板改 3D 格式后的唯一生效通道，短路会让设定永远不落流
     {
+        // 在线解析准入闸（2026-12-31 审计根修）——与搜索/相关共享并发上限，
+        // 防无认证 LAN 客户端以 multipart 播放请求放大 yt-dlp 并发
+        let Ok(online_slot) = shared.online_slots.clone().try_acquire_owned() else {
+            return (StatusCode::SERVICE_UNAVAILABLE, "online busy — try again").into_response();
+        };
         let ytdlp = shared.online.ytdlp_path();
         let proxy_prefs = shared.online.proxy_prefs.lock().unwrap().clone();
         let page_url = rmeta.url.clone();
         let site = rmeta.site;
         let shared_c = shared.clone();
         let resolved = tokio::task::spawn_blocking(move || {
+            let _online_slot = online_slot;
             let shared = shared_c;
             // TTL 缓存——命中免 yt-dlp 重跑（2-8s）；过期重解析自愈签名过期
             {
@@ -1291,7 +1325,16 @@ async fn hls_playlist_remote(
             };
             let proxy = super::proxysense::for_site(site, &proxy_prefs);
             let rv = remote::resolve(&yd, &page_url, proxy.as_deref())?;
-            shared.resolve_cache.lock().unwrap().insert(page_url, (rv.clone(), std::time::Instant::now()));
+            // 解析缓存有界（2026-12-31 审计根修）——书架/队列长期运行下
+            // 无上限 HashMap 随 URL 增长；容量满先清过期再整清重建（语义允许）
+            let mut cache = shared.resolve_cache.lock().unwrap();
+            if cache.len() >= 64 {
+                cache.retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(3600));
+                if cache.len() >= 64 {
+                    cache.clear();
+                }
+            }
+            cache.insert(page_url, (rv.clone(), std::time::Instant::now()));
             Ok(rv)
         })
         .await;

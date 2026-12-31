@@ -83,10 +83,7 @@ impl PreviewPlayer {
         // 视频管道（单眼目标宽 640，保持比例，高度取偶）
         // #1：半宽/半高格式横向/纵向加倍拉伸——恢复正常宽高比（字幕字形随之正确）
         let (fx, fy) = input3d.unsquish_factors();
-        let scale_w = ((640.0 * fx) as u32) / 2 * 2;
-        let eff_w = (src_w as f64 * fx).max(1.0);
-        let eff_h = (src_h as f64 * fy).max(1.0);
-        let scale_h = ((eff_h * scale_w as f64 / eff_w) as u32) / 2 * 2;
+        let (scale_w, scale_h) = preview_scaled_dims(src_w, src_h, fx, fy);
         match video::VideoPipe::spawn(bins, input, seek_secs, scale_w, scale_h, self.stop_flag.clone(), burn_ass, headers) {
             Ok(vp) => self.video = Some(vp),
             Err(e) => tracing::warn!("视频预览管道失败: {e}"),
@@ -159,5 +156,37 @@ impl PreviewPlayer {
 impl Drop for PreviewPlayer {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// 预览缩放维度——2026-12-31 全量审计根修：源尺寸/远程 yt-dlp 几何元数据
+/// 可被畸形媒体声明为天文数字，旧实现按比例乘法后 `vec![0u8; w*h*4]`
+/// 触发巨量分配 abort（进程级死亡）。钳制到正常预览上限并强制偶数
+fn preview_scaled_dims(src_w: u32, src_h: u32, fx: f64, fy: f64) -> (u32, u32) {
+    const MAX_DIM: f64 = 1920.0;
+    let scale_w = (((640.0 * fx) as u32) / 2 * 2).clamp(2, 1280);
+    let eff_w = (src_w as f64 * fx).max(1.0);
+    let eff_h = (src_h as f64 * fy).max(1.0);
+    let raw_h = (eff_h * scale_w as f64 / eff_w).clamp(2.0, MAX_DIM) as u32;
+    let scale_h = ((raw_h / 2) * 2).clamp(2, MAX_DIM as u32);
+    (scale_w, scale_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_scaled_dims;
+
+    #[test]
+    fn preview_dims_clamped_against_pathological_metadata() {
+        // 正常横屏/竖屏保比例（偶）
+        assert_eq!(preview_scaled_dims(1920, 1080, 1.0, 1.0), (640, 360));
+        assert_eq!(preview_scaled_dims(1080, 1920, 1.0, 1.0), (640, 1136));
+        // 病理巨大/极小尺寸必须钳制，不得产生天文像素分配
+        let (w, h) = preview_scaled_dims(u32::MAX, u32::MAX, 2.0, 1.0);
+        assert!(w <= 1280 && h <= 1920 && h >= 2 && h % 2 == 0, "钳制后: {w}x{h}");
+        let (_, h2) = preview_scaled_dims(1, u32::MAX, 1.0, 1.0);
+        assert!(h2 <= 1920 && h2 >= 2 && h2 % 2 == 0, "极端比例钳制: {h2}");
+        let (_, h3) = preview_scaled_dims(0, 0, 1.0, 1.0);
+        assert!(h3 >= 2 && h3 % 2 == 0, "零尺寸退化: {h3}");
     }
 }

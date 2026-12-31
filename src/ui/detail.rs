@@ -442,9 +442,7 @@ fn show_output_section(ui: &mut egui::Ui, state: &mut AppState, id: u64, job: &c
                         if commit {
                             let mut v = text.trim().to_string();
                             // 剥掉容器后缀（内部存 stem，扩展名由输出管线统一拼接）
-                            if v.to_lowercase().ends_with(&ext.to_lowercase()) {
-                                v = v[..v.len() - ext.len()].to_string();
-                            }
+                            v = strip_output_extension(&v, &ext);
                             if let Some(j) = state.queue.get_mut(id) {
                                 // 空=恢复派生默认；非空=自定义
                                 j.output_name = if v.is_empty() { None } else { Some(v) };
@@ -973,6 +971,22 @@ fn hex_color_input(ui: &mut egui::Ui, key: egui::Id, cur_ass: &str) -> Option<St
     applied
 }
 
+/// 剥离 ASCII 容器后缀（大小写不敏感）——2026-12-31 全量审计根修：
+/// 旧实现 `v.to_lowercase().ends_with(...)` 后用 `v[..v.len()-ext.len()]`
+/// 字节切片：Unicode 小写化会改变字节长（如 `.mKv` lower 成 `.mkv`），
+/// 切片索引落进多字节字符内部必 panic（用户粘贴/输入即崩 UI）
+fn strip_output_extension(value: &str, ext: &str) -> String {
+    let suffix = format!(".{}", ext.trim_start_matches('.'));
+    if value.len() >= suffix.len()
+        && value.is_char_boundary(value.len() - suffix.len())
+        && value[value.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)
+    {
+        value[..value.len() - suffix.len()].to_string()
+    } else {
+        value.to_string()
+    }
+}
+
 /// ASS &HAABBGGRR → 用户心智 web hex #RRGGBB
 pub fn ass_to_hex_display(s: &str) -> String {
     let c = ass_to_color32(s);
@@ -1037,7 +1051,18 @@ pub fn builtin_subtitle_styles() -> Vec<crate::settings::SubtitleStylePreset> {
 
 #[cfg(test)]
 mod tests {
-    use super::dir_nonempty;
+    use super::{dir_nonempty, strip_output_extension};
+
+    /// 容器后缀剥离必须 char 边界安全（2026-12-31 审计根修）——
+    /// Unicode 小写化改变字节长时旧实现切片会 panic
+    #[test]
+    fn output_extension_strip_unicode_safe() {
+        assert_eq!(strip_output_extension("movie.mkv", ".mkv"), "movie");
+        assert_eq!(strip_output_extension("movie.MKV", ".mkv"), "movie");
+        assert_eq!(strip_output_extension(".mKv", ".mkv"), ".mKv");
+        assert_eq!(strip_output_extension("movie", ".mkv"), "movie");
+        assert_eq!(strip_output_extension("", ".mkv"), "");
+    }
 
     /// 输出目录可开性（用户裁决）——非空即可开，与是否本应用转换无关
     #[test]

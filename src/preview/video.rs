@@ -68,6 +68,14 @@ impl VideoPipe {
         // -copyts：输入 seek 后帧仍携带原始时间轴 PTS——subtitles 滤镜按原始时间轴匹配事件，
         // 预览拖动/seek 无需重新生成 ASS（转换输出必须从 0 起所以走另一条 shift 路径）
         // v0.5.0 审计修复：同转换管线——filtergraph 撇号转义无解，裸文件名+cwd 规避
+        // 预览帧缓冲有界（2026-12-31 全量审计根修）——病理尺寸不得触发
+        // 巨量 Vec 分配 abort（配合调用侧 preview_scaled_dims 钳制双保险）
+        const MAX_PREVIEW_FRAME_BYTES: usize = 64 * 1024 * 1024;
+        let frame_size = (out_w as usize)
+            .checked_mul(out_h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|n| *n > 0 && *n <= MAX_PREVIEW_FRAME_BYTES)
+            .ok_or_else(|| anyhow::anyhow!("非法预览帧尺寸: {out_w}x{out_h}"))?;
         let vf = preview_vf(out_w, out_h, burn_ass);
         let mut cmd = Command::new(&bins.ffmpeg);
         if let Some(ass) = burn_ass
@@ -111,7 +119,6 @@ impl VideoPipe {
 
         let mut stdout = child.stdout.take().context("无 stdout")?;
         let (tx, rx) = mpsc::sync_channel::<Frame>(2);
-        let frame_size = out_w as usize * out_h as usize * 4;
         let stop_thread = stop.clone();
         let pause_flag = Arc::new(AtomicBool::new(false));
         let pause_thread = pause_flag.clone();

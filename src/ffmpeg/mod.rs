@@ -273,6 +273,12 @@ pub fn run_capture_timeout<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &[S],
     run_capture_timeout_env(bin, args, timeout, &[])
 }
 
+/// 捕获输出上限（2026-12-31 全量审计根修）——与 remote.rs yt-dlp 执行器同纪律：
+/// 病理媒体（海量流/元数据）或异常 ffprobe 输出不得把 drain 线程内存打爆。
+/// 超限后丢弃剩余字节持续排空（防子进程写阻塞假超时），返回后整单判失败
+const MAX_CAPTURE_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CAPTURE_STDERR_BYTES: usize = 1024 * 1024;
+
 /// env注入变体——远程TLS证书束等子进程环境修正的唯一通道
 pub fn run_capture_timeout_env<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &[S], timeout: std::time::Duration, envs: &[(&str, &std::ffi::OsStr)]) -> anyhow::Result<(Vec<u8>, Vec<u8>, bool)> {
     use std::io::Read;
@@ -287,19 +293,39 @@ pub fn run_capture_timeout_env<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &
     }
     let mut child = cmd.spawn()
         .with_context(|| format!("无法执行: {}", bin.display()))?;
-    // pipe 排空线程——不排则缓冲满即子进程阻塞，轮询永不见退出=假超时
-    let mut out_pipe = child.stdout.take().unwrap();
-    let mut err_pipe = child.stderr.take().unwrap();
-    let out_thread = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = out_pipe.read_to_end(&mut v);
-        v
-    });
-    let err_thread = std::thread::spawn(move || {
-        let mut v = Vec::new();
-        let _ = err_pipe.read_to_end(&mut v);
-        v
-    });
+    // pipe 排空线程——不排则缓冲满即子进程阻塞，轮询永不见退出=假超时。
+    // 有界存储但持续排空：超限后丢弃剩余字节（子进程不会因 pipe 满阻塞），
+    // 返回 truncated 标记由调用方拒收截断输出
+    fn drain(pipe: impl Read + Send + 'static, cap: usize) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+        std::thread::spawn(move || {
+            let mut p = pipe;
+            let mut buf = Vec::new();
+            let mut truncated = false;
+            let mut chunk = [0u8; 8192];
+            loop {
+                match p.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let room = cap.saturating_sub(buf.len());
+                        if room > 0 {
+                            let take = room.min(n);
+                            buf.extend_from_slice(&chunk[..take]);
+                            if take < n {
+                                truncated = true;
+                            }
+                        } else {
+                            truncated = true;
+                        }
+                    }
+                }
+            }
+            (buf, truncated)
+        })
+    }
+    let out_pipe = child.stdout.take().unwrap();
+    let err_pipe = child.stderr.take().unwrap();
+    let out_thread = drain(out_pipe, MAX_CAPTURE_STDOUT_BYTES);
+    let err_thread = drain(err_pipe, MAX_CAPTURE_STDERR_BYTES);
     let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -315,11 +341,14 @@ pub fn run_capture_timeout_env<S: AsRef<std::ffi::OsStr>>(bin: &PathBuf, args: &
             Err(_) => break None,
         }
     };
-    let out_bytes = out_thread.join().unwrap_or_default();
-    let err_bytes = err_thread.join().unwrap_or_default();
+    let (out_bytes, out_trunc) = out_thread.join().unwrap_or_default();
+    let (err_bytes, err_trunc) = err_thread.join().unwrap_or_default();
     let Some(status) = status else {
         return Err(anyhow!("进程超时（{}s）——输入可能畸形或介质无响应", timeout.as_secs()));
     };
+    if out_trunc || err_trunc {
+        return Err(anyhow!("子进程输出超过上限（stdout {} 字节 / stderr {} 字节）", MAX_CAPTURE_STDOUT_BYTES, MAX_CAPTURE_STDERR_BYTES));
+    }
     Ok((out_bytes, err_bytes, status.success()))
 }
 
@@ -369,6 +398,22 @@ mod tests {
         assert!(r.unwrap_err().to_string().contains("超时"), "错误必须标记超时");
         assert!(el < std::time::Duration::from_secs(3), "kill 必须敏捷非 30s 沉睡: {el:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 捕获输出有界（2026-12-31 全量审计根修）——病理巨量 stdout 必须拒绝
+    /// 而非整包进内存；小输出正常放行
+    #[cfg(unix)]
+    #[test]
+    fn run_capture_timeout_rejects_oversized_output() {
+        let sh = PathBuf::from("/bin/sh");
+        let arg = "head -c 17000000 /dev/zero".to_string();
+        let r = run_capture_timeout(&sh, &["-c".to_string(), arg], std::time::Duration::from_secs(5));
+        assert!(r.is_err(), "超限输出必须拒绝");
+        assert!(r.unwrap_err().to_string().contains("上限"), "错误须标记上限");
+        let ok = run_capture_timeout(&sh, &["-c".to_string(), "printf hi".to_string()], std::time::Duration::from_secs(5))
+            .expect("小输出不得误杀");
+        assert_eq!(ok.0, b"hi");
+        assert!(ok.2);
     }
 
     /// 正常路径不回归——真 ffprobe -version 快速通过

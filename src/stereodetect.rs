@@ -193,7 +193,7 @@ pub struct LetterboxBars {
 }
 
 pub fn detect_letterbox_bars(gray: &[u8], w: usize, h: usize) -> Option<LetterboxBars> {
-    if w < 16 || h < 8 || gray.len() != w * h {
+    if w < 16 || h < 8 || w.checked_mul(h) != Some(gray.len()) {
         return None;
     }
     let step_x = (w / 640).max(1);
@@ -767,6 +767,21 @@ pub fn analyze_frame(gray: &[u8], w: usize, h: usize) -> FrameAnalysis {
 }
 
 pub fn analyze_frame_with(gray: &[u8], w: usize, h: usize, p: &DetectParams) -> FrameAnalysis {
+    // 输入契约防御（2026-12-31 全量审计根修）——越界/错尺寸灰度缓冲会让
+    // 下方索引 panic/OOM；外部调用与调试探针共享公共 API，一律 abstain 拒绝
+    if w == 0
+        || h == 0
+        || w > i32::MAX as usize
+        || h > i32::MAX as usize
+        || w.checked_mul(h) != Some(gray.len())
+    {
+        return FrameAnalysis {
+            lr: AxisAnalysis::abstain("invalid frame buffer"),
+            tb: AxisAnalysis::abstain("invalid frame buffer"),
+            verdict: FrameVerdict::Abstain,
+            confidence: 0.0,
+        };
+    }
     let w = w as i32;
     let h = h as i32;
     let at = |x: i32, y: i32| {
@@ -1081,6 +1096,18 @@ mod tests {
     }
 
     // ① 移位复制对→SBS必须阳性
+    /// 非法缓冲/尺寸必须 abstain 而非越界 panic（2026-12-31 审计根修）
+    #[test]
+    fn invalid_frame_buffer_abstains() {
+        let a = analyze_frame(&[], 0, 0);
+        assert_eq!(a.verdict, FrameVerdict::Abstain);
+        let b = analyze_frame(&vec![0u8; 10], 320, 180);
+        assert_eq!(b.verdict, FrameVerdict::Abstain, "长度不匹配必须 abstain");
+        let c = analyze_frame(&vec![0u8; 16], u32::MAX as usize, 2);
+        assert_eq!(c.verdict, FrameVerdict::Abstain, "巨大尺寸不得索引/分配");
+        assert!(detect_letterbox_bars(&vec![0u8; 16], usize::MAX, 2).is_none());
+    }
+
     #[test]
     fn shifted_pair_detects_sbs() {
         let f = sbs_frame(4, 0);

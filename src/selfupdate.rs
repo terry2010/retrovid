@@ -44,6 +44,11 @@ const MAX_ZIP_ENTRIES: usize = 10_000;
 /// 下载全局超时兜底——连接健康但半途 stall 的 TCP 极罕见，真卡住用户
 /// 有 Cancel 逃生门；此闸只防"线程泄漏到永远"（30 分钟≈50KB/s 慢速链路下限）
 const DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// 分阶段超时（2026-12-31 全量审计根修）——ureq 默认无连接/读超时，仅设
+/// global 会让停滞 TCP 在 30 分钟内无视 Cancel 并钉死下载线程；显式连接/
+/// 响应头/单次读上限把停滞恢复收敛到秒级，global 仍兜底总时长
+const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const DOWNLOAD_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 // 仅 not(windows) run_inner 使用——windows 构建下不引用故 cfg 门掉防 dead_code
 #[cfg(not(target_os = "windows"))]
 const HDIUTIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -885,9 +890,35 @@ fn download_streaming(
     cancel: &Arc<AtomicBool>,
     tx: &Sender<SelfUpdateEvent>,
 ) -> Result<(), SelfUpdateError> {
+    download_streaming_with_timeouts(
+        url,
+        dest,
+        cancel,
+        tx,
+        DOWNLOAD_TIMEOUT,
+        DOWNLOAD_CONNECT_TIMEOUT,
+        DOWNLOAD_IO_TIMEOUT,
+    )
+}
+
+fn download_streaming_with_timeouts(
+    url: &str,
+    dest: &Path,
+    cancel: &Arc<AtomicBool>,
+    tx: &Sender<SelfUpdateEvent>,
+    total_timeout: std::time::Duration,
+    connect_timeout: std::time::Duration,
+    io_timeout: std::time::Duration,
+) -> Result<(), SelfUpdateError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(SelfUpdateError::Cancelled);
+    }
     let agent = ureq::Agent::new_with_config(
         ureq::config::Config::builder()
-            .timeout_global(Some(DOWNLOAD_TIMEOUT))
+            .timeout_global(Some(total_timeout))
+            .timeout_connect(Some(connect_timeout))
+            .timeout_recv_response(Some(io_timeout))
+            .timeout_per_read(Some(io_timeout))
             .build(),
     );
     let mut part_os = dest.as_os_str().to_os_string();
@@ -2179,6 +2210,53 @@ mod tests {
         assert!(is_within_temp(&ghost, &base), "幽灵路径按原值仍判树内");
         std::fs::remove_dir_all(&base).ok();
         std::fs::remove_file(&outside).ok();
+    }
+
+    /// 停滞上游必须在分阶段超时内失败而非钉死 30 分钟（2026-12-31 全量审计根修）
+    #[test]
+    fn download_streaming_times_out_on_stalled_server() {
+        use std::io::Read as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("retrovid-dl-timeout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("asset.dmg");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let t0 = std::time::Instant::now();
+        let r = download_streaming_with_timeouts(
+            &format!("http://127.0.0.1:{port}/asset.dmg"),
+            &dest,
+            &cancel,
+            &tx,
+            std::time::Duration::from_millis(800),
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(r.is_err(), "停滞响应必须超时失败");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "超时窗内返回: {:?}", t0.elapsed());
+        // 已取消标志在进入网络前即短路
+        cancel.store(true, Ordering::Relaxed);
+        let r2 = download_streaming_with_timeouts(
+            &format!("http://127.0.0.1:{port}/asset.dmg"),
+            &dest,
+            &cancel,
+            &tx,
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(1),
+        );
+        assert_eq!(r2, Err(SelfUpdateError::Cancelled));
+        let _ = h.join();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

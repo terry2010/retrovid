@@ -121,7 +121,9 @@ pub fn ui(ui: &mut egui::Ui, state: &mut AppState) {
                     if *bps > 0.0 {
                         let speed_mb = format!("{:.1}", bps / 1_048_576.0);
                         let line = if *total > 0 && *bps > 1.0 {
-                            let remain = ((*total - downloaded) as f64 / bps).max(0.0);
+                            // 显式夹紧——服务端声明 total 可能小于实读字节
+                            //（Content-Length 撒谎/截断），裸减法 debug 会 panic
+                            let remain = (total.saturating_sub(*downloaded) as f64 / bps).max(0.0);
                             let eta = if remain >= 90.0 {
                                 trf(lang, "{} min", &[&format!("{:.0}", (remain / 60.0).ceil())])
                             } else {

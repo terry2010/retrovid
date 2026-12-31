@@ -1090,6 +1090,12 @@ impl TranscodeManager {
             tracing::info!("HLS 转码他方进行中——共享产物: {}", dir.display());
             return Ok(sess);
         }
+        // 生产者准入闸必须在任何磁盘变更之前（2026-12-31 全量审计根修）——
+        // 旧位置在归档旧清单/清孤儿分片/写 in-progress.flag 之后：满员拒绝会
+        // 留下被归档的清单（丢续转进度）、被删分片与存活 pid 的假占有标记。
+        // 冷命中/消费端已在上方早退不受限；guard 持到本函数结束（覆盖 remux
+        // spawn 与会话入册，配额无缝交接）。
+        let _admission = self.producer_admission_check()?;
         // 实测上下黑边——仅全幅 SBS 需要；缓存命中/remux 不跑检测。
         // 采样发生在 spawn 前（每次新建会话一次），结果随 Session 供 respawn 复用。
         let letterbox = if !remux
@@ -1176,10 +1182,6 @@ impl TranscodeManager {
             return self.spawn_remux(item, dev, input.local_path().expect("remux is local-only"), ffmpeg, input_secs, &dir);
         }
         let args = xcode_args_cropped(&prof, input, &dir, resume_at, None, layout, interlaced, src_fps, out_mono, letterbox);
-
-
-        // 预订 guard 持到本函数结束——覆盖 map 插入点，配额交接无缝
-        let _admission = self.producer_admission_check()?;
 
         let mut cmd = Command::new(ffmpeg);
         cmd.args(&args)
@@ -1403,8 +1405,8 @@ impl TranscodeManager {
         args.push("-hls_segment_filename".into());
         args.push(segpat.into());
         args.push(playlist.into());
-        // remux 虽廉价仍是 ffmpeg 生产者——同一闸口防进程数无界（审计同轮闭环）
-        let _admission = self.producer_admission_check()?;
+        // 准入 guard 由 ensure_inner 统一持有（remux 唯一调用方）——此处不能再
+        // 重复预订（会双占槽位）
 
         let mut child = Command::new(ffmpeg)
             .args(&args)
@@ -3004,6 +3006,88 @@ mod tests {
             }
         }
         let _ = guards;
+    }
+
+    /// 满员拒绝不得改动缓存现场（2026-12-31 全量审计根修）——旧实现先归档
+    /// 旧清单/清孤儿分片/写 in-progress.flag 再检准入：容量满时一次 busy 拒绝
+    /// 就会丢失续转进度并留下假占有标记
+    #[cfg(unix)]
+    #[test]
+    fn admission_rejection_leaves_cache_untouched() {
+        use crate::lanserver::device::DeviceKind;
+        let mk_session = |dir: &Path, child: std::process::Child| {
+            std::sync::Arc::new(Mutex::new(Session {
+                dir: dir.to_path_buf(),
+                started: Instant::now(),
+                last_touch: Instant::now(),
+                done: false,
+                failed: false,
+                child: Some(child),
+                stderr_tail: std::sync::Arc::new(Mutex::new(String::new())),
+                input_secs: None,
+                generation: 1,
+                input: SessionInput::Local(PathBuf::from("/x")),
+                ffmpeg: PathBuf::from("/bin/true"),
+                layout: crate::input3d::Input3DFormat::Flat2D,
+                interlaced: false,
+                src_fps: 0.0,
+                last_restart: None,
+                dev: DeviceKind::N3ds,
+                remux: false,
+                suspended: std::sync::atomic::AtomicBool::new(false),
+                ephemeral: false,
+                out_mono: false,
+                letterbox: None,
+                last_req: None,
+            }))
+        };
+        let dev = DeviceKind::N3ds;
+        let root = std::env::temp_dir().join(format!("admission-no-mutate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let input = root.join("input.mp4");
+        std::fs::write(&input, b"x").unwrap();
+        let dir = cache_dir(&input, dev, crate::input3d::Input3DFormat::Flat2D, false, false);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("index.m3u8"),
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4.0,\nseg00000.ts\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("seg00000.ts"), b"x").unwrap();
+        std::fs::write(dir.join("in-progress.flag"), "999999").unwrap();
+
+        let tm = TranscodeManager::new();
+        for i in 0..MAX_ACTIVE_PRODUCERS {
+            let child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            tm.sessions.lock().unwrap().insert(
+                (1000 + i as u64, dev),
+                mk_session(&root, child),
+            );
+        }
+        let err = tm
+            .ensure(77, dev, &input, Path::new("/bin/true"), crate::input3d::Input3DFormat::Flat2D, Some(60.0), false, 0.0, false)
+            .err()
+            .expect("满员必须拒绝");
+        assert!(err.contains("server busy"), "拒绝语义: {err}");
+        assert!(dir.join("index.m3u8").exists(), "满员拒绝不得归档/移走旧清单");
+        assert!(!dir.join("index_part0.m3u8").exists(), "满员拒绝不得产生 part 归档");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("in-progress.flag")).unwrap(),
+            "999999",
+            "满员拒绝不得写入假占有标记"
+        );
+        // 清理
+        let drained: Vec<_> = tm.sessions.lock().unwrap().drain().collect();
+        for (_, s) in drained {
+            if let Some(c) = s.lock().unwrap().child.as_mut() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 冻结内存上限回归锁（2026-12-20 审计闭环）——超限最老先转

@@ -16,13 +16,15 @@
 //! 注册表只存上游目标（URL+头+代理），键过期随 relay 会话蒸发。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 
 /// 上游窗口尺寸——googlevideo 实证上限内（§10：1MB 206 稳定/大窗 403）
 const WINDOW: u64 = 1024 * 1024;
 /// 单目标流量护栏——防异常上游/客户端把桥变黑洞（512MB 远超任何单片需求）
 const MAX_RELAY_BYTES: u64 = 512 * 1024 * 1024;
+/// 桥并发上限——每路流持有工作线程与上游连接，恶意/失控客户端不得无限开流
+const MAX_CONCURRENT_RELAY: usize = 16;
 
 /// 上游目标——一次解析的产物。headers 为解析后的键值对
 /// （remote.rs 产出 ffmpeg 串格式，注册时拆回——单向管道不回流）
@@ -34,35 +36,59 @@ pub struct UpstreamTarget {
     pub proxy: Option<String>,
 }
 
-#[derive(Default)]
+/// 窗口化中转桥注册表。
+///
+/// key 必须是不可猜测的随机能力令牌：`/relay/up/{key}` 挂在 LAN 服务上，
+/// 递增数字可被本机/局域网其他客户端枚举，从而借 RetroVid 的代理与上游
+/// headers 取流。16 字节随机 hex 同时保持幂等注册。
 pub struct Bridge {
-    targets: Mutex<HashMap<u64, Arc<UpstreamTarget>>>,
-    next_key: AtomicU64,
+    targets: Mutex<HashMap<String, Arc<UpstreamTarget>>>,
+    slots: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for Bridge {
+    fn default() -> Self {
+        Self {
+            targets: Mutex::new(HashMap::new()),
+            slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_RELAY)),
+        }
+    }
 }
 
 impl Bridge {
-    /// 注册上游目标返回键——键空间独立小整数十进位（URL 路径短，3DS 友好）。
-    /// URL 幂等去重（v1.1.0 队列合并——播放列表每次重载都重注册：
-    /// 解析缓存让签名 URL 稳定，同 URL+代理+头的目标恒等同，
-    /// 不去重则注册表随 seek/重载无界膨胀）
-    pub fn register(&self, t: UpstreamTarget) -> u64 {
+    /// 注册上游目标返回不可猜测 key——URL 幂等去重（v1.1.0 队列合并——
+    /// 播放列表每次重载都重注册：解析缓存让签名 URL 稳定，同 URL+代理+头
+    /// 的目标恒等同，不去重则注册表随 seek/重载无界膨胀）
+    pub fn register(&self, t: UpstreamTarget) -> String {
         let mut map = self.targets.lock().unwrap();
         for (k, existing) in map.iter() {
             if existing.url == t.url && existing.proxy == t.proxy && existing.headers == t.headers {
-                return *k;
+                return k.clone();
             }
         }
-        let key = self.next_key.fetch_add(1, Ordering::Relaxed) + 1;
-        map.insert(key, Arc::new(t));
-        key
+        let target = Arc::new(t);
+        loop {
+            let mut raw = [0u8; 16];
+            getrandom::fill(&mut raw).expect("OS randomness unavailable for relay bridge key");
+            let key: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+            if !map.contains_key(&key) {
+                map.insert(key.clone(), target);
+                return key;
+            }
+        }
     }
 
-    pub fn unregister(&self, key: u64) {
-        self.targets.lock().unwrap().remove(&key);
+    pub fn unregister(&self, key: &str) {
+        self.targets.lock().unwrap().remove(key);
     }
 
-    pub fn get(&self, key: u64) -> Option<Arc<UpstreamTarget>> {
-        self.targets.lock().unwrap().get(&key).cloned()
+    pub fn get(&self, key: &str) -> Option<Arc<UpstreamTarget>> {
+        self.targets.lock().unwrap().get(key).cloned()
+    }
+
+    /// 获取一个桥并发槽位——满员即拒绝而非排队（拒绝无状态可重试）
+    pub fn try_acquire_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.slots.clone().try_acquire_owned().ok()
     }
 }
 
@@ -84,19 +110,98 @@ pub fn parse_ffmpeg_headers(s: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Range 头解析——"bytes=123-" / "bytes=123-456" / None→(0,None)
+/// 客户端 Range 语义——后缀范围 `bytes=-N` 需要先探测上游总长才能求起点
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByteRange {
+    Full,
+    From { start: u64, end: Option<u64> },
+    Suffix(u64),
+}
+
+/// Range 头解析——"bytes=123-" / "bytes=123-456" / "bytes=-N" / None→Full
 /// 畸形按无 range 处理（容错优于拒绝——ffmpeg 不会发畸形，防御纵深）
-pub fn parse_range(h: Option<&str>) -> (u64, Option<u64>) {
-    let Some(h) = h else { return (0, None) };
-    let Some(spec) = h.strip_prefix("bytes=") else { return (0, None) };
-    let Some((a, b)) = spec.split_once('-') else { return (0, None) };
-    let start = a.parse().unwrap_or(0);
-    let end = if b.is_empty() { None } else { b.parse().ok() };
-    (start, end)
+pub fn parse_range(h: Option<&str>) -> ByteRange {
+    let Some(h) = h else { return ByteRange::Full };
+    let t = h.trim();
+    let Some(spec) = t.strip_prefix("bytes=") else { return ByteRange::Full };
+    let spec = spec.trim();
+    if spec.contains(',') {
+        return ByteRange::Full;
+    }
+    let Some((a, b)) = spec.split_once('-') else { return ByteRange::Full };
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() {
+        return match b.parse::<u64>() {
+            Ok(n) if n > 0 => ByteRange::Suffix(n),
+            _ => ByteRange::Full,
+        };
+    }
+    let Ok(start) = a.parse::<u64>() else { return ByteRange::Full };
+    let end = if b.is_empty() {
+        None
+    } else {
+        match b.parse::<u64>() {
+            Ok(e) if e >= start => Some(e),
+            _ => return ByteRange::Full,
+        }
+    };
+    ByteRange::From { start, end }
+}
+
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    let (_, total) = value.trim().rsplit_once('/')?;
+    let total = total.trim();
+    if total == "*" {
+        None
+    } else {
+        total.parse::<u64>().ok()
+    }
+}
+
+/// 严格解析 `bytes <start>-<end>/<total|*>` 的 start——206 必须与请求起点一致
+fn parse_content_range_start(value: &str) -> Option<u64> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let (start, end) = (start.trim(), end.trim());
+    if start.is_empty()
+        || end.is_empty()
+        || !start.chars().all(|c| c.is_ascii_digit())
+        || !end.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let total = total.trim();
+    if total != "*" && (total.is_empty() || !total.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    let _end: u64 = end.parse().ok()?;
+    start.parse::<u64>().ok()
+}
+
+/// 有界读取——最多消费 max 字节；超出部分留给调用方判错/丢弃连接
+fn read_limited(reader: &mut impl Read, max: usize) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(max.min(64 * 1024));
+    let mut buf = [0u8; 16 * 1024];
+    while out.len() < max {
+        let want = (max - out.len()).min(buf.len());
+        let n = reader.read(&mut buf[..want])?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
 }
 
 /// 单次上游窗口拉取——返回 (状态码, 字节, 总长（content-range 解析）)
-/// 网络/协议错误即 Err——调用方决定截断语义
+/// 网络/协议错误即 Err——调用方决定截断语义。
+///
+/// 安全/正确性不变量：
+/// - 206 必须带匹配请求 start 的 Content-Range，否则拒绝（错位数据会毁掉流）；
+/// - 200 仅在 start=0 且实体能装进单窗时可信；start>0 或超单窗说明上游忽略
+///   Range，继续按窗口流会重复/错位，必须 fail closed；
+/// - 读取量有界（单窗），恶意/异常超大响应不会把桥内存打爆。
 pub(crate) fn fetch_window(
     target: &UpstreamTarget,
     start: u64,
@@ -107,33 +212,140 @@ pub(crate) fn fetch_window(
     //   ureq Config::default() 自动读 env（实证源码 config.rs:1073），
     //   不抹则 B站恒直连纪律在 env 代理机器上无声失守；
     // None=自动——保留 env 回退（builder 默认值即 env 探测结果）
+    let config = || ureq::Agent::config_builder().http_status_as_error(false);
     let agent: ureq::Agent = match target.proxy.as_deref() {
-        Some("") => ureq::Agent::config_builder().proxy(None).build().into(),
+        Some("") => config().proxy(None).build().into(),
         Some(p) => {
             let proxy = ureq::Proxy::new(p).map_err(|e| format!("proxy parse: {e}"))?;
-            ureq::Agent::config_builder().proxy(Some(proxy)).build().into()
+            config().proxy(Some(proxy)).build().into()
         }
-        None => ureq::Agent::config_builder().build().into(),
+        None => config().build().into(),
     };
-    let mut req = agent.get(&target.url).header("Range", &format!("bytes={start}-{end}"));
+    let mut req = agent.get(&target.url).header("Range", &format!("bytes={start}-{end}"))
+        .header("Accept-Encoding", "identity");
     for (k, v) in &target.headers {
         req = req.header(k, v);
     }
     let mut resp = req.call().map_err(|e| format!("upstream: {e}"))?;
     let status = resp.status().as_u16();
+    let cr = resp.headers().get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let total = cr.as_deref().and_then(parse_content_range_total);
     if status == 416 {
-        return Ok((416, Vec::new(), None));
+        return Ok((416, Vec::new(), total));
     }
     if !(200..300).contains(&status) {
         return Err(format!("upstream HTTP {status}"));
     }
-    let total = resp.headers().get("content-range")
+    let want = end.saturating_sub(start).saturating_add(1).clamp(1, WINDOW) as usize;
+    let content_length = resp.headers().get("content-length")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.rsplit('/').next()?.parse::<u64>().ok());
-    let mut body = Vec::with_capacity((end - start + 1) as usize);
-    use std::io::Read;
-    resp.body_mut().as_reader().read_to_end(&mut body).map_err(|e| format!("body: {e}"))?;
-    Ok((status, body, total))
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let mut reader = resp.body_mut().as_reader();
+    match status {
+        206 => {
+            if parse_content_range_start(cr.as_deref().unwrap_or("")) != Some(start) {
+                return Err("upstream range mismatch".into());
+            }
+            let body = read_limited(&mut reader, want).map_err(|e| format!("body: {e}"))?;
+            Ok((status, body, total))
+        }
+        200 => {
+            if start > 0 {
+                return Err("upstream ignored Range".into());
+            }
+            // 200 响应只在整个实体能装进单个窗口时可用；否则 Range 被忽略，
+            // 后续窗口会从 0 重新读=重复/错位流，必须 fail closed。
+            let body = read_limited(&mut reader, want.saturating_add(1))
+                .map_err(|e| format!("body: {e}"))?;
+            if body.len() > want {
+                return Err("upstream ignored Range".into());
+            }
+            let effective_total = total.or(content_length).unwrap_or(body.len() as u64);
+            Ok((status, body, Some(effective_total)))
+        }
+        _ => {
+            if start > 0 {
+                return Err(format!("upstream unsupported status {status}"));
+            }
+            let body = read_limited(&mut reader, want.saturating_add(1))
+                .map_err(|e| format!("body: {e}"))?;
+            let body = if body.len() > want { body[..want].to_vec() } else { body };
+            Ok((status, body, total.or(content_length)))
+        }
+    }
+}
+
+struct OpenWindow {
+    status: u16,
+    start: u64,
+    end: Option<u64>,
+    total: Option<u64>,
+    bytes: Vec<u8>,
+}
+
+/// 打开首个窗口——含后缀 Range 的总长探测与端界钳制（与 Android 桥同语义）
+fn open_first_window(target: &UpstreamTarget, range: ByteRange) -> Result<OpenWindow, String> {
+    let mut start = match range {
+        ByteRange::From { start, .. } => start,
+        ByteRange::Full | ByteRange::Suffix(_) => 0,
+    };
+    let mut range_end = match range {
+        ByteRange::From { end, .. } => end,
+        ByteRange::Full | ByteRange::Suffix(_) => None,
+    };
+    let mut known_total = None;
+    if let ByteRange::Suffix(n) = range {
+        // 后缀范围无法凭空求起点：最小探测首字节拿 Content-Range 总长
+        let probe = fetch_window(target, 0, 0)?;
+        if probe.0 == 416 {
+            return Ok(OpenWindow { status: 416, start: 0, end: None, total: probe.2, bytes: Vec::new() });
+        }
+        if !(200..300).contains(&probe.0) {
+            return Err(format!("upstream HTTP {}", probe.0));
+        }
+        let Some(total) = probe.2 else {
+            return Err("suffix range requires known total".into());
+        };
+        if total == 0 {
+            return Ok(OpenWindow { status: 416, start: 0, end: None, total: Some(0), bytes: Vec::new() });
+        }
+        known_total = Some(total);
+        start = total.saturating_sub(n);
+        range_end = Some(total - 1);
+    }
+    let win_end = start.saturating_add(WINDOW - 1);
+    let capped_end = range_end.map(|e| win_end.min(e)).unwrap_or(win_end);
+    let (status, mut bytes, total) = fetch_window(target, start, capped_end)?;
+    if status == 416 {
+        return Ok(OpenWindow {
+            status: 416,
+            start,
+            end: range_end,
+            total: total.or(known_total),
+            bytes: Vec::new(),
+        });
+    }
+    let total = total.or(known_total);
+    if let Some(t) = total
+        && start >= t
+    {
+        return Ok(OpenWindow { status: 416, start, end: range_end, total: Some(t), bytes: Vec::new() });
+    }
+    let req_end = match (range_end, total) {
+        (Some(e), Some(t)) => Some(e.min(t.saturating_sub(1))),
+        (None, Some(t)) => Some(t.saturating_sub(1)),
+        (Some(e), None) => Some(e),
+        (None, None) => None,
+    };
+    if let Some(e) = req_end {
+        let allowed = e.saturating_sub(start).saturating_add(1);
+        if allowed < bytes.len() as u64 {
+            bytes.truncate(allowed as usize);
+        }
+    }
+    Ok(OpenWindow { status, start, end: req_end, total, bytes })
 }
 
 /// 桥响应体工作线程——窗口序列逐段上游，字节推 mpsc。
@@ -147,8 +359,11 @@ fn stream_windows(
     // 首窗已同步拉取（处理器为定响应头必先取）——字节随线程首发，
     // pos 单记账：首窗 advance 自然推进，零重复请求且顺序天然正确
     first_bytes: Vec<u8>,
+    // RAII 并发槽位：随线程存活，流结束/客户端断开即释放
+    slot: tokio::sync::OwnedSemaphorePermit,
 ) {
     std::thread::spawn(move || {
+        let _slot = slot;
         let mut pos = start;
         // 窗口上界钳制三源取严：客户端 range 尾/上游全长/硬护栏——
         // 末窗越界会被对抗性上游当大窗 403（mock 实证抓获）
@@ -160,10 +375,10 @@ fn stream_windows(
             if pos > hard_end || sent >= MAX_RELAY_BYTES {
                 break;
             }
-            let bytes = if let Some(b) = pending_first.take() {
+            let mut bytes = if let Some(b) = pending_first.take() {
                 b
             } else {
-                let wend = (pos + WINDOW - 1).min(hard_end);
+                let wend = pos.saturating_add(WINDOW - 1).min(hard_end);
                 match fetch_window(&target, pos, wend) {
                     Ok((416, _, _)) => break, // 上游尽头——干净收尾
                     Ok((_, b, _t)) => b,
@@ -173,6 +388,13 @@ fn stream_windows(
                     }
                 }
             };
+            if bytes.is_empty() {
+                break;
+            }
+            let remaining = MAX_RELAY_BYTES.saturating_sub(sent);
+            if bytes.len() as u64 > remaining {
+                bytes.truncate(remaining as usize);
+            }
             if bytes.is_empty() {
                 break;
             }
@@ -191,44 +413,55 @@ fn stream_windows(
 }
 
 /// axum 处理器——GET /relay/up/{key}
-/// ffmpeg 的 range 诉求翻译成窗序列；无 range 即全流顺序推送
+/// ffmpeg 的 range 诉求翻译成窗序列；无 range 即全流顺序推送。
+/// 该端点只服务本机 ffmpeg（127.0.0.1）；LAN 侧连接一律拒绝，key 亦为随机令牌。
 pub async fn relay_upstream(
     axum::extract::State(shared): axum::extract::State<Arc<super::Shared>>,
-    axum::extract::Path(key): axum::extract::Path<u64>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    if !peer.ip().is_loopback() {
+        return (axum::http::StatusCode::FORBIDDEN, "loopback only").into_response();
+    }
+    if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return (axum::http::StatusCode::NOT_FOUND, "no such upstream").into_response();
+    }
     let bridge = &shared.bridge;
-    let Some(target) = bridge.get(key) else {
+    let Some(target) = bridge.get(&key) else {
         return (axum::http::StatusCode::NOT_FOUND, "no such upstream").into_response();
     };
+    let Some(slot) = bridge.try_acquire_slot() else {
+        return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "relay busy").into_response();
+    };
     let range_hdr = headers.get(axum::http::header::RANGE).and_then(|v| v.to_str().ok());
-    let (start, end) = parse_range(range_hdr);
+    let range = parse_range(range_hdr);
 
     // 首窗同步拉取——响应头（总长/状态）必须先于 Body 确定，
     // 且零浪费（窗字节直接复用为流首段）。阻塞段出 tokio 工作线程
-    let first_end = (start + WINDOW - 1).min(end.unwrap_or(u64::MAX));
     let target_c = target.clone();
-    let first = tokio::task::spawn_blocking(move || fetch_window(&target_c, start, first_end)).await;
-    let (status_up, first_bytes, total) = match first {
+    let first = tokio::task::spawn_blocking(move || open_first_window(&target_c, range)).await;
+    let opened = match first {
         Ok(Ok(x)) => x,
         Ok(Err(e)) => return (axum::http::StatusCode::BAD_GATEWAY, format!("upstream: {e}")).into_response(),
         Err(e) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, format!("join: {e}")).into_response(),
     };
-    if status_up == 416 {
-        return axum::http::Response::builder()
-            .status(416)
-            .body(axum::body::Body::empty())
-            .unwrap();
+    if opened.status == 416 {
+        let mut b = axum::http::Response::builder().status(416);
+        if let Some(t) = opened.total {
+            b = b.header("Content-Range", format!("bytes */{t}"));
+        }
+        return b.body(axum::body::Body::empty()).unwrap_or_else(|_| {
+            axum::http::Response::new(axum::body::Body::empty())
+        });
     }
-
-    // 响应尺寸决算——total 缺省（上游不报）退化流式无长（seek 能力丧失
-    // 但主序播放无碍；实证两站 CDN 都报 content-range 全长）
-    let req_end = end.unwrap_or_else(|| total.map(|t| t.saturating_sub(1)).unwrap_or(u64::MAX));
+    let start = opened.start;
+    let req_end = opened.end.unwrap_or(u64::MAX);
     let len = if req_end == u64::MAX { None } else { Some(req_end - start + 1) };
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(4);
-    stream_windows(target, start, end, total, tx, first_bytes);
+    stream_windows(target, start, opened.end, opened.total, tx, opened.bytes, slot);
     let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
     let body = axum::body::Body::from_stream(stream);
 
@@ -237,7 +470,7 @@ pub async fn relay_upstream(
         .header("Content-Type", "video/mp4");
     if range_hdr.is_some() {
         b = b.status(206);
-        if let Some(t) = total {
+        if let Some(t) = opened.total {
             b = b.header("Content-Range", format!("bytes {start}-{req_end}/{t}"));
         }
     }
@@ -267,16 +500,29 @@ pub fn download_to_file(
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("cancelled".into());
         }
-        let wend = pos + WINDOW - 1;
-        let (status, body, t) = fetch_window(target, pos, wend)?;
+        let wend = pos.saturating_add(WINDOW - 1);
+        let (status, mut body, t) = fetch_window(target, pos, wend)?;
         if status == 416 || body.is_empty() {
             break;
         }
         if t.is_some() {
             total = t;
         }
+        if let Some(tt) = total {
+            let remain_in_file = tt.saturating_sub(pos);
+            if body.len() as u64 > remain_in_file {
+                body.truncate(remain_in_file as usize);
+            }
+        }
+        if body.is_empty() {
+            break;
+        }
+        let next = pos.saturating_add(body.len() as u64);
+        if next > MAX_RELAY_BYTES {
+            return Err("download exceeds relay size cap".into());
+        }
         f.write_all(&body).map_err(|e| format!("write: {e}"))?;
-        pos += body.len() as u64;
+        pos = next;
         progress(pos, total);
         if (body.len() as u64) < WINDOW {
             break; // 短读=EOF
@@ -299,12 +545,27 @@ mod tests {
 
     #[test]
     fn parse_range_shapes() {
-        assert_eq!(parse_range(None), (0, None));
-        assert_eq!(parse_range(Some("bytes=0-")), (0, None));
-        assert_eq!(parse_range(Some("bytes=1024-")), (1024, None));
-        assert_eq!(parse_range(Some("bytes=0-1048575")), (0, Some(1048575)));
-        assert_eq!(parse_range(Some("garbage")), (0, None));
-        assert_eq!(parse_range(Some("bytes=abc-def")), (0, None));
+        assert_eq!(parse_range(None), ByteRange::Full);
+        assert_eq!(parse_range(Some("bytes=0-")), ByteRange::From { start: 0, end: None });
+        assert_eq!(parse_range(Some("bytes=1024-")), ByteRange::From { start: 1024, end: None });
+        assert_eq!(parse_range(Some("bytes=0-1048575")), ByteRange::From { start: 0, end: Some(1048575) });
+        assert_eq!(parse_range(Some("bytes=-100")), ByteRange::Suffix(100));
+        assert_eq!(parse_range(Some("bytes=-0")), ByteRange::Full);
+        assert_eq!(parse_range(Some("bytes=10-5")), ByteRange::Full);
+        assert_eq!(parse_range(Some("bytes=0-10,20-30")), ByteRange::Full);
+        assert_eq!(parse_range(Some("garbage")), ByteRange::Full);
+        assert_eq!(parse_range(Some("bytes=abc-def")), ByteRange::Full);
+    }
+
+    #[test]
+    fn content_range_parsing() {
+        assert_eq!(parse_content_range_total("bytes 0-1048575/2621440"), Some(2621440));
+        assert_eq!(parse_content_range_total("bytes 0-100/*"), None);
+        assert_eq!(parse_content_range_start("bytes 1048576-2097151/2621440"), Some(1048576));
+        assert_eq!(parse_content_range_start("bytes */2621440"), None);
+        assert_eq!(parse_content_range_start("bytes 0-100/*"), Some(0));
+        assert_eq!(parse_content_range_start("bytes 0-100/abc"), None);
+        assert_eq!(parse_content_range_start("garbage"), None);
     }
 
     #[test]
@@ -406,8 +667,110 @@ mod tests {
     fn bridge_register_unregister() {
         let b = Bridge::default();
         let k = b.register(UpstreamTarget { url: "http://x".into(), headers: vec![], proxy: None });
-        assert!(b.get(k).is_some());
-        b.unregister(k);
-        assert!(b.get(k).is_none());
+        assert!(b.get(&k).is_some());
+        b.unregister(&k);
+        assert!(b.get(&k).is_none());
+    }
+
+    #[test]
+    fn bridge_keys_are_random_unguessable_and_idempotent() {
+        let b = Bridge::default();
+        let a = b.register(UpstreamTarget { url: "http://x".into(), headers: vec![], proxy: None });
+        let same = b.register(UpstreamTarget { url: "http://x".into(), headers: vec![], proxy: None });
+        let c = b.register(UpstreamTarget { url: "http://y".into(), headers: vec![], proxy: None });
+        assert_eq!(a, same, "同目标幂等复用 key");
+        assert_ne!(a, c);
+        assert_eq!(a.len(), 32, "128-bit hex token");
+        assert!(a.bytes().all(|x| x.is_ascii_hexdigit()));
+        assert!(a.parse::<u64>().is_err(), "旧递增十进制 key 形状不得回归");
+    }
+
+    #[test]
+    fn open_first_window_supports_suffix_range() {
+        let size = (super::WINDOW as usize) + 500;
+        let (port, _h) = mock_range_server(size);
+        let target = UpstreamTarget { url: format!("http://127.0.0.1:{port}/v"), headers: vec![], proxy: None };
+        let opened = open_first_window(&target, ByteRange::Suffix(100)).unwrap();
+        assert_eq!(opened.status, 206);
+        assert_eq!(opened.start, size as u64 - 100);
+        assert_eq!(opened.end, Some(size as u64 - 1));
+        assert_eq!(opened.total, Some(size as u64));
+        assert_eq!(opened.bytes.len(), 100);
+    }
+
+    #[test]
+    fn fetch_window_rejects_upstream_ignoring_range_and_accepts_small_full() {
+        use std::io::Write;
+        let spawn_full = |body: Vec<u8>| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for _ in 0..16 {
+                    let Ok((mut s, _)) = listener.accept() else { break };
+                    let mut buf = [0u8; 4096];
+                    let _ = std::io::Read::read(&mut s, &mut buf);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: video/mp4\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(&body);
+                }
+            });
+            port
+        };
+        let target = |port: u16| UpstreamTarget {
+            url: format!("http://127.0.0.1:{port}/v"),
+            headers: vec![],
+            proxy: None,
+        };
+        let port = spawn_full(b"0123456789".to_vec());
+        let t = target(port);
+        let (status, body, total) = fetch_window(&t, 0, super::WINDOW - 1).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, b"0123456789");
+        assert_eq!(total, Some(10));
+        let err = fetch_window(&t, 100, 199).unwrap_err();
+        assert!(err.contains("ignored Range"), "err={err}");
+        let port2 = spawn_full(vec![b'y'; super::WINDOW as usize + 1]);
+        let t2 = target(port2);
+        let err2 = fetch_window(&t2, 0, super::WINDOW - 1).unwrap_err();
+        assert!(err2.contains("ignored Range"), "err={err2}");
+    }
+
+    #[test]
+    fn fetch_window_rejects_content_range_start_mismatch_and_parses_416_total() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = std::io::Read::read(&mut s, &mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 10-13/100\r\n\r\nabcd",
+                );
+            }
+        });
+        let target = UpstreamTarget { url: format!("http://127.0.0.1:{port}/v"), headers: vec![], proxy: None };
+        let err = fetch_window(&target, 0, 3).unwrap_err();
+        assert!(err.contains("range mismatch"), "err={err}");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = std::io::Read::read(&mut s, &mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nContent-Range: bytes */4096\r\n\r\n",
+                );
+            }
+        });
+        let target = UpstreamTarget { url: format!("http://127.0.0.1:{port}/v"), headers: vec![], proxy: None };
+        let (status, body, total) = fetch_window(&target, 5000, 5000).unwrap();
+        assert_eq!(status, 416);
+        assert!(body.is_empty());
+        assert_eq!(total, Some(4096));
     }
 }

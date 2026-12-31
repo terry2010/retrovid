@@ -2,6 +2,9 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+/// 单个用户预设文件上限——共享 .toml 可能异常/恶意超大，加载期先验大小
+pub const MAX_PRESET_FILE_BYTES: u64 = 512 * 1024;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Preset {
     pub meta: PresetMeta,
@@ -233,6 +236,20 @@ impl PresetRegistry {
                 .collect();
             entries.sort();
             for path in entries {
+                match std::fs::metadata(&path) {
+                    Ok(meta) if meta.len() > MAX_PRESET_FILE_BYTES => {
+                        tracing::warn!(
+                            "跳过过大（{} bytes > {}）的用户预设 {:?}",
+                            meta.len(), MAX_PRESET_FILE_BYTES, path
+                        );
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!("跳过无法读取元数据的用户预设 {:?}: {}", path, e);
+                        continue;
+                    }
+                }
                 match std::fs::read_to_string(&path).map_err(anyhow::Error::from)
                     .and_then(|s| Preset::parse(&s))
                 {
@@ -421,5 +438,42 @@ subdir = "PSP/"
         let spec = SubtitleSpec::default();
         assert_eq!(spec.font_size, 32);
         assert!(spec.bold);
+    }
+
+    #[test]
+    fn oversized_user_preset_skipped() {
+        let dir = std::env::temp_dir().join(format!(
+            "retrovid-test-preset-big-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut toml = r#"
+[meta]
+id = "huge"
+name = "Huge"
+[video]
+codec = "libx264"
+[audio]
+codec = "aac"
+bitrate = "128k"
+sample_rate = 48000
+channels = 2
+[container]
+format = "matroska"
+extension = "mkv"
+[output]
+subdir = "3DS/"
+"#.to_string();
+        toml.push_str("# ");
+        toml.push_str(&"x".repeat(MAX_PRESET_FILE_BYTES as usize + 16));
+        std::fs::write(dir.join("huge.toml"), toml).unwrap();
+        let reg = PresetRegistry::load_with_user_dir(dir.clone()).unwrap();
+        assert_eq!(reg.ids().len(), builtin::ALL.len(), "超大预设必须跳过");
+        assert!(reg.get("huge").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

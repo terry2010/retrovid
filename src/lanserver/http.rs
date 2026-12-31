@@ -445,7 +445,8 @@ async fn subtitle_serve(State(shared): State<Arc<Shared>>, Path(id): Path<u64>) 
     let Some(vtt) = super::subtitlevtt::ensure_vtt(&item, &shared.ffmpeg) else {
         return (StatusCode::NOT_FOUND, "no subtitle").into_response();
     };
-    match std::fs::read(&vtt) {
+    let vtt_cap = crate::subtitles::MAX_SUBTITLE_FILE_BYTES.saturating_mul(2);
+    match crate::subtitles::read_file_limited(&vtt, vtt_cap) {
         Ok(bytes) => (
             StatusCode::OK,
             [(header::CONTENT_TYPE, "text/vtt; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")],
@@ -536,6 +537,11 @@ pub(crate) fn sanitize_beacon(m: &str) -> String {
         .filter(|c| !c.is_control())
         .take(512)
         .collect()
+}
+
+/// 搜索词长度上限——LAN 无认证查询参数放大面（yt-dlp 命令行/页面回显）
+pub(crate) fn sanitize_search_query(q: &str) -> String {
+    q.chars().take(200).collect()
 }
 
 /// 诊断信标——3DS 实验结果回传：访问日志环+stderr 双通道
@@ -1149,7 +1155,7 @@ async fn online_search(
         return (StatusCode::NOT_FOUND, "unknown site").into_response();
     };
     let dev = ua_dev(&headers);
-    let q = params.get("q").cloned().unwrap_or_default();
+    let q = sanitize_search_query(&params.get("q").cloned().unwrap_or_default());
     let q_trim = q.trim().to_string();
     if q_trim.is_empty() {
         return Html(pages::online_results(st, dev, &q, &[], None)).into_response();
@@ -1612,6 +1618,13 @@ mod tests {
         // 正常 2 小时片——功能不退化（1800 片全垫）
         let out = super::fullwindow(partial, 7200.0, 0);
         assert!(out.contains("seg01799.ts"), "正常时长垫片功能不得退化");
+    }
+
+    #[test]
+    fn search_query_length_is_capped() {
+        let long = "a".repeat(500);
+        assert_eq!(super::sanitize_search_query(&long).chars().count(), 200);
+        assert_eq!(super::sanitize_search_query("中文 搜索"), "中文 搜索");
     }
 
     #[test]

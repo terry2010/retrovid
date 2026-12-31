@@ -89,7 +89,10 @@ pub fn ensure_vtt(item: &ServeItem, ffmpeg: &Path) -> Option<PathBuf> {
     let tmp = cache_dir().join(format!(".{}-{}-{seq}.tmp", item.id, std::process::id()));
     let result = if kind == "srt" {
         // 纯文本快路径——字符集可能非 utf8，复用 subtitles 模块检测
-        let raw = std::fs::read(&src_path).ok()?;
+        let raw = crate::subtitles::read_file_limited(
+            &src_path,
+            crate::subtitles::MAX_SUBTITLE_FILE_BYTES,
+        ).ok()?;
         let text = crate::subtitles::decode_to_utf8(&raw);
         let vtt = srt_to_vtt(&text);
         std::fs::write(&tmp, vtt).ok()

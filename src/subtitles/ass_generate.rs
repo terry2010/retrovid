@@ -1,6 +1,6 @@
 use crate::presets::Preset;
 use crate::queue::Job;
-use crate::subtitles::decode_to_utf8;
+use crate::subtitles::{decode_to_utf8, read_file_limited, MAX_SUBTITLE_FILE_BYTES};
 use crate::subtitles::sbs_ass::{generate_ass, AssLayout, AssStyleSpec};
 use crate::subtitles::srt::{parse_srt, SubtitleEvent};
 use anyhow::{anyhow, Context};
@@ -51,7 +51,8 @@ pub(crate) fn prepare_events_pub_for_test(src: &std::path::Path, seek: Option<f6
 }
 
 fn prepare_events(src: &Path, seek_secs: Option<f64>) -> anyhow::Result<Vec<SubtitleEvent>> {
-    let bytes = std::fs::read(src).with_context(|| format!("无法读取字幕文件: {}", src.display()))?;
+    let bytes = read_file_limited(src, MAX_SUBTITLE_FILE_BYTES)
+        .with_context(|| format!("无法读取字幕文件: {}", src.display()))?;
     let text = decode_to_utf8(&bytes);
     let mut events = parse_any(&text, src)?;
     if events.is_empty() {
@@ -134,7 +135,8 @@ pub fn generate_for_preview(
     out: &Path,
 ) -> anyhow::Result<usize> {
     use crate::subtitles::sbs_ass::{generate_ass, AssLayout};
-    let bytes = std::fs::read(src).with_context(|| format!("无法读取字幕文件: {}", src.display()))?;
+    let bytes = read_file_limited(src, MAX_SUBTITLE_FILE_BYTES)
+        .with_context(|| format!("无法读取字幕文件: {}", src.display()))?;
     let text = decode_to_utf8(&bytes);
     let events = parse_any(&text, src)?;
     if events.is_empty() {

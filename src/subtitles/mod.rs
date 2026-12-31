@@ -4,7 +4,29 @@ pub mod sbs_ass;
 pub mod ass_generate;
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// 单个字幕文件读取上限——恶意/异常超大字幕文件不得把内存打爆
+pub const MAX_SUBTITLE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 有界读取字幕类文件：先查元数据大小，再以 take(max+1) 兜住文件增长竞态。
+pub fn read_file_limited(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if meta.len() > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file exceeds size limit"));
+    }
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    f.by_ref().take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "file exceeds size limit"));
+    }
+    Ok(buf)
+}
 
 /// 字幕源
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -205,5 +227,18 @@ mod tests {
         // 正常 UTF-8 不含 NUL——不得误判 UTF-16
         let s = "1\n00:00:01,000 --> 00:00:03,000\n你好世界测试字幕\n";
         assert_eq!(decode_to_utf8(s.as_bytes()), s);
+    }
+
+    #[test]
+    fn bounded_file_read_enforces_limit() {
+        let dir = std::env::temp_dir().join(format!("rv-sub-read-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("in.srt");
+        std::fs::write(&p, b"12345678").unwrap();
+        assert_eq!(read_file_limited(&p, 8).unwrap(), b"12345678");
+        std::fs::write(&p, b"123456789").unwrap();
+        let err = read_file_limited(&p, 8).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "超限必须拒绝");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

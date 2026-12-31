@@ -45,6 +45,7 @@ pub enum AssLayout {
 /// - 2D：每条字幕一条 Dialogue，底部居中
 /// - SBS：每条字幕**两条 Dialogue**——左右半区各一份（屏幕平面 + depth_px 视差）
 pub fn generate_ass(events: &[SubtitleEvent], layout: AssLayout, style: &AssStyleSpec) -> String {
+    let style = &sanitize_style(style);
     let (width, height) = match layout {
         AssLayout::Flat { width, height } => (width, height),
         AssLayout::Sbs { width, height, .. } => (width, height),
@@ -138,17 +139,49 @@ fn escape_ass_text(text: &str) -> String {
 }
 
 /// 字体名消毒——ASS Style 行与 force_style 串均为逗号分隔结构，
-/// 用户可编辑字段含逗号/换行/冒号会破坏整体格式（转换谜语失败）。
-/// 剔除结构性字符而非拒绝——字体名几乎不可能合法含这些字符
+/// 用户可编辑字段含逗号/换行/冒号/控制字符会破坏整体格式或注入额外行。
+/// 剔除结构性字符与控制字符而非拒绝——字体名几乎不可能合法含这些字符
 pub fn sanitize_font_name(name: &str) -> String {
-    name.chars().filter(|c| !matches!(c, ',' | '\n' | '\r' | ':' | ';' | '=')).collect()
+    name.chars()
+        .filter(|c| !matches!(c, ',' | '\n' | '\r' | ':' | ';' | '=') && *c >= ' ' && *c != '\x7f')
+        .collect()
+}
+
+/// ASS 颜色字段消毒——只接受 `&H[0-9A-Fa-f]{1,8}&?`；非法值回退默认色。
+/// Style 行是逗号分隔结构，颜色字段原样拼接时换行/逗号可注入额外 Style/Event 行。
+pub fn sanitize_color(value: &str, fallback: &str) -> String {
+    let t = value.trim();
+    let Some(rest) = t.strip_prefix("&H") else { return fallback.to_string() };
+    let hex = rest.strip_suffix('&').unwrap_or(rest);
+    if hex.is_empty() || hex.len() > 8 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return fallback.to_string();
+    }
+    t.to_string()
+}
+
+fn sanitize_outline_width(width: f32) -> f32 {
+    if width.is_finite() { width.clamp(0.0, 100.0) } else { 2.0 }
+}
+
+/// 生成/覆盖前统一夹紧样式数值与净化字符串（与 Android AssGenerator 对齐）
+pub fn sanitize_style(style: &AssStyleSpec) -> AssStyleSpec {
+    AssStyleSpec {
+        font_name: sanitize_font_name(&style.font_name),
+        font_size: style.font_size.clamp(1, 512),
+        primary_color: sanitize_color(&style.primary_color, "&H00FFFFFF"),
+        outline_color: sanitize_color(&style.outline_color, "&H00000000"),
+        outline_width: sanitize_outline_width(style.outline_width),
+        margin_v: style.margin_v.clamp(0, 4096),
+        bold: style.bold,
+    }
 }
 
 /// libass force_style 字符串（注入用户样式覆盖）
 pub fn force_style_string(style: &AssStyleSpec) -> String {
+    let style = sanitize_style(style);
     format!(
         "FontName={},FontSize={},PrimaryColour={},OutlineColour={},Outline={:.1},Bold={},MarginV={}",
-        sanitize_font_name(&style.font_name),
+        style.font_name,
         style.font_size,
         style.primary_color,
         style.outline_color,
@@ -209,6 +242,51 @@ mod tests {
         let fs = force_style_string(&spec);
         assert!(!fs.contains("FontSize=999,FontSize"), "注入键不得存活: {fs}");
         assert!(fs.contains("FontName=EvilFontSize999"));
+    }
+
+    /// ASS 样式注入与数值越界回归锁（对齐 Android 1.3.0.2 审计修复）
+    #[test]
+    fn style_sanitized_against_injection_and_bounds() {
+        assert_eq!(sanitize_color("&H00FFFFFF", "&H00FFFFFF"), "&H00FFFFFF");
+        assert_eq!(sanitize_color(" &HFF00FF& ", "x"), "&HFF00FF&");
+        assert_eq!(sanitize_color("red", "&H00000000"), "&H00000000");
+        assert_eq!(
+            sanitize_color("&HFFFFFF\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,pwn", "&H00FFFFFF"),
+            "&H00FFFFFF",
+            "换行注入必须回退默认色"
+        );
+        let bad = AssStyleSpec {
+            font_name: "Arial\nDialogue:\u{0007}".into(),
+            font_size: 9999,
+            primary_color: "&HFFFFFF\rStyle: Evil,1,2,3".into(),
+            outline_color: "&H00000000\n[Events]".into(),
+            outline_width: 1e9,
+            margin_v: 999_999,
+            bold: true,
+        };
+        let ass = generate_ass(
+            &sample_events(),
+            AssLayout::Flat { width: 1920, height: 1080 },
+            &bad,
+        );
+        assert_eq!(ass.matches("Style:").count(), 1, "不得注入额外 Style 行");
+        assert!(!ass.contains("Evil"), "注入颜色内容不得存活");
+        assert!(!ass.contains('\u{0007}'), "控制字符必须过滤");
+        assert!(ass.contains("&H00FFFFFF"), "非法主色回退默认白");
+        assert!(ass.contains("&H00000000"), "非法描边色回退默认黑");
+        assert!(ass.contains(",512,"), "字号上限 512");
+        let zero = sanitize_style(&AssStyleSpec { font_size: 0, ..Default::default() });
+        assert_eq!(zero.font_size, 1, "字号下限 1");
+        assert!(ass.contains(",100.0,"), "描边上限 100.0");
+        assert!(ass.contains(",4096,1\n"), "MarginV 上限 4096");
+        let fs = force_style_string(&bad);
+        assert!(!fs.contains('\n'), "force_style 不得被换行注入破坏");
+        assert!(fs.contains("FontSize=512"));
+        assert!(fs.contains("Outline=100.0"));
+        assert!(fs.contains("MarginV=4096"));
+        assert!(fs.contains("PrimaryColour=&H00FFFFFF"));
+        let nan = AssStyleSpec { outline_width: f32::NAN, ..Default::default() };
+        assert_eq!(sanitize_style(&nan).outline_width, 2.0, "非有限描边回退默认值");
     }
 
     #[test]

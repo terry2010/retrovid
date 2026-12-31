@@ -20,7 +20,7 @@ pub struct Settings {
     pub language: String,          // auto | en | zh | ja
     #[serde(default = "default_theme")]
     pub theme: String,             // dark | light
-    /// LAN 串流端口（v0.8）——固定短端口掌机手输友好
+    /// LAN 串流端口（v0.8）——固定短端口掌机手输友好；读取/保存统一夹紧
     #[serde(default = "default_lan_port")]
     pub lan_port: u16,
     /// 用户自定义字幕样式预设（命名保存）
@@ -132,13 +132,20 @@ impl Settings {
         config_dir().join("settings.toml")
     }
 
+    /// 破坏/手改/恶意配置的数值夹紧——非法端口回退默认 8741
+    pub fn sanitize(&mut self) {
+        if self.lan_port < 1024 {
+            self.lan_port = default_lan_port();
+        }
+    }
+
     pub fn load() -> Self {
         Self::load_from(&Self::path())
     }
 
     /// 从指定路径加载（路径参数化便于确定性测试，避免 env 竞争）
     pub fn load_from(path: &std::path::Path) -> Self {
-        match std::fs::read_to_string(path) {
+        let mut loaded = match std::fs::read_to_string(path) {
             Ok(content) => toml::from_str(&content).unwrap_or_else(|e| {
                 tracing::warn!("settings.toml 解析失败，用默认: {e}");
                 // v0.5.0 审计修复：损坏文件备份而非静默吞掉——
@@ -153,7 +160,9 @@ impl Settings {
                 Self::default()
             }),
             Err(_) => Self::default(),
-        }
+        };
+        loaded.sanitize();
+        loaded
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -164,7 +173,9 @@ impl Settings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let content = toml::to_string_pretty(self)?;
+        let mut clean = self.clone();
+        clean.sanitize();
+        let content = toml::to_string_pretty(&clean)?;
         // v0.5.0 审计修复：原子写入——崩溃/断电于写中途会留下截断文件，
         // 下次启动静默丢失全部自定义样式。tmp+rename 在 POSIX 是原子操作
         let tmp = path.with_extension("toml.tmp");
@@ -299,5 +310,21 @@ mod tests {
     fn default_output_dir_reasonable() {
         let d = default_output_dir();
         assert!(d.to_string_lossy().contains("RetroVid"));
+    }
+
+    #[test]
+    fn invalid_lan_port_is_clamped_on_load_and_save() {
+        let dir = tmpdir("portclamp");
+        let p = dir.join("s.toml");
+        std::fs::write(&p, "lan_port = 80\n").unwrap();
+        assert_eq!(Settings::load_from(&p).lan_port, 8741, "特权端口回退默认");
+        std::fs::write(&p, "lan_port = 0\n").unwrap();
+        assert_eq!(Settings::load_from(&p).lan_port, 8741, "0（OS 分配）回退默认");
+        std::fs::write(&p, "lan_port = 9000\n").unwrap();
+        assert_eq!(Settings::load_from(&p).lan_port, 9000, "合法端口保留");
+        let bad = Settings { lan_port: 0, ..Default::default() };
+        bad.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p).lan_port, 8741, "保存路径同样夹紧");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

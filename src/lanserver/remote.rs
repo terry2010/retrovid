@@ -9,6 +9,14 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// 外部命令输出上限——yt-dlp 理论上由我们调用，但自装/被替换的二进制
+/// 可能异常吐巨量输出，排空线程不得无界吃内存
+const MAX_CMD_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CMD_STDERR_BYTES: usize = 1024 * 1024;
+/// 站内公开 API JSON 响应上限（与 Android KotlinResolver 对齐）
+const MAX_JSON_BODY_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SUBTITLE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// 站点枚举——白名单全集合
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Site {
@@ -185,23 +193,37 @@ fn run_timeout(cmd: &mut Command, timeout: std::time::Duration) -> Result<std::p
     // 双管道引流线程——装甲的另一半（实证：YouTube 解析 JSON 500KB+
     // 撑爆 64KB 管道缓冲，子进程写阻塞永不退出=假超时；B站小 JSON
     // 恰好逃生让此缺陷隐蔽存活）。wait_with_output 只在 exit 后 drain
-    // 来不及——引流必须与等待并行
-    fn drain(pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    // 来不及——引流必须与等待并行。
+    // 有界存储但持续排空：超限后丢弃剩余字节（子进程仍不会因 pipe 满阻塞），
+    // 返回 truncated 标记由调用方拒收截断输出。
+    fn drain(pipe: impl std::io::Read + Send + 'static, cap: usize) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
         std::thread::spawn(move || {
             let mut p = pipe;
             let mut buf = Vec::new();
+            let mut truncated = false;
             let mut chunk = [0u8; 8192];
             loop {
                 match std::io::Read::read(&mut p, &mut chunk) {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Ok(n) => {
+                        let room = cap.saturating_sub(buf.len());
+                        if room > 0 {
+                            let take = room.min(n);
+                            buf.extend_from_slice(&chunk[..take]);
+                            if take < n {
+                                truncated = true;
+                            }
+                        } else {
+                            truncated = true;
+                        }
+                    }
                 }
             }
-            buf
+            (buf, truncated)
         })
     }
-    let out_h = child.stdout.take().map(drain);
-    let err_h = child.stderr.take().map(drain);
+    let out_h = child.stdout.take().map(|p| drain(p, MAX_CMD_STDOUT_BYTES));
+    let err_h = child.stderr.take().map(|p| drain(p, MAX_CMD_STDERR_BYTES));
     let start = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -218,9 +240,24 @@ fn run_timeout(cmd: &mut Command, timeout: std::time::Duration) -> Result<std::p
         }
     };
     let status = status?;
-    let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let (stdout, out_trunc) = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let (stderr, err_trunc) = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    if out_trunc || err_trunc {
+        return Err("process output exceeds limit".into());
+    }
     Ok(std::process::Output { status, stdout, stderr })
+}
+
+/// RFC 3986 UTF-8 percent-encoding（查询参数原件——防 & 注入额外参数）
+fn urlencoded(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// yt-dlp 通用调用——显式 proxy 覆盖 env 歧义（空串=直连语义也是显式的）
@@ -474,19 +511,27 @@ fn resolve_meta_only(ytdlp: &Path, url: &str) -> Result<RemoteEntry, RemoteError
 /// 唯一绕开 yt-dlp 的通道——接口简单稳定，Rust 原生实现省进程开销
 pub fn bilibili_related(aid_or_bvid: &str) -> Result<Vec<RemoteEntry>, RemoteError> {
     let param = if aid_or_bvid.starts_with("BV") || aid_or_bvid.starts_with("bv") {
-        format!("bvid={aid_or_bvid}")
+        format!("bvid={}", urlencoded(aid_or_bvid))
     } else {
-        format!("aid={aid_or_bvid}")
+        format!("aid={}", urlencoded(aid_or_bvid))
     };
     let url = format!("https://api.bilibili.com/x/web-interface/archive/related?{param}");
     let agent = ureq::Agent::new_with_defaults();
-    let resp = agent
+    let mut resp = agent
         .get(&url)
         .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
         .header("Referer", "https://www.bilibili.com")
         .call()
         .map_err(|e| RemoteError::Network(format!("related: {e}")))?;
-    let text = resp.into_body().read_to_string().map_err(|e| RemoteError::Network(format!("related body: {e}")))?;
+    if resp.status() != 200 {
+        return Err(RemoteError::Network(format!("related http {}", resp.status())));
+    }
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(MAX_JSON_BODY_BYTES)
+        .read_to_string()
+        .map_err(|e| RemoteError::Network(format!("related body: {e}")))?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| RemoteError::Network(format!("related json: {e}")))?;
     if v.get("code").and_then(|x| x.as_i64()) != Some(0) {
         return Err(RemoteError::Network("related api non-zero".into()));
@@ -633,7 +678,11 @@ pub fn fetch_subtitles(
     cache_dir: &std::path::Path,
     canonical_stem: &str,
 ) -> Result<Option<std::path::PathBuf>, String> {
-    let work = cache_dir.join(format!("fetch-{canonical_stem}"));
+    let safe_stem: String = canonical_stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .collect();
+    let work = cache_dir.join(format!("fetch-{safe_stem}"));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("mkdir: {e}"))?;
     let mut cmd = ytdlp_cmd(ytdlp, proxy);
@@ -675,9 +724,11 @@ pub fn fetch_subtitles(
             }
         }
     }
-    let dest = cache_dir.join(format!("{canonical_stem}.srt"));
+    let dest = cache_dir.join(format!("{safe_stem}.srt"));
     let result = if let Some(f) = picked {
-        std::fs::copy(&f, &dest).map_err(|e| format!("cache copy: {e}"))?;
+        let bytes = crate::subtitles::read_file_limited(&f, MAX_SUBTITLE_FILE_BYTES)
+            .map_err(|e| format!("cache copy: {e}"))?;
+        std::fs::write(&dest, bytes).map_err(|e| format!("cache copy: {e}"))?;
         Some(dest)
     } else {
         None
@@ -709,6 +760,13 @@ mod tests {
         assert_eq!(fmt_duration(65), "1:05");
         assert_eq!(fmt_duration(3600), "1:00:00");
         assert_eq!(fmt_duration(3661), "1:01:01");
+    }
+
+    #[test]
+    fn urlencoded_percent_encodes_query_reserved() {
+        assert_eq!(urlencoded("BV1 x&y=z"), "BV1%20x%26y%3Dz");
+        assert_eq!(urlencoded("中文"), "%E4%B8%AD%E6%96%87");
+        assert_eq!(urlencoded("av123"), "av123");
     }
 
     /// 格式选择逻辑——录制 fixture 形态构造（真网络测试留 --ignored 手动门）
